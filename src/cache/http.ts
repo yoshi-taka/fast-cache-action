@@ -12,7 +12,7 @@ import {
     USER_AGENT
 } from "../constants";
 import { HttpError } from "../errors";
-import { addBytes } from "../metrics";
+import { addBytes, setMeta } from "../metrics";
 
 export interface JsonResponse<T> {
     status: number;
@@ -327,6 +327,7 @@ export class AzureBlockSink {
     private readonly inflight = new Set<Promise<void>>();
     private startedBlocks = false;
     private totalSize = 0;
+    private uploadRequestMs = 0;
 
     constructor(url: string, options: BlobUploadOptions = {}) {
         this.url = url;
@@ -358,10 +359,12 @@ export class AzureBlockSink {
         const index = this.index++;
         const id = blockId(index);
         this.ids.push(id);
-        const data = this.buffer;
+        const length = this.used;
+        const data = this.buffer.subarray(0, length);
         this.buffer = Buffer.allocUnsafe(this.blockSize);
         this.used = 0;
         const url = withQuery(this.url, { comp: "block", blockid: id });
+        const requestStart = performance.now();
         const promise = putWithRetry(
             url,
             data,
@@ -371,7 +374,11 @@ export class AzureBlockSink {
                 "Content-Type": "application/octet-stream"
             },
             { signal: this.signal }
-        ).finally(() => this.inflight.delete(promise));
+        )
+            .finally(() => {
+                this.uploadRequestMs += performance.now() - requestStart;
+                this.inflight.delete(promise);
+            });
         this.inflight.add(promise);
         if (this.inflight.size >= this.concurrency) {
             await Promise.race(this.inflight);
@@ -383,6 +390,7 @@ export class AzureBlockSink {
             // Single Put Blob. This is the common path for small caches and
             // avoids the block-list round trip entirely.
             const body = this.buffer.subarray(0, this.used);
+            const requestStart = performance.now();
             await putWithRetry(
                 this.url,
                 body,
@@ -393,6 +401,7 @@ export class AzureBlockSink {
                 },
                 { signal: this.signal }
             );
+            this.uploadRequestMs += performance.now() - requestStart;
         } else {
             await this.flushBlock();
             while (this.inflight.size > 0) {
@@ -413,6 +422,8 @@ export class AzureBlockSink {
                 { signal: this.signal }
             );
         }
+        setMeta("uploadRequestMs", this.uploadRequestMs);
+        setMeta("uploadBytes", this.totalSize);
         return { size: this.totalSize };
     }
 }
@@ -432,6 +443,7 @@ export class ChunkUploadSink {
     private offset = 0;
     private readonly inflight = new Set<Promise<void>>();
     private totalSize = 0;
+    private uploadRequestMs = 0;
 
     constructor(
         url: string,
@@ -478,6 +490,7 @@ export class ChunkUploadSink {
             headers["Authorization"] = `Bearer ${this.token}`;
         }
         const promise = (async () => {
+            const requestStart = performance.now();
             const response = await fetch(this.url, {
                 method: "PATCH",
                 headers: { ...headers, "User-Agent": USER_AGENT },
@@ -493,6 +506,7 @@ export class ChunkUploadSink {
             }
             addBytes("upload", length);
             await response.arrayBuffer().catch(() => undefined);
+            this.uploadRequestMs += performance.now() - requestStart;
         })().finally(() => this.inflight.delete(promise));
         this.inflight.add(promise);
         if (this.inflight.size >= this.concurrency) {
@@ -505,6 +519,8 @@ export class ChunkUploadSink {
         while (this.inflight.size > 0) {
             await Promise.allSettled([...this.inflight]);
         }
+        setMeta("uploadRequestMs", this.uploadRequestMs);
+        setMeta("uploadBytes", this.totalSize);
         return { size: this.totalSize };
     }
 }

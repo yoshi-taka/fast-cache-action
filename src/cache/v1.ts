@@ -3,7 +3,8 @@
  * feature flag is absent).
  */
 import { CompressionMethod, USER_AGENT } from "../constants";
-import { HttpError, ReserveCacheError } from "../errors";
+import { CacheWriteDeniedPrefix } from "../constants";
+import { CacheWriteDeniedError, HttpError, ReserveCacheError } from "../errors";
 import * as core from "../runtime/core";
 import { fetchJson, joinBase } from "./http";
 import { getCacheServiceURL, getRuntimeToken, type CacheClient, type RestoreResult } from "./config";
@@ -96,6 +97,11 @@ export async function reserveCacheV1(
             { token: getRuntimeToken(), attempts: 2 }
         );
     } catch (err) {
+        if (err instanceof HttpError && err.message.includes(CacheWriteDeniedPrefix)) {
+            throw new CacheWriteDeniedError(
+                `Unable to reserve cache with key ${key}. More details: ${err.message}`
+            );
+        }
         if (err instanceof HttpError && err.statusCode === 400) {
             throw new ReserveCacheError(err.message);
         }

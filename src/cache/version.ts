@@ -2,6 +2,20 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, statSync } from "node:fs";
 import * as path from "node:path";
 
+function sha256Hex(value: string): string {
+    const BunCrypto = (globalThis as {
+        Bun?: { CryptoHasher?: new (algorithm: string) => { update(data: string): { digest(encoding: string): string } } };
+    }).Bun?.CryptoHasher;
+    if (BunCrypto) {
+        try {
+            return new BunCrypto("sha256").update(value).digest("hex");
+        } catch {
+            // fall through to node:crypto
+        }
+    }
+    return createHash("sha256").update(value).digest("hex");
+}
+
 import { CompressionMethod, versionSalt } from "../constants";
 
 /**
@@ -22,7 +36,7 @@ export function getCacheVersion(
         components.push("windows-only");
     }
     components.push(versionSalt);
-    return createHash("sha256").update(components.join("|")).digest("hex");
+    return sha256Hex(components.join("|"));
 }
 
 function findExecutable(name: string): string | undefined {

@@ -49,6 +49,7 @@ async function feedPlain(
 ): Promise<{ downloadMs: number; extractMs: number }> {
     const downloadStart = performance.now();
     let extractMs = 0;
+    let downloaded = stream.first.byteLength;
     const firstBytes = stream.first.byteLength;
     if (firstBytes > 0) {
         const t = performance.now();
@@ -56,9 +57,15 @@ async function feedPlain(
         extractMs += performance.now() - t;
     }
     for await (const chunk of stream.rest) {
+        downloaded += chunk.byteLength;
         const t = performance.now();
         await extractor.write(chunk);
         extractMs += performance.now() - t;
+    }
+    if (stream.contentLength !== undefined && downloaded !== stream.contentLength) {
+        throw new Error(
+            `Incomplete download. Expected ${stream.contentLength} bytes, got ${downloaded}`
+        );
     }
     const downloadMs = performance.now() - downloadStart;
     metrics.addBytes("decompressed", firstBytes);
@@ -80,6 +87,7 @@ async function feedCompressed(
     let decompressMs = 0;
     let extractMs = 0;
     let decompressedBytes = 0;
+    let downloaded = stream.first.byteLength;
 
     const consumer = (async () => {
         for await (const chunk of decompressor) {
@@ -106,6 +114,7 @@ async function feedCompressed(
         }
         for await (const chunk of stream.rest) {
             signal?.throwIfAborted();
+            downloaded += chunk.byteLength;
             const t = performance.now();
             if (!decompressor.write(chunk)) {
                 await new Promise<void>((resolve, reject) => {
@@ -117,6 +126,11 @@ async function feedCompressed(
         }
         decompressor.end();
         await consumer;
+        if (stream.contentLength !== undefined && downloaded !== stream.contentLength) {
+            throw new Error(
+                `Incomplete download. Expected ${stream.contentLength} bytes, got ${downloaded}`
+            );
+        }
     } catch (err) {
         decompressor.destroy(err as Error);
         await consumer.catch(() => undefined);
