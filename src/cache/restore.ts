@@ -212,7 +212,7 @@ export async function restoreCache(
     const extractor = new TarExtractor({
         destination: workspace,
         allowedRoots,
-        concurrency: parseInt(process.env["FAST_CACHE_EXTRACT_CONCURRENCY"] ?? "32", 10),
+        concurrency: parseInt(process.env["FAST_CACHE_EXTRACT_CONCURRENCY"] ?? "64", 10),
         maxBufferedBytes: parseInt(process.env["FAST_CACHE_MAX_BUFFERED_BYTES"] ?? String(128 * 1024 * 1024), 10),
         onWarning: message => core.debug(message)
     });

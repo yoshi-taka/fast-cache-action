@@ -182,7 +182,12 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
         uncompressedBytes: 0
     };
     const gcEvery = Math.max(0, parseInt(process.env["FAST_CACHE_GC_EVERY"] ?? "0", 10));
-    const syncRead = process.env["FAST_CACHE_SYNC_READ"] === "1";
+    // Linux syscalls are cheap and the promise wrapper dominates small-file
+    // reads; macOS/Windows benefit more from read-ahead. Both paths are kept
+    // available through FAST_CACHE_SYNC_READ.
+    const syncReadValue = process.env["FAST_CACHE_SYNC_READ"];
+    const syncRead =
+        syncReadValue === undefined ? process.platform === "linux" : syncReadValue === "1";
     const timing = metrics.metricsEnabled();
     const bunRead = process.env["FAST_CACHE_BUN_READ"] !== "0" && typeof Bun !== "undefined";
     let completedFiles = 0;

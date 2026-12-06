@@ -204,7 +204,7 @@ export class TarExtractor {
         this.destination = path.resolve(options.destination);
         const roots = [this.destination, ...(options.allowedRoots ?? [])].map(normalizeAllowedRoot);
         this.allowedRoots = [...new Set(roots)];
-        this.concurrency = Math.max(1, options.concurrency ?? 32);
+        this.concurrency = Math.max(1, options.concurrency ?? 64);
         this.maxBuffered = Math.max(1024 * 1024, options.maxBufferedBytes ?? 128 * 1024 * 1024);
         this.umask = options.umask ?? process.umask();
         this.signal = options.signal;
