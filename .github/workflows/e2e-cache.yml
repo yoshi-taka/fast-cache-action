@@ -27,7 +27,7 @@ jobs:
         shell: bash
         run: |
           bun scripts/make-e2e-tree.ts fixtures/tree
-          cp -R fixtures/tree fixtures/expected
+          bun scripts/make-e2e-tree.ts fixtures/expected
 
       - name: Save with upstream actions/cache
         uses: actions/cache/save@v4
