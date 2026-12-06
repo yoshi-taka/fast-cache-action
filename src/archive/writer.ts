@@ -179,7 +179,7 @@ async function* createDirectTarStream(options: TarCreateOptions): AsyncGenerator
         hardlinks: 0,
         uncompressedBytes: 0
     };
-    const gcEvery = Math.max(0, parseInt(process.env["FAST_CACHE_GC_EVERY"] ?? "10000", 10));
+    const gcEvery = Math.max(0, parseInt(process.env["FAST_CACHE_GC_EVERY"] ?? "0", 10));
     let completedFiles = 0;
 
     function* emit(entry: TarEntry): Generator<Uint8Array> {
@@ -432,7 +432,7 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
     // Opt-in: on the GitHub Linux runner the worker message/copy overhead
     // made the pool slower than readFileSync. Kept for experimentation.
     const readWorkers = parseInt(process.env["FAST_CACHE_READ_WORKERS"] ?? "0", 10);
-    if (syncRead && readWorkers === 0) {
+    if (process.env["FAST_CACHE_DIRECT_WALK"] === "1" && syncRead && readWorkers === 0) {
         yield* createDirectTarStream(options);
         return;
     }
