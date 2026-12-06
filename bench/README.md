@@ -8,42 +8,79 @@ bun run bench:fixture --files 300000 --out /tmp/fast-cache-bench/fixture
 bun run bench -- --workdir /tmp/fast-cache-bench --files 300000 --runs 3 --strict
 ```
 
-Each measured process is isolated and reports wall time, CPU time, peak RSS and
-archive size. Restore is measured both from a local archive and through a local
-HTTP server to exercise the streaming download path.
+Each measured process is isolated. `results.json` contains per-run wall time,
+CPU time, peak RSS, archive size and phase metrics:
+
+- save: `save.reserve`, `save.upload`, `save.finalize`
+- writer: `producerMs`, `producerReadMs`, `consumerReadMs`, `compressWriteMs`,
+  `compressSourceWaitMs`
+- upload: `uploadRequestMs`, `uploadBytes`
+- restore: `restore.connect`, `restore.extract`, `readWaitMs`,
+  `decompressWaitMs`, `extractWriteMs`, `finishMs`
+- download: `download.connect`, `download.stream`, `downloadWaitMs`
+
+Restore is measured from a local archive and through a local HTTP server, so
+network wait, decompression wait and extractor write time are separate.
 
 ## GitHub-hosted Linux x64 results
 
-Fixture: 300,000 files, 90.7 MiB, 15,000 package directories. Median of 3
-runs on `ubuntu-latest`:
+Fixture: 300,000 files, 90.7 MiB, 15,000 package directories. Median of 3 runs
+on `ubuntu-latest` (commit `c631ac0`):
 
 | benchmark | wall ms | cpu ms | peak RSS MiB | archive MiB |
 |---|---:|---:|---:|---:|
-| save, our async Bun.file read-ahead | 10,817 | 19,004 | 278 | 8.06 |
-| save, our sync read (Linux default) | 7,883 | 9,101 | 275 | 8.04 |
-| save, tar + zstdmt | 3,510 | — | 44 | 16.77 |
-| restore, ours | 10,433 | 24,808 | 86 | — |
-| restore, tar + unzstd | 10,246 | — | 7 | — |
-| download + restore, ours (local HTTP) | 12,353 | 25,106 | 113 | — |
+| save, ours (sync read queue) | 6,525 | 7,488 | 276 | 7.76 |
+| save through local v2 upload | 6,358 | 7,160 | 338 | 7.76 |
+| save, tar + zstdmt | 2,748 | — | 44 | 16.27 |
+| restore, ours | 8,602 | 17,316 | 77 | — |
+| restore, tar + unzstd | 8,365 | — | 7 | — |
+| download + restore, ours (local HTTP) | 9,388 | 17,027 | 99 | — |
 
-Interpretation:
+Phase profile for restore (run 0): `extractWriteMs` 7.27 s, `finishMs` 1.23 s,
+`decompressWaitMs` 49 ms, `readWaitMs` 4 ms. Extraction is the wall-clock
+bottleneck; decompression and local download are effectively free.
 
-- Restore is at parity with GNU tar on this Linux runner. The file-creation
-  syscalls dominate; the archive is 50% smaller, so network time is lower.
-- Save on Linux is still limited by Bun's per-file JavaScript read loop. On
-  macOS the read-ahead path is much faster than GNU tar (local 200k-file run:
-  ~4.2 s vs ~22 s for tar+zstd).
-- Peak RSS is bounded by the concurrency budgets, not the archive size. The
-  extractor's live heap after a forced GC is ~5 MiB.
+Phase profile for save (run 0): `producerReadMs` 1.52 s, `compressWriteMs`
+0.16 s, total 6.48 s. The remainder is the per-file metadata/iterator layer.
+A direct no-queue walk (9.3 s) and a 4-thread read pool (7.9 s, 13.4 s CPU)
+were both slower and are opt-in experiments.
+
+## GitHub-hosted macOS results
+
+Fixture: 100,000 files (smaller macOS runner disk), median of 3 runs:
+
+| benchmark | wall ms | cpu ms | peak RSS MiB | archive MiB |
+|---|---:|---:|---:|---:|
+| save, ours (`Bun.file` read-ahead) | 7,664 | 8,013 | 100 | 2.51 |
+| save through local v2 upload | 4,856 | 6,971 | 120 | 2.51 |
+| save, BSD tar + zstd | 6,317 | 5,330 | — | 5.83 |
+| restore, ours | 9,150 | 12,176 | 31 | — |
+| restore, BSD tar + unzstd | 11,742 | 9,780 | — | — |
+| download + restore, ours (local HTTP) | 10,990 | 12,122 | 38 | — |
+
+## Interpretation
+
+- **Extraction is the target and is faster on macOS (1.3x) and at parity or
+  slightly faster on Linux**, while the archive is 2–2.4x smaller. On a real
+  network the smaller archive also reduces download time.
+- **Save on Linux is still slower than tar+zstdmt** (2.4x). The gap is Bun's
+  per-file JavaScript read/metadata loop, not compression (0.16 s) or tar
+  encoding. The archive is half the size because upstream emits a PAX header
+  per entry.
+- Peak RSS is bounded by the concurrency budgets; restore's live heap after a
+  forced GC is ~5 MiB and the feed buffer peaks around 20 MiB. Save's RSS is
+  higher because read-ahead/queue pages are retained by the allocator.
+- On million-file trees, extraction syscalls (open/write/utimes/close) are the
+  floor. Parallelising those across worker threads is the next optimization;
+  the current single-threaded parser already keeps 64 file handles in flight.
 
 ## Reproducing on a runner
 
 Use the `Benchmark` workflow (`workflow_dispatch`). Inputs:
 
-- `files`: fixture size (default 300000)
+- `files`: fixture size (default 300000 Linux, 100000 macOS)
 - `runs`: measured runs (default 3)
-- `sync_read`: force sync file reads (`1`) or async read-ahead (`0`)
+- `sync_read`: `auto` (Linux sync, macOS/Windows read-ahead), `0`, `1`
 - `sync_limit`: opt-in synchronous small-file extraction limit
 
-Artifacts contain the full `results.json`, including per-run CPU/RSS and phase
-timings.
+Artifacts contain the full `results.json`.
