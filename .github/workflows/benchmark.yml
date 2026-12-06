@@ -27,18 +27,26 @@ permissions:
   contents: read
 
 jobs:
-  linux-x64:
-    runs-on: ubuntu-latest
+  benchmark:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
-      - name: Install benchmark tools
+      - name: Install benchmark tools (Linux)
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y zstd time
+      - name: Install benchmark tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install zstd
       - run: bun install --frozen-lockfile
       - run: bun run build:native
       - name: Run benchmark
@@ -55,7 +63,7 @@ jobs:
         if: always()
         run: |
           {
-            echo '## fast-cache-action benchmark (Linux x64)'
+            echo '## fast-cache-action benchmark (${{ matrix.os }})'
             echo
             echo '```json'
             cat "$RUNNER_TEMP/fast-cache-bench/results.json" 2>/dev/null || echo '{}'
@@ -64,6 +72,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: benchmark-results-linux-x64
+          name: benchmark-results-${{ matrix.os }}
           path: ${{ runner.temp }}/fast-cache-bench/results.json
           if-no-files-found: ignore
