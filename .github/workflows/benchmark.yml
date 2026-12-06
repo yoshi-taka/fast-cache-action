@@ -15,6 +15,10 @@ on:
         description: "Optional sync extraction limit in bytes (0 = async only)"
         required: false
         default: "0"
+      sync_read:
+        description: "Use synchronous file reads during save (1 = yes)"
+        required: false
+        default: "0"
   push:
     branches: [bun-rewrite]
     paths: [bench/**, src/archive/**, src/cache/**]
@@ -40,6 +44,7 @@ jobs:
       - name: Run benchmark
         env:
           FAST_CACHE_SYNC_EXTRACT_LIMIT: ${{ github.event.inputs.sync_limit || '0' }}
+          FAST_CACHE_SYNC_READ: ${{ github.event.inputs.sync_read || '0' }}
         run: |
           bun run bench -- \
             --workdir "$RUNNER_TEMP/fast-cache-bench" \

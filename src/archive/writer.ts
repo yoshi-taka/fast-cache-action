@@ -10,7 +10,7 @@
  * Archives are produced from the filesystem directly: no manifest, no
  * temporary tar, no child process.
  */
-import { createReadStream, lstatSync, readdirSync, readlinkSync } from "node:fs";
+import { createReadStream, lstatSync, readFileSync, readdirSync, readlinkSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 
@@ -42,6 +42,7 @@ const DEFAULT_QUEUE_DEPTH = 64;
 interface QueuedEntry extends TarEntry {
     absolute?: string;
     prefetch?: Promise<Buffer>;
+    data?: Buffer;
 }
 
 class AsyncQueue<T> {
@@ -180,6 +181,7 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
         uncompressedBytes: 0
     };
     const gcEvery = Math.max(0, parseInt(process.env["FAST_CACHE_GC_EVERY"] ?? "0", 10));
+    const syncRead = process.env["FAST_CACHE_SYNC_READ"] === "1";
     let completedFiles = 0;
 
     const producer = (async () => {
@@ -324,8 +326,12 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
                 absolute: key
             };
             if (size <= PREFETCH_LIMIT) {
-                entry.prefetch = readFile(key);
-                entry.prefetch.catch(() => undefined);
+                if (syncRead) {
+                    entry.data = readFileSync(key);
+                } else {
+                    entry.prefetch = readFile(key);
+                    entry.prefetch.catch(() => undefined);
+                }
             }
             stats.entries++;
             stats.files++;
@@ -403,7 +409,14 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
             options.onFileBytes?.(entry.size);
             stats.uncompressedBytes += entry.size;
             let written = 0;
-            if (entry.prefetch) {
+            if (entry.data) {
+                const data = entry.data;
+                const take = Math.min(data.byteLength, entry.size);
+                if (take > 0) {
+                    written = take;
+                    yield take === data.byteLength ? data : data.subarray(0, take);
+                }
+            } else if (entry.prefetch) {
                 const data = await entry.prefetch;
                 const take = Math.min(data.byteLength, entry.size);
                 if (take > 0) {
