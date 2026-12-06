@@ -30,7 +30,6 @@ import {
     lutimes,
     mkdir,
     open,
-    readlink,
     realpath,
     rmdir,
     symlink,
