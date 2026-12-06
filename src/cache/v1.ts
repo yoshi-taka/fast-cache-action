@@ -2,7 +2,7 @@
  * Legacy `_apis/artifactcache` client (v1, used on GHES and when the v2
  * feature flag is absent).
  */
-import { CompressionMethod, USER_AGENT } from "../constants";
+import { CompressionMethod } from "../constants";
 import { CacheWriteDeniedPrefix } from "../constants";
 import { CacheWriteDeniedError, HttpError, ReserveCacheError } from "../errors";
 import * as core from "../runtime/core";
@@ -139,4 +139,3 @@ export function chunkUploadUrl(cacheId: number): string {
     return apiUrl(`caches/${cacheId}`);
 }
 
-export { USER_AGENT };

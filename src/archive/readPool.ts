@@ -42,6 +42,7 @@ interface ReadRequest {
 interface WorkerState {
     worker: Worker;
     busy: boolean;
+    dead: boolean;
     id: number;
     requests: ReadRequest[];
 }
@@ -59,7 +60,7 @@ export class ReadPool {
         for (let i = 0; i < count; i++) {
             try {
                 const worker = new Worker(WORKER_CODE, { eval: true });
-                const state: WorkerState = { worker, busy: false, id: 0, requests: [] };
+                const state: WorkerState = { worker, busy: false, dead: false, id: 0, requests: [] };
                 worker.on("message", (message: { id: number; results: Array<{ ok: boolean; data?: ArrayBuffer; error?: string }> }) => {
                     const requests = state.requests;
                     state.busy = false;
@@ -75,11 +76,23 @@ export class ReadPool {
                     this.dispatch();
                 });
                 worker.on("error", (error: Error) => {
+                    state.dead = true;
                     for (const request of state.requests) {
                         request.reject(error);
                     }
                     state.requests = [];
                     state.busy = false;
+                    this.dispatch();
+                });
+                worker.on("exit", () => {
+                    state.dead = true;
+                    const error = new Error("read worker exited");
+                    for (const request of state.requests) {
+                        request.reject(error);
+                    }
+                    state.requests = [];
+                    state.busy = false;
+                    this.dispatch();
                 });
                 this.workers.push(state);
             } catch {
@@ -89,7 +102,7 @@ export class ReadPool {
     }
 
     get available(): boolean {
-        return this.workers.length > 0 && !this.closed;
+        return !this.closed && this.workers.some(state => !state.dead);
     }
 
     read(path: string): Promise<Uint8Array> {
@@ -110,7 +123,7 @@ export class ReadPool {
             if (this.queue.length === 0) {
                 return;
             }
-            if (state.busy) {
+            if (state.busy || state.dead) {
                 continue;
             }
             const batch = this.queue.splice(0, Math.min(this.batchSize, this.queue.length));
