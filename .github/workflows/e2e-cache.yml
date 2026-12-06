@@ -126,3 +126,39 @@ jobs:
         run: |
           test "${{ steps.cache.outputs.cache-hit }}" = "true"
           bun scripts/verify-tree.ts fixtures/expected fixtures/tree
+
+  large-block-upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      FAST_CACHE_UPLOAD_BLOCK_SIZE: "4194304"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Create an incompressible archive larger than one block
+        shell: bash
+        run: |
+          mkdir -p fixtures/large
+          bun -e 'import {randomBytes} from "node:crypto"; await Bun.write("fixtures/large/blob.bin", randomBytes(6*1024*1024));'
+          sha256sum fixtures/large/blob.bin | cut -d" " -f1 > fixtures/large.sha
+      - name: Save through the Azure block path
+        uses: ./save
+        with:
+          path: fixtures/large
+          key: large-block-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Wipe
+        shell: bash
+        run: rm -rf fixtures/large
+      - name: Restore through the Azure block path
+        uses: ./restore
+        with:
+          path: fixtures/large
+          key: large-block-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify contents
+        shell: bash
+        run: |
+          test "$(sha256sum fixtures/large/blob.bin | cut -d' ' -f1)" = "$(cat fixtures/large.sha)"
