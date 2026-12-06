@@ -79,9 +79,12 @@ const server = Bun.serve({
             const comp = url.searchParams.get("comp");
             if (comp === "block") {
                 const blockid = url.searchParams.get("blockid")!;
-                const map = blocks.get(id) ?? new Map<string, Buffer>();
+                let map = blocks.get(id);
+                if (!map) {
+                    map = new Map<string, Buffer>();
+                    blocks.set(id, map);
+                }
                 map.set(blockid, Buffer.from(await request.arrayBuffer()));
-                blocks.set(id, map);
                 return new Response(null, { status: 201 });
             }
             if (comp === "blocklist") {

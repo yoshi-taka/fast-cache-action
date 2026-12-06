@@ -132,7 +132,12 @@ function buildNative(targets: string[]): void {
         if (!targets.includes(name)) {
             continue;
         }
-        const outfile = path.join(root, "bin", name, process.platform === "win32" ? "fast-cache.exe" : "fast-cache");
+        const outfile = path.join(
+            root,
+            "bin",
+            name,
+            target.startsWith("bun-windows") ? "fast-cache.exe" : "fast-cache"
+        );
         mkdirSync(path.dirname(outfile), { recursive: true });
         const args = [
             process.execPath,

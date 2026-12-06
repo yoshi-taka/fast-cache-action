@@ -1,0 +1,26 @@
+name: Build standalone binaries
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  binaries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run scripts/build.ts --native --all
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fast-cache-binaries
+          path: bin/**/fast-cache*
+          if-no-files-found: error

@@ -15,6 +15,7 @@ import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 
 import { ArchiveError } from "../errors";
+import { ReadPool } from "./readPool";
 import * as metrics from "../metrics";
 import { BLOCK_SIZE, encodeEntry, TAR_END, type TarEntry } from "./tar";
 
@@ -191,6 +192,13 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
             ? process.platform === "linux"
             : syncReadValue === "1";
     const timing = metrics.metricsEnabled();
+    const readWorkerDefault = process.platform === "linux" ? 4 : 0;
+    const readWorkers = parseInt(
+        process.env["FAST_CACHE_READ_WORKERS"] ?? String(readWorkerDefault),
+        10
+    );
+    const readPool =
+        syncRead && readWorkers > 0 ? new ReadPool(readWorkers) : undefined;
     const bunRead = process.env["FAST_CACHE_BUN_READ"] !== "0" && typeof Bun !== "undefined";
     let completedFiles = 0;
 
@@ -338,7 +346,9 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
                 absolute: key
             };
             if (size <= PREFETCH_LIMIT) {
-                if (syncRead) {
+                if (syncRead && readPool?.available) {
+                    entry.prefetch = readPool.read(key).catch(() => new Uint8Array(readFileSync(key)));
+                } else if (syncRead) {
                     if (timing) {
                         const readStart = performance.now();
                         entry.data = readFileSync(key);
@@ -485,6 +495,7 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
     } finally {
         queue.close();
         await producer.catch(() => undefined);
+        await readPool?.close();
     }
 }
 

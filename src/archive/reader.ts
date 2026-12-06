@@ -685,7 +685,17 @@ export class TarExtractor {
                 if (job.chunks.length === 1) {
                     writeSync(fd, job.chunks[0]);
                 } else if (job.chunks.length > 1) {
-                    writevSync(fd, job.chunks);
+                    try {
+                        writevSync(fd, job.chunks);
+                    } catch (err) {
+                        const code = (err as NodeJS.ErrnoException).code;
+                        if (code !== "ENOSYS" && code !== "EINVAL" && code !== "ENOTSUP") {
+                            throw err;
+                        }
+                        for (const chunk of job.chunks) {
+                            writeSync(fd, chunk);
+                        }
+                    }
                 }
                 if (needsChmod) {
                     fchmodSync(fd, job.mode);

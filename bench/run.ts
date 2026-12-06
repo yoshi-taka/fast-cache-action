@@ -154,6 +154,8 @@ async function collect(name: string, result: RunResult, archive?: string): Promi
     let archiveBytes: number | undefined;
     if (archive) {
         archiveBytes = (await stat(archive)).size;
+    } else if (typeof result.metrics?.["uploadBytes"] === "number") {
+        archiveBytes = result.metrics["uploadBytes"] as number;
     }
     return { ...result, name, archiveBytes };
 }
