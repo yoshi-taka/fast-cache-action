@@ -103,8 +103,11 @@ finalize/commit.
 
 ## Concurrency and memory
 
-- Save read-ahead: 64 entries. Small files (≤1 MiB) are read ahead; larger
-  files stream.
+- Save on Linux uses synchronous small-file reads and a 64-entry producer
+  queue. The queue's look-ahead overlaps reads with compression and tar output;
+  a no-queue direct walk and a worker-thread read pool are available behind
+  `FAST_CACHE_DIRECT_WALK=1` / `FAST_CACHE_READ_WORKERS`, but both were slower
+  on the GitHub Linux runner. macOS/Windows use `Bun.file` read-ahead.
 - Extract write pool: 64 files by default. A global byte budget (128 MiB)
   applies backpressure to the decompressor. Large files are flushed every
   4 MiB.
@@ -147,8 +150,8 @@ cross-compiles Linux x64/arm64, macOS x64/arm64 and Windows x64.
 ## Known limitations
 
 - Sparse-file tar entries are not reconstructed.
-- Windows runtime support is implemented but not yet covered by the e2e
-  matrix; Linux and macOS are validated against the real service.
+- Linux, macOS and Windows are validated against the real cache service in
+  both directions (upstream save → this restore, this save → upstream restore).
 - On Linux, save is still limited by the JavaScript per-file read loop when
   the page cache is warm; extraction (the stated primary target) is at parity
   or faster depending on filesystem state.
