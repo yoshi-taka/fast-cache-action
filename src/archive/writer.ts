@@ -15,6 +15,7 @@ import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 
 import { ArchiveError } from "../errors";
+import * as metrics from "../metrics";
 import { BLOCK_SIZE, encodeEntry, TAR_END, type TarEntry } from "./tar";
 
 export interface TarCreateOptions {
@@ -41,7 +42,7 @@ const DEFAULT_QUEUE_DEPTH = 64;
 
 interface QueuedEntry extends TarEntry {
     absolute?: string;
-    prefetch?: Promise<Buffer>;
+    prefetch?: Promise<Uint8Array>;
     data?: Buffer;
 }
 
@@ -182,8 +183,12 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
     };
     const gcEvery = Math.max(0, parseInt(process.env["FAST_CACHE_GC_EVERY"] ?? "0", 10));
     const syncRead = process.env["FAST_CACHE_SYNC_READ"] === "1";
+    const timing = metrics.metricsEnabled();
+    const bunRead = process.env["FAST_CACHE_BUN_READ"] !== "0" && typeof Bun !== "undefined";
     let completedFiles = 0;
 
+    const producerStart = performance.now();
+    let readMs = 0;
     const producer = (async () => {
         const visitedNames = new Set<string>();
         const visitedPaths = new Set<string>();
@@ -327,7 +332,16 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
             };
             if (size <= PREFETCH_LIMIT) {
                 if (syncRead) {
-                    entry.data = readFileSync(key);
+                    if (timing) {
+                        const readStart = performance.now();
+                        entry.data = readFileSync(key);
+                        readMs += performance.now() - readStart;
+                    } else {
+                        entry.data = readFileSync(key);
+                    }
+                } else if (bunRead) {
+                    entry.prefetch = Bun.file(key).arrayBuffer().then(buffer => new Uint8Array(buffer));
+                    entry.prefetch.catch(() => undefined);
                 } else {
                     entry.prefetch = readFile(key);
                     entry.prefetch.catch(() => undefined);
@@ -345,6 +359,8 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
                 await walk(root);
             }
             queue.close();
+            metrics.setMeta("producerMs", performance.now() - producerStart);
+            metrics.setMeta("producerReadMs", readMs);
         } catch (err) {
             queue.close(err as Error);
             throw err;
@@ -393,6 +409,8 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
         }
     };
 
+    let consumerReadMs = 0;
+    const consumerStart = performance.now();
     try {
         while (true) {
             const entry = await queue.shift();
@@ -417,7 +435,11 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
                     yield take === data.byteLength ? data : data.subarray(0, take);
                 }
             } else if (entry.prefetch) {
+                const readStart = timing ? performance.now() : 0;
                 const data = await entry.prefetch;
+                if (timing) {
+                    consumerReadMs += performance.now() - readStart;
+                }
                 const take = Math.min(data.byteLength, entry.size);
                 if (take > 0) {
                     written = take;
@@ -450,6 +472,8 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
             }
         }
         yield TAR_END;
+        metrics.setMeta("consumerMs", performance.now() - consumerStart);
+        metrics.setMeta("consumerReadMs", consumerReadMs);
         options.onStats?.(stats);
     } finally {
         queue.close();
