@@ -9,6 +9,7 @@ import type { Transform } from "node:stream";
 import { cpus } from "node:os";
 
 import { CompressionMethod } from "../constants";
+import * as metrics from "../metrics";
 
 export type ArchiveFormat = "zstd" | "gzip" | "tar";
 
@@ -101,15 +102,29 @@ export async function* compressIterable(
         ended = true;
         wake?.();
     });
+    let sourceWaitMs = 0;
+    let compressWriteMs = 0;
     const writer = (async () => {
         try {
-            for await (const chunk of source) {
+            const iterator = source[Symbol.asyncIterator]();
+            while (true) {
+                const waitStart = performance.now();
+                const next = await iterator.next();
+                sourceWaitMs += performance.now() - waitStart;
+                if (next.done) {
+                    break;
+                }
+                const chunk = next.value;
                 onUncompressed?.(chunk.byteLength);
+                const writeStart = performance.now();
                 if (!compressor.write(chunk)) {
                     await new Promise<void>(resolve => compressor.once("drain", resolve));
                 }
+                compressWriteMs += performance.now() - writeStart;
             }
             compressor.end();
+            metrics.setMeta("compressSourceWaitMs", sourceWaitMs);
+            metrics.setMeta("compressWriteMs", compressWriteMs);
         } catch (err) {
             compressor.destroy(err as Error);
         }
