@@ -296,6 +296,10 @@ export class TarExtractor {
         if (this.dirSafe.has(normalized)) {
             return;
         }
+        if (normalized === path.parse(normalized).root) {
+            this.dirSafe.add(normalized);
+            return;
+        }
         if (this.symlinkParents.has(normalized)) {
             throw new ArchiveError(`Refusing to write through archive-created symlink: ${normalized}`);
         }
@@ -330,6 +334,10 @@ export class TarExtractor {
     private async ensureDir(dir: string): Promise<void> {
         const normalized = path.resolve(dir);
         if (this.dirSafe.has(normalized)) {
+            return;
+        }
+        if (normalized === path.parse(normalized).root) {
+            this.dirSafe.add(normalized);
             return;
         }
         if (this.symlinkParents.has(normalized)) {
