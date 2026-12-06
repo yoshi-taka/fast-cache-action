@@ -187,7 +187,9 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
     // available through FAST_CACHE_SYNC_READ.
     const syncReadValue = process.env["FAST_CACHE_SYNC_READ"];
     const syncRead =
-        syncReadValue === undefined ? process.platform === "linux" : syncReadValue === "1";
+        syncReadValue === undefined || syncReadValue === "auto"
+            ? process.platform === "linux"
+            : syncReadValue === "1";
     const timing = metrics.metricsEnabled();
     const bunRead = process.env["FAST_CACHE_BUN_READ"] !== "0" && typeof Bun !== "undefined";
     let completedFiles = 0;
