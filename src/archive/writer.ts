@@ -10,8 +10,8 @@
  * Archives are produced from the filesystem directly: no manifest, no
  * temporary tar, no child process.
  */
-import { createReadStream } from "node:fs";
-import { lstat, readdir, readFile, readlink } from "node:fs/promises";
+import { createReadStream, lstatSync, readdirSync, readlinkSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 
 import { ArchiveError } from "../errors";
@@ -179,7 +179,7 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
         hardlinks: 0,
         uncompressedBytes: 0
     };
-    const gcEvery = Math.max(0, parseInt(process.env["FAST_CACHE_GC_EVERY"] ?? "10000", 10));
+    const gcEvery = Math.max(0, parseInt(process.env["FAST_CACHE_GC_EVERY"] ?? "0", 10));
     let completedFiles = 0;
 
     const producer = (async () => {
@@ -197,7 +197,11 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
 
             let stat;
             try {
-                stat = await lstat(key);
+                // Metadata syscalls are cheap; in Bun the promise wrapper is
+                // much more expensive than the syscall itself, so the walk
+                // uses the synchronous API. File data is still read ahead
+                // asynchronously below.
+                stat = lstatSync(key);
             } catch (err) {
                 const code = (err as NodeJS.ErrnoException).code;
                 if (code === "ENOENT" || code === "ENOTDIR") {
@@ -234,7 +238,7 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
                 await queue.push(entry);
                 let children;
                 try {
-                    children = await readdir(key);
+                    children = readdirSync(key);
                 } catch (err) {
                     const code = (err as NodeJS.ErrnoException).code;
                     if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES") {
@@ -250,7 +254,7 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
             }
 
             if (stat.isSymbolicLink()) {
-                const target = await readlink(key);
+                const target = readlinkSync(key);
                 const entry: QueuedEntry = {
                     name,
                     mode: 0o777,

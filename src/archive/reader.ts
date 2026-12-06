@@ -9,7 +9,20 @@
  *  - Entry paths are resolved and checked against explicitly allowed roots.
  *    Archive-created symlinks cannot be used as parents for later entries.
  */
-import { constants as fsConstants } from "node:fs";
+import {
+    closeSync,
+    constants as fsConstants,
+    fchmodSync,
+    futimesSync,
+    lstatSync,
+    mkdirSync,
+    openSync,
+    readlinkSync,
+    realpathSync,
+    unlinkSync,
+    writeSync,
+    writevSync
+} from "node:fs";
 import {
     chmod,
     link,
@@ -84,6 +97,7 @@ interface FileJob {
     written: number;
     needsChmod: boolean;
     done: boolean;
+    sync: boolean;
     flushing: Promise<void>;
 }
 
@@ -166,6 +180,11 @@ export class TarExtractor {
     private readonly dirPromises = new Map<string, Promise<void>>();
     private readonly symlinkParents = new Set<string>();
     private canonicalRootsPromise: Promise<string[]> | undefined;
+    private canonicalRootsSyncCache: string[] | undefined;
+    private readonly syncLimit = Math.max(
+        0,
+        parseInt(process.env["FAST_CACHE_SYNC_EXTRACT_LIMIT"] ?? "0", 10)
+    );
     private readonly pendingHardlinks: PendingHardlink[] = [];
     private readonly dirMeta: DirMeta[] = [];
 
@@ -255,6 +274,57 @@ export class TarExtractor {
             return roots;
         })();
         return this.canonicalRootsPromise;
+    }
+
+    private canonicalRootsSync(): string[] {
+        if (!this.canonicalRootsSyncCache) {
+            const roots: string[] = [];
+            for (const root of this.allowedRoots) {
+                try {
+                    roots.push(realpathSync(root));
+                } catch {
+                    roots.push(root);
+                }
+            }
+            this.canonicalRootsSyncCache = roots;
+        }
+        return this.canonicalRootsSyncCache;
+    }
+
+    private ensureDirSync(dir: string): void {
+        const normalized = path.resolve(dir);
+        if (this.dirSafe.has(normalized)) {
+            return;
+        }
+        if (this.symlinkParents.has(normalized)) {
+            throw new ArchiveError(`Refusing to write through archive-created symlink: ${normalized}`);
+        }
+        const parent = path.dirname(normalized);
+        if (parent !== normalized) {
+            this.ensureDirSync(parent);
+        }
+        try {
+            mkdirSync(normalized);
+        } catch (err) {
+            const code = (err as NodeJS.ErrnoException).code;
+            if (code !== "EEXIST") {
+                throw err;
+            }
+        }
+        const stat = lstatSync(normalized);
+        if (stat.isSymbolicLink()) {
+            if (!this.isBoundaryOrAncestor(normalized)) {
+                const real = realpathSync(normalized);
+                if (!this.canonicalRootsSync().some(root => isUnderRoot(real, root))) {
+                    throw new ArchiveError(
+                        `Directory symlink points outside allowed roots: ${normalized}`
+                    );
+                }
+            }
+        } else if (!stat.isDirectory()) {
+            throw new ArchiveError(`Expected a directory at ${normalized}`);
+        }
+        this.dirSafe.add(normalized);
     }
 
     private async ensureDir(dir: string): Promise<void> {
@@ -377,6 +447,7 @@ export class TarExtractor {
             written: 0,
             needsChmod: false,
             done: false,
+            sync: false,
             ready: Promise.resolve(),
             flushing: Promise.resolve()
         };
@@ -385,6 +456,11 @@ export class TarExtractor {
         this.remainingData = entry.size;
         this.remainingPadding = (BLOCK_SIZE - (entry.size % BLOCK_SIZE)) % BLOCK_SIZE;
         this.pendingFiles++;
+        const useSync = this.syncLimit > 0 && entry.size <= this.syncLimit;
+        job.sync = useSync;
+        if (useSync) {
+            return;
+        }
 
         const run = (async () => {
             await this.ensureDir(path.dirname(target));
@@ -469,11 +545,21 @@ export class TarExtractor {
         }
     }
 
-    private async writeData(chunk: Uint8Array): Promise<void> {
+    private writeData(chunk: Uint8Array): Promise<void> | undefined {
         const job = this.currentFile;
         if (!job) {
             throw new ArchiveError("Tar data appeared without a file header");
         }
+        if (job.sync) {
+            job.chunks.push(chunk);
+            job.buffered += chunk.byteLength;
+            job.written += chunk.byteLength;
+            return undefined;
+        }
+        return this.writeDataAsync(job, chunk);
+    }
+
+    private async writeDataAsync(job: FileJob, chunk: Uint8Array): Promise<void> {
         // The chunk is owned by the decompressor and is not reused, so we keep
         // a reference instead of copying. The byte budget bounds retention.
         job.chunks.push(chunk);
@@ -500,6 +586,16 @@ export class TarExtractor {
             return;
         }
         this.currentFile = undefined;
+        if (job.sync) {
+            try {
+                this.finishSyncFile(job);
+            } catch (err) {
+                this.fail(err as Error);
+            } finally {
+                this.pendingFileDone();
+            }
+            return;
+        }
         const wait = (async () => {
             await job.ready;
             await job.flushing;
@@ -524,6 +620,69 @@ export class TarExtractor {
                 this.pendingFileDone();
             });
         void wait;
+    }
+
+    private finishSyncFile(job: FileJob): void {
+        if (job.done) {
+            return;
+        }
+        job.done = true;
+        this.ensureDirSync(path.dirname(job.target));
+        const flags =
+            fsConstants.O_WRONLY |
+            fsConstants.O_CREAT |
+            fsConstants.O_EXCL |
+            NOFOLLOW;
+        let fd: number;
+        let needsChmod = false;
+        try {
+            try {
+                fd = openSync(job.target, flags, job.mode);
+            } catch (err) {
+                const code = (err as NodeJS.ErrnoException).code;
+                if (code !== "EEXIST" && code !== "ELOOP") {
+                    throw err;
+                }
+                const existing = (() => {
+                    try {
+                        return lstatSync(job.target);
+                    } catch {
+                        return undefined;
+                    }
+                })();
+                if (existing?.isDirectory() && !existing.isSymbolicLink()) {
+                    throw new ArchiveError(`Cannot replace directory with file: ${job.target}`);
+                }
+                if (existing?.isSymbolicLink()) {
+                    unlinkSync(job.target);
+                    fd = openSync(job.target, flags, job.mode);
+                } else if (existing) {
+                    fd = openSync(
+                        job.target,
+                        fsConstants.O_WRONLY | fsConstants.O_TRUNC | NOFOLLOW,
+                        job.mode
+                    );
+                    needsChmod = true;
+                } else {
+                    fd = openSync(job.target, flags, job.mode);
+                }
+            }
+            try {
+                if (job.chunks.length === 1) {
+                    writeSync(fd, job.chunks[0]);
+                } else if (job.chunks.length > 1) {
+                    writevSync(fd, job.chunks);
+                }
+                if (needsChmod) {
+                    fchmodSync(fd, job.mode);
+                }
+                futimesSync(fd, job.mtime, job.mtime);
+            } finally {
+                closeSync(fd);
+            }
+        } catch (err) {
+            throw err;
+        }
     }
 
     private async handleDirectory(entry: TarEntry, target: string): Promise<void> {
@@ -780,7 +939,10 @@ export class TarExtractor {
                     const available = data.length - offset;
                     const take = Math.min(available, this.remainingData);
                     if (take > 0) {
-                        await this.writeData(data.subarray(offset, offset + take));
+                        const result = this.writeData(data.subarray(offset, offset + take));
+                        if (result) {
+                            await result;
+                        }
                         this.remainingData -= take;
                         this.fileWritten += take;
                         this.stats.fileBytes += take;
