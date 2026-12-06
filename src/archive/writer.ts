@@ -1,0 +1,445 @@
+/**
+ * Streaming tar writer.
+ *
+ * Two phases run concurrently:
+ *  - a producer walks the filesystem and reads small files ahead of time,
+ *  - a consumer emits tar headers/data in deterministic order.
+ *
+ * The bounded queue gives read-ahead (important for node_modules, where a
+ * sequential read is dominated by per-file latency) without unbounded memory.
+ * Archives are produced from the filesystem directly: no manifest, no
+ * temporary tar, no child process.
+ */
+import { createReadStream } from "node:fs";
+import { lstat, readdir, readFile, readlink } from "node:fs/promises";
+import * as path from "node:path";
+
+import { ArchiveError } from "../errors";
+import { BLOCK_SIZE, encodeEntry, TAR_END, type TarEntry } from "./tar";
+
+export interface TarCreateOptions {
+    workspace: string;
+    /** Absolute paths returned by glob resolution. */
+    roots: string[];
+    signal?: AbortSignal;
+    onEntry?: (entry: TarEntry) => void;
+    onFileBytes?: (bytes: number) => void;
+    onStats?: (stats: TarCreateStats) => void;
+}
+
+export interface TarCreateStats {
+    entries: number;
+    files: number;
+    directories: number;
+    symlinks: number;
+    hardlinks: number;
+    uncompressedBytes: number;
+}
+
+const PREFETCH_LIMIT = 1024 * 1024;
+const DEFAULT_QUEUE_DEPTH = 64;
+
+interface QueuedEntry extends TarEntry {
+    absolute?: string;
+    prefetch?: Promise<Buffer>;
+}
+
+class AsyncQueue<T> {
+    private readonly items: T[] = [];
+    private readonly getters: Array<(value: T | undefined) => void> = [];
+    private readonly putters: Array<{
+        item: T;
+        resolve: () => void;
+        reject: (err: Error) => void;
+    }> = [];
+    private closed = false;
+    private error: Error | undefined;
+
+    constructor(private readonly depth: number) {}
+
+    async push(item: T): Promise<void> {
+        if (this.closed) {
+            throw this.error ?? new Error("queue closed");
+        }
+        if (this.getters.length > 0) {
+            this.getters.shift()!(item);
+            return;
+        }
+        if (this.items.length < this.depth) {
+            this.items.push(item);
+            return;
+        }
+        await new Promise<void>((resolve, reject) => {
+            this.putters.push({ item, resolve, reject });
+        });
+    }
+
+    shift(): Promise<T | undefined> {
+        if (this.items.length > 0) {
+            const item = this.items.shift()!;
+            const putter = this.putters.shift();
+            if (putter) {
+                this.items.push(putter.item);
+                putter.resolve();
+            }
+            return Promise.resolve(item);
+        }
+        if (this.closed) {
+            return this.error ? Promise.reject(this.error) : Promise.resolve(undefined);
+        }
+        return new Promise(resolve => this.getters.push(resolve));
+    }
+
+    close(error?: Error): void {
+        if (this.closed) {
+            return;
+        }
+        this.closed = true;
+        this.error = error;
+        for (const getter of this.getters.splice(0)) {
+            getter(undefined);
+        }
+        for (const putter of this.putters.splice(0)) {
+            putter.reject(error ?? new Error("queue closed"));
+        }
+    }
+}
+
+class AbortError extends Error {
+    constructor() {
+        super("aborted");
+        this.name = "AbortError";
+    }
+}
+
+function toArchiveName(absolute: string, workspace: string): string {
+    const relative = path.relative(workspace, absolute);
+    let name = relative === "" ? "." : relative;
+    if (name.startsWith(`..${path.sep}`) || name === "..") {
+        // Paths outside the workspace are stored as absolute paths. Upstream
+        // stores a relative name, but absolute names are unambiguous and are
+        // restored with tar's -P semantics by actions/cache.
+        name = absolute;
+    }
+    return name.split(path.sep).join("/");
+}
+
+function mtimeOf(stat: { mtimeMs: number }): number {
+    return Math.floor(stat.mtimeMs / 1000);
+}
+
+/**
+ * Coalesce small headers and file payloads into larger stream chunks. This
+ * matters for node_modules-sized trees: one compressor write per 512-byte
+ * header otherwise dominates.
+ */
+export async function* batchChunks(
+    source: AsyncIterable<Uint8Array>,
+    targetSize = 256 * 1024
+): AsyncGenerator<Uint8Array> {
+    let buffer = Buffer.allocUnsafe(targetSize);
+    let used = 0;
+    for await (const chunk of source) {
+        if (used === 0 && chunk.byteLength >= targetSize) {
+            yield chunk;
+            continue;
+        }
+        let offset = 0;
+        while (offset < chunk.byteLength) {
+            const take = Math.min(chunk.byteLength - offset, targetSize - used);
+            buffer.set(chunk.subarray(offset, offset + take), used);
+            used += take;
+            offset += take;
+            if (used === targetSize) {
+                yield buffer;
+                buffer = Buffer.allocUnsafe(targetSize);
+                used = 0;
+            }
+        }
+    }
+    if (used > 0) {
+        yield buffer.subarray(0, used);
+    }
+}
+
+export async function* createTarStream(options: TarCreateOptions): AsyncGenerator<Uint8Array> {
+    yield* batchChunks(createRawTarStream(options));
+}
+
+async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Uint8Array> {
+    const { workspace, roots, signal } = options;
+    const queue = new AsyncQueue<QueuedEntry>(
+        Math.max(1, parseInt(process.env["FAST_CACHE_PREFETCH"] ?? String(DEFAULT_QUEUE_DEPTH), 10))
+    );
+    const stats: TarCreateStats = {
+        entries: 0,
+        files: 0,
+        directories: 0,
+        symlinks: 0,
+        hardlinks: 0,
+        uncompressedBytes: 0
+    };
+    const gcEvery = Math.max(0, parseInt(process.env["FAST_CACHE_GC_EVERY"] ?? "10000", 10));
+    let completedFiles = 0;
+
+    const producer = (async () => {
+        const visitedNames = new Set<string>();
+        const visitedPaths = new Set<string>();
+        const inodeToName = new Map<string, string>();
+
+        const walk = async (absolute: string): Promise<void> => {
+            signal?.throwIfAborted();
+            const key = path.resolve(absolute);
+            if (visitedPaths.has(key)) {
+                return;
+            }
+            visitedPaths.add(key);
+
+            let stat;
+            try {
+                stat = await lstat(key);
+            } catch (err) {
+                const code = (err as NodeJS.ErrnoException).code;
+                if (code === "ENOENT" || code === "ENOTDIR") {
+                    return;
+                }
+                throw err;
+            }
+
+            const name = toArchiveName(key, workspace);
+            if (visitedNames.has(name)) {
+                return;
+            }
+            visitedNames.add(name);
+
+            if (stat.isDirectory()) {
+                const dirName = name.endsWith("/") ? name : `${name}/`;
+                const entry: QueuedEntry = {
+                    name: dirName,
+                    mode: stat.mode & 0o7777,
+                    uid: stat.uid,
+                    gid: stat.gid,
+                    size: 0,
+                    mtime: mtimeOf(stat),
+                    type: "dir",
+                    linkname: "",
+                    uname: "",
+                    gname: "",
+                    devmajor: 0,
+                    devminor: 0
+                };
+                stats.entries++;
+                stats.directories++;
+                options.onEntry?.(entry);
+                await queue.push(entry);
+                let children;
+                try {
+                    children = await readdir(key);
+                } catch (err) {
+                    const code = (err as NodeJS.ErrnoException).code;
+                    if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES") {
+                        return;
+                    }
+                    throw err;
+                }
+                children.sort();
+                for (const child of children) {
+                    await walk(path.join(key, child));
+                }
+                return;
+            }
+
+            if (stat.isSymbolicLink()) {
+                const target = await readlink(key);
+                const entry: QueuedEntry = {
+                    name,
+                    mode: 0o777,
+                    uid: stat.uid,
+                    gid: stat.gid,
+                    size: 0,
+                    mtime: mtimeOf(stat),
+                    type: "symlink",
+                    linkname: target,
+                    uname: "",
+                    gname: "",
+                    devmajor: 0,
+                    devminor: 0
+                };
+                stats.entries++;
+                stats.symlinks++;
+                options.onEntry?.(entry);
+                await queue.push(entry);
+                return;
+            }
+
+            if (!stat.isFile()) {
+                return;
+            }
+
+            if (stat.nlink > 1) {
+                const inodeKey = `${stat.dev}:${stat.ino}`;
+                const existing = inodeToName.get(inodeKey);
+                if (existing !== undefined) {
+                    const entry: QueuedEntry = {
+                        name,
+                        mode: stat.mode & 0o7777,
+                        uid: stat.uid,
+                        gid: stat.gid,
+                        size: 0,
+                        mtime: mtimeOf(stat),
+                        type: "hardlink",
+                        linkname: existing,
+                        uname: "",
+                        gname: "",
+                        devmajor: 0,
+                        devminor: 0
+                    };
+                    stats.entries++;
+                    stats.hardlinks++;
+                    options.onEntry?.(entry);
+                    await queue.push(entry);
+                    return;
+                }
+                inodeToName.set(inodeKey, name);
+            }
+
+            const size = stat.size;
+            const entry: QueuedEntry = {
+                name,
+                mode: stat.mode & 0o7777,
+                uid: stat.uid,
+                gid: stat.gid,
+                size,
+                mtime: mtimeOf(stat),
+                type: "file",
+                linkname: "",
+                uname: "",
+                gname: "",
+                devmajor: 0,
+                devminor: 0,
+                absolute: key
+            };
+            if (size <= PREFETCH_LIMIT) {
+                entry.prefetch = readFile(key);
+                entry.prefetch.catch(() => undefined);
+            }
+            stats.entries++;
+            stats.files++;
+            options.onEntry?.(entry);
+            await queue.push(entry);
+        };
+
+        try {
+            const sorted = [...roots].sort();
+            for (const root of sorted) {
+                await walk(root);
+            }
+            queue.close();
+        } catch (err) {
+            queue.close(err as Error);
+            throw err;
+        }
+    })();
+
+    function* emit(entry: TarEntry): Generator<Uint8Array> {
+        const encoded = encodeEntry(entry, {
+            paxPrefix: path.basename(entry.name) || "entry"
+        });
+        for (const block of encoded.preamble) {
+            yield block;
+        }
+        yield encoded.header;
+    }
+
+    const emitLargeFile = async function* (
+        absolute: string,
+        size: number
+    ): AsyncGenerator<Uint8Array> {
+        if (size === 0) {
+            return;
+        }
+        const stream = createReadStream(absolute, { highWaterMark: 256 * 1024 });
+        let remaining = size;
+        for await (const chunk of stream) {
+            signal?.throwIfAborted();
+            const buffer = chunk as Buffer;
+            const take = Math.min(buffer.length, remaining);
+            if (take > 0) {
+                remaining -= take;
+                yield take === buffer.length ? buffer : buffer.subarray(0, take);
+            }
+            if (remaining <= 0) {
+                break;
+            }
+        }
+        stream.destroy();
+        if (remaining > 0) {
+            const pad = Buffer.alloc(Math.min(remaining, 1024 * 1024));
+            while (remaining > 0) {
+                const take = Math.min(remaining, pad.length);
+                remaining -= take;
+                yield pad.subarray(0, take);
+            }
+        }
+    };
+
+    try {
+        while (true) {
+            const entry = await queue.shift();
+            if (!entry) {
+                break;
+            }
+            signal?.throwIfAborted();
+            for (const block of emit(entry)) {
+                yield block;
+            }
+            if (entry.type !== "file") {
+                continue;
+            }
+            options.onFileBytes?.(entry.size);
+            stats.uncompressedBytes += entry.size;
+            let written = 0;
+            if (entry.prefetch) {
+                const data = await entry.prefetch;
+                const take = Math.min(data.byteLength, entry.size);
+                if (take > 0) {
+                    written = take;
+                    yield take === data.byteLength ? data : data.subarray(0, take);
+                }
+            } else if (entry.absolute) {
+                for await (const chunk of emitLargeFile(entry.absolute, entry.size)) {
+                    written += chunk.byteLength;
+                    yield chunk;
+                }
+            }
+            if (written < entry.size) {
+                let remaining = entry.size - written;
+                const pad = Buffer.alloc(Math.min(remaining, 1024 * 1024));
+                while (remaining > 0) {
+                    const take = Math.min(remaining, pad.length);
+                    remaining -= take;
+                    yield pad.subarray(0, take);
+                }
+            }
+            const padding = entry.size % BLOCK_SIZE;
+            if (padding !== 0) {
+                yield Buffer.alloc(BLOCK_SIZE - padding);
+            }
+            if (gcEvery > 0 && ++completedFiles % gcEvery === 0) {
+                const bun = (globalThis as { Bun?: { gc?: (force: boolean) => void } }).Bun;
+                if (typeof bun?.gc === "function") {
+                    bun.gc(true);
+                }
+            }
+        }
+        yield TAR_END;
+        options.onStats?.(stats);
+    } finally {
+        queue.close();
+        await producer.catch(() => undefined);
+    }
+}
+
+export function tarStats(stats: TarCreateStats): TarCreateStats {
+    return { ...stats };
+}

@@ -1,0 +1,49 @@
+# Formal compatibility and safety checks
+
+These models are deliberately small and are paired with executable tests. They
+answer different questions from the unit/integration suite.
+
+| Tool | Model | Question | Why it matters here |
+|---|---|---|---|
+| Z3 | `z3/version.smt2` | Is the cache-version component sequence identical to upstream for every path list, compression method and platform? | A one-component difference is a silent cache miss. The model also shows the Windows `windows-only` component is observable. |
+| Z3 | `z3/tar_padding.smt2` | Is tar padding in `[0, 511]` and block aligned? Does a `size % 512` bug get detected? | Off-by-one padding would turn data into a header. |
+| Alloy | `alloy/path_safety.als` | Can an archive-created symlink be used as a parent to write outside an allowed root? Does a lexical prefix check alone stop `..`? | This is the archive-extraction threat model. |
+| TLA+ | `tla/TarParser.tla` | Does the parser consume header/data/padding exactly once and never start a header mid-entry? | Streaming state machines are where truncation and desync bugs live. |
+| TLA+ | `tla/CacheLifecycle.tla` | Are `CACHE_KEY`, `cache-hit`, save-on-exact-hit, lookup-only and fail-on-cache-miss invariants preserved? | These are the observable `actions/cache` lifecycle semantics. |
+
+Run:
+
+```sh
+bun run formal
+```
+
+The tools are downloaded into `formal/tools/` (ignored by git) and need
+OpenJDK plus `z3` on `PATH`.
+
+## Scope
+
+- The Z3 version proof assumes SHA-256 is collision resistant and that equal
+  component strings produce equal digests. It proves the preimage equality.
+- Alloy searches a bounded universe of 3 paths/components. It can find security
+  counterexamples, but "no counterexample" is not an unbounded proof.
+- TLC explores the complete state graph for the configured small constants.
+  `TarParser` uses entries up to 7 bytes; the 512-byte alignment law is checked
+  separately with Z3 and by compatibility tests against GNU/BSD tar.
+- TLA+ lifecycle constants model one primary key and one restore key; the real
+  action additionally limits the key count to 10 and validates length/commas,
+  which is covered by unit tests.
+
+## Bugs these models/tests found during development
+
+- The PAX extended header was emitted with type `0` instead of `x`, so system
+  tar treated `PaxHeaders/...` as a regular file. Caught by the system-tar
+  compatibility test; the parser model explains why the following header must
+  be interpreted as metadata first.
+- Symlink mtimes were not restored, because `symlink()` does not apply times.
+  Caught by the randomized round-trip test; fixed with `lutimes`.
+- A per-file promise chain allowed a file handle to be closed while another
+  chunk was still being written (EBADF). Replaced with a per-job write chain
+  and a fixed read-ahead queue.
+- The parser copied every decompressed chunk when a header straddled a chunk
+  boundary. Now only the 512-byte header is stitched, which removed the
+  multi-hundred-MB allocator spike.

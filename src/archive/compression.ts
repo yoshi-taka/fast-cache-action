@@ -1,0 +1,142 @@
+import {
+    constants as zlibConstants,
+    createGunzip,
+    createGzip,
+    createZstdCompress,
+    createZstdDecompress
+} from "node:zlib";
+import type { Transform } from "node:stream";
+import { cpus } from "node:os";
+
+import { CompressionMethod } from "../constants";
+
+export type ArchiveFormat = "zstd" | "gzip" | "tar";
+
+/** Sniff the archive format from its first bytes. */
+export function detectArchiveFormat(prefix: Uint8Array): ArchiveFormat {
+    if (prefix.length >= 4) {
+        if (prefix[0] === 0x28 && prefix[1] === 0xb5 && prefix[2] === 0x2f && prefix[3] === 0xfd) {
+            return "zstd";
+        }
+        if (prefix[0] === 0x1f && prefix[1] === 0x8b) {
+            return "gzip";
+        }
+    }
+    return "tar";
+}
+
+export function createDecompressor(format: ArchiveFormat): Transform | undefined {
+    switch (format) {
+        case "zstd":
+            return createZstdDecompress();
+        case "gzip":
+            return createGunzip();
+        case "tar":
+            return undefined;
+    }
+}
+
+export function createCompressor(
+    method: CompressionMethod,
+    level?: number
+): Transform {
+    if (method === CompressionMethod.Gzip) {
+        return createGzip({ level: clampGzipLevel(level) });
+    }
+    // Upstream uses zstdmt (multi-threaded) with level 3. node:zlib maps to the
+    // same libzstd, and Bun enables workers when requested.
+    const workers = Math.max(0, Math.min(8, cpus().length - 1));
+    const opts: Record<string, unknown> = { level: level ?? 3 };
+    if (workers > 0) {
+        opts.params = { [zlibConstants.ZSTD_c_nbWorkers]: workers };
+    }
+    try {
+        return createZstdCompress(opts as never);
+    } catch {
+        // Some Bun builds are linked without zstd's multithread support.
+        return createZstdCompress({ level: level ?? 3 } as never);
+    }
+}
+
+function clampGzipLevel(level: number | undefined): number {
+    if (level === undefined) {
+        return 6;
+    }
+    return Math.max(0, Math.min(9, level));
+}
+
+export function compressionName(method: CompressionMethod): "gzip" | "zstd" {
+    return method === CompressionMethod.Gzip ? "gzip" : "zstd";
+}
+
+export interface CompressedArchiveStats {
+    compressedBytes: number;
+    uncompressedBytes: number;
+}
+
+/**
+ * Compress an async iterable of buffers, yielding compressed chunks. This
+ * keeps a single chunk in flight and avoids materialising multi-GB archives.
+ */
+export async function* compressIterable(
+    source: AsyncIterable<Uint8Array>,
+    method: CompressionMethod,
+    onUncompressed?: (bytes: number) => void
+): AsyncGenerator<Uint8Array> {
+    const compressor = createCompressor(method);
+    const chunks: Uint8Array[] = [];
+    let wake: (() => void) | undefined;
+    let ended = false;
+    let failure: Error | undefined;
+    compressor.on("data", (chunk: Buffer) => {
+        chunks.push(chunk);
+        wake?.();
+    });
+    compressor.on("error", (err: Error) => {
+        failure = err;
+        ended = true;
+        wake?.();
+    });
+    compressor.on("end", () => {
+        ended = true;
+        wake?.();
+    });
+    const writer = (async () => {
+        try {
+            for await (const chunk of source) {
+                onUncompressed?.(chunk.byteLength);
+                if (!compressor.write(chunk)) {
+                    await new Promise<void>(resolve => compressor.once("drain", resolve));
+                }
+            }
+            compressor.end();
+        } catch (err) {
+            compressor.destroy(err as Error);
+        }
+    })();
+
+    try {
+        while (true) {
+            while (chunks.length) {
+                yield chunks.shift()!;
+            }
+            if (ended) {
+                break;
+            }
+            await new Promise<void>(resolve => {
+                wake = resolve;
+            });
+        }
+        await writer;
+        if (failure) {
+            throw failure;
+        }
+    } finally {
+        // If the consumer stopped early (upload failure, abort), stop reading
+        // the source and release the compressor.
+        if (!ended) {
+            compressor.destroy();
+        }
+        await writer.catch(() => undefined);
+    }
+}

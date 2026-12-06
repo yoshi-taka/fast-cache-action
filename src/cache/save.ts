@@ -1,0 +1,203 @@
+/**
+ * Save lifecycle: create a streaming tar, compress it, and upload while both
+ * are still running. v2 finalizes after the block list is committed; v1
+ * reserves first and commits after the last PATCH.
+ */
+import * as core from "../runtime/core";
+import { CacheFileSizeLimit, CompressionMethod } from "../constants";
+import { ValidationError } from "../errors";
+import * as metrics from "../metrics";
+import { createTarStream, type TarCreateStats } from "../archive/writer";
+import { resolvePaths, workspacePath } from "../archive/paths";
+import { compressIterable } from "../archive/compression";
+import {
+    getCacheMode,
+    getCacheServiceVersion,
+    getRuntimeToken,
+    isCacheWritable,
+    type CacheOptions
+} from "./config";
+import { detectCompressionMethod } from "./version";
+import { AzureBlockSink, ChunkUploadSink } from "./http";
+import { chunkUploadUrl, commitCacheV1, reserveCacheV1 } from "./v1";
+import { createCacheEntryV2, finalizeCacheEntryV2 } from "./v2";
+
+const MiB = 1024 * 1024;
+
+function checkPaths(paths: string[]): void {
+    if (!paths || paths.length === 0) {
+        throw new ValidationError("Path Validation Error: At least one directory or file path is required");
+    }
+}
+
+function checkKey(key: string): void {
+    if (key.length > 512) {
+        throw new ValidationError(`Key Validation Error: ${key} cannot be larger than 512 characters.`);
+    }
+    if (!/^[^,]*$/.test(key)) {
+        throw new ValidationError(`Key Validation Error: ${key} cannot contain commas.`);
+    }
+}
+
+function uploadChunkSize(explicit?: number): number {
+    const env = Number(process.env["CACHE_UPLOAD_CHUNK_SIZE"]);
+    let size = explicit;
+    if (Number.isFinite(env) && env > 0) {
+        size = Math.min(128 * MiB, env * MiB);
+    }
+    return Math.max(1, size ?? 32 * MiB);
+}
+
+function uploadConcurrency(): number {
+    const env = Number(process.env["CACHE_UPLOAD_CONCURRENCY"]);
+    if (Number.isFinite(env) && env > 0) {
+        return Math.min(32, Math.floor(env));
+    }
+    return 6;
+}
+
+export interface SaveTiming {
+    cacheId: number;
+    compressedBytes: number;
+    tarStats: TarCreateStats;
+    method: CompressionMethod;
+}
+
+export async function saveCache(
+    paths: string[],
+    key: string,
+    options: CacheOptions = {},
+    enableCrossOsArchive = false
+): Promise<number> {
+    checkPaths(paths);
+    checkKey(key);
+    const cacheMode = getCacheMode();
+    if (!isCacheWritable(cacheMode)) {
+        core.info(`Cache save skipped: the effective cache-mode '${cacheMode}' does not permit writes.`);
+        core.debug(`Skipped save for paths [${paths.join(", ")}] with key '${key}'.`);
+        return -1;
+    }
+
+    const serviceVersion = getCacheServiceVersion();
+    core.debug(`Cache service version: ${serviceVersion}`);
+    const compressionMethod = detectCompressionMethod();
+    const workspace = workspacePath();
+    const resolved = await resolvePaths(paths, workspace);
+    core.debug("Cache Paths:");
+    core.debug(JSON.stringify(resolved.names));
+    if (resolved.roots.length === 0) {
+        throw new Error(
+            "Path Validation Error: Path(s) specified in the action for caching do(es) not exist, hence no cache is being saved."
+        );
+    }
+
+    const started = performance.now();
+    let cacheId = -1;
+    let tarStats: TarCreateStats = {
+        entries: 0,
+        files: 0,
+        directories: 0,
+        symlinks: 0,
+        hardlinks: 0,
+        uncompressedBytes: 0
+    };
+
+    if (serviceVersion === "v2") {
+        metrics.start("save.reserve");
+        const entry = await createCacheEntryV2(
+            key,
+            paths,
+            compressionMethod,
+            enableCrossOsArchive
+        );
+        metrics.end("save.reserve");
+        const sink = new AzureBlockSink(entry.uploadUrl, {
+            blockSize: parseInt(process.env["FAST_CACHE_UPLOAD_BLOCK_SIZE"] ?? String(32 * MiB), 10),
+            concurrency: uploadConcurrency()
+        });
+        const result = await streamArchive(resolved.roots, workspace, compressionMethod, sink, stats => {
+            tarStats = stats;
+        }, options);
+        metrics.start("save.finalize");
+        cacheId = await finalizeCacheEntryV2(key, entry.version, result.size);
+        metrics.end("save.finalize");
+        core.info(`Cache Size: ~${Math.round(result.size / MiB)} MB (${result.size} B)`);
+    } else {
+        metrics.start("save.reserve");
+        const reservation = await reserveCacheV1(
+            key,
+            paths,
+            compressionMethod,
+            enableCrossOsArchive
+        );
+        metrics.end("save.reserve");
+        const sink = new ChunkUploadSink(chunkUploadUrl(reservation.cacheId), {
+            token: getRuntimeToken(),
+            uploadChunkSize: uploadChunkSize(options.uploadChunkSize),
+            concurrency: uploadConcurrency()
+        });
+        const result = await streamArchive(resolved.roots, workspace, compressionMethod, sink, stats => {
+            tarStats = stats;
+        }, options);
+        metrics.start("save.commit");
+        await commitCacheV1(reservation.cacheId, result.size);
+        metrics.end("save.commit");
+        core.info(`Cache Size: ~${Math.round(result.size / MiB)} MB (${result.size} B)`);
+        core.info("Cache saved successfully");
+        cacheId = reservation.cacheId;
+    }
+
+    metrics.setMeta("cacheId", cacheId);
+    metrics.setMeta("compression", compressionMethod);
+    metrics.setMeta("tarEntries", tarStats.entries);
+    metrics.setMeta("tarFiles", tarStats.files);
+    metrics.setMeta("tarSymlinks", tarStats.symlinks);
+    metrics.setMeta("tarHardlinks", tarStats.hardlinks);
+    metrics.setMeta("saveWallMs", performance.now() - started);
+    return cacheId;
+}
+
+interface UploadSink {
+    write(chunk: Uint8Array): Promise<void>;
+    finish(): Promise<{ size: number }>;
+}
+
+async function streamArchive(
+    roots: string[],
+    workspace: string,
+    method: CompressionMethod,
+    sink: UploadSink,
+    onStats: (stats: TarCreateStats) => void,
+    options: CacheOptions
+): Promise<{ size: number }> {
+    const source = createTarStream({
+        workspace,
+        roots,
+        onEntry: entry => core.debug(`Packing ${entry.name}`),
+        onFileBytes: bytes => metrics.addBytes("archive.read", bytes),
+        onStats
+    });
+    const compressed = compressIterable(source, method, bytes =>
+        metrics.addBytes("archive.uncompressed", bytes)
+    );
+    metrics.start("save.upload");
+    let uploaded = 0;
+    try {
+        for await (const chunk of compressed) {
+            uploaded += chunk.byteLength;
+            if (uploaded > CacheFileSizeLimit) {
+                throw new Error(
+                    `Cache size of ~${Math.round(uploaded / MiB)} MB (${uploaded} B) is over the 10GB limit, not saving cache.`
+                );
+            }
+            await sink.write(chunk);
+        }
+        const result = await sink.finish();
+        return result;
+    } finally {
+        metrics.end("save.upload", { bytes: uploaded });
+        if (uploaded > 0) {
+            metrics.setMeta("uploadedBytes", uploaded);
+        }
+    }
+}

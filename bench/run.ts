@@ -1,0 +1,340 @@
+/**
+ * Benchmark fast-cache-action against the exact archive pipeline used by
+ * actions/cache on Linux (GNU tar + zstd/unzstd).
+ *
+ * Usage:
+ *   bun run bench:fixture --files 200000 --out /tmp/fca-bench
+ *   bun run bench --workdir /tmp/fca-bench --runs 3
+ */
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import * as path from "node:path";
+
+import { resolvePaths } from "../src/archive/paths";
+
+interface RunResult {
+    name: string;
+    run: number;
+    wallMs: number;
+    cpuUserMs?: number;
+    cpuSystemMs?: number;
+    peakRssBytes?: number;
+    archiveBytes?: number;
+    metrics?: Record<string, unknown>;
+}
+
+function arg(name: string, fallback: string): string {
+    const index = process.argv.indexOf(`--${name}`);
+    return index >= 0 ? process.argv[index + 1] : fallback;
+}
+
+function flag(name: string): boolean {
+    return process.argv.includes(`--${name}`);
+}
+
+const root = path.resolve(import.meta.dir, "..");
+const workdir = path.resolve(arg("workdir", path.join(Bun.env.TMPDIR ?? "/tmp", "fast-cache-bench")));
+const runs = parseInt(arg("runs", "3"), 10);
+const fixture = path.join(workdir, "fixture");
+const tree = path.join(fixture, "tree");
+const method = arg("method", "zstd");
+
+async function runCommand(
+    name: string,
+    command: string[],
+    options: { cwd?: string; env?: Record<string, string>; run?: number } = {}
+): Promise<RunResult> {
+    const run = options.run ?? 0;
+    const started = performance.now();
+    const proc = Bun.spawn(command, {
+        cwd: options.cwd ?? root,
+        env: { ...process.env, ...(options.env ?? {}) },
+        stdout: "pipe",
+        stderr: "pipe"
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+        proc.exited
+    ]);
+    const wallMs = performance.now() - started;
+    if (exitCode !== 0) {
+        throw new Error(`${name} failed (${exitCode}):\n${stderr.slice(-4000)}`);
+    }
+    return { name, run, wallMs, metrics: parseMetrics(stderr), ...parseTime(stderr) };
+}
+
+function parseMetrics(stderr: string): Record<string, unknown> | undefined {
+    const match = /^\{.*"wallMs".*\}$/m.exec(stderr);
+    if (!match) {
+        return undefined;
+    }
+    try {
+        return JSON.parse(match[0]) as Record<string, unknown>;
+    } catch {
+        return undefined;
+    }
+}
+
+function parseTime(stderr: string): { cpuUserMs?: number; cpuSystemMs?: number; peakRssBytes?: number } {
+    const macRss = /maximum resident set size\s+(\d+)/i.exec(stderr);
+    const linuxRss = /Maximum resident set size \(kbytes\):\s*(\d+)/i.exec(stderr);
+    const user = /([\d.]+)\s+user\s+([\d.]+)\s+sys/i.exec(stderr);
+    return {
+        peakRssBytes: macRss ? Number(macRss[1]) : linuxRss ? Number(linuxRss[1]) * 1024 : undefined,
+        cpuUserMs: user ? Number(user[1]) * 1000 : undefined,
+        cpuSystemMs: user ? Number(user[2]) * 1000 : undefined
+    };
+}
+
+function tarIsGnu(): boolean {
+    const result = Bun.spawnSync(["tar", "--version"]);
+    return result.stdout.toString().toLowerCase().includes("gnu tar");
+}
+
+function restoreTarCommand(archive: string, out: string): string {
+    if (tarIsGnu()) {
+        return `tar --use-compress-program=unzstd -xf '${archive}' -P -C '${out}'`;
+    }
+    return `zstd -dc '${archive}' | tar -xf - -P -C '${out}'`;
+}
+
+function timeWrapper(script: string): string[] {
+    const time = "/usr/bin/time";
+    return process.platform === "darwin" ? [time, "-l", "bash", "-c", script] : [time, "-v", "bash", "-c", script];
+}
+
+async function prepare(): Promise<void> {
+    await mkdir(workdir, { recursive: true });
+    if (!(await Bun.file(path.join(fixture, "fixture.json")).exists())) {
+        console.log("generating fixture...");
+        const proc = Bun.spawn(
+            [process.execPath, "bench/gen-fixture.ts", "--out", fixture, "--files", arg("files", "120000")],
+            { cwd: root, stdout: "inherit", stderr: "inherit" }
+        );
+        const code = await proc.exited;
+        if (code !== 0) {
+            throw new Error("fixture generation failed");
+        }
+    }
+    const resolved = await resolvePaths(["tree"], fixture);
+    const manifest = path.join(workdir, "manifest.txt");
+    await writeFile(manifest, resolved.names.join("\n"));
+    const refArchive = path.join(workdir, "upstream.tzst");
+    if (!(await Bun.file(refArchive).exists())) {
+        console.log("creating upstream (tar + zstd) archive...");
+        const result = await runCommand(
+            "upstream-save",
+            timeWrapper(
+                `tar --posix -cf - -C '${fixture}' -P --files-from '${manifest}' | zstd -q -T0 -o '${refArchive}'`
+            )
+        );
+        console.log(`  upstream archive: ${(await stat(refArchive)).size} bytes in ${result.wallMs.toFixed(0)} ms`);
+    }
+}
+
+function applyWorkerMetrics(result: RunResult, file: string, text: string): void {
+    const line = text.trim().split("\n").pop();
+    if (!line) {
+        return;
+    }
+    const timing = JSON.parse(line) as {
+        wallMs?: number;
+        cpuUserMs?: number;
+        cpuSystemMs?: number;
+        peakRssBytes?: number;
+        meta?: Record<string, unknown>;
+    };
+    result.metrics = { ...(result.metrics ?? {}), ...timing, ...(timing.meta ?? {}) };
+    result.cpuUserMs = timing.cpuUserMs;
+    result.cpuSystemMs = timing.cpuSystemMs;
+    result.peakRssBytes = timing.peakRssBytes;
+}
+
+async function collect(name: string, result: RunResult, archive?: string): Promise<RunResult> {
+    let archiveBytes: number | undefined;
+    if (archive) {
+        archiveBytes = (await stat(archive)).size;
+    }
+    return { ...result, name, archiveBytes };
+}
+
+async function main(): Promise<void> {
+    await prepare();
+    const fixtureInfo = JSON.parse(await readFile(path.join(fixture, "fixture.json"), "utf8")) as {
+        files: number;
+        bytes: number;
+    };
+    console.log(
+        `fixture: ${fixtureInfo.files} files, ${(fixtureInfo.bytes / 1024 / 1024).toFixed(1)} MiB`
+    );
+
+    const oursArchive = path.join(workdir, `ours.${method === "gzip" ? "tgz" : "tzst"}`);
+    const refArchive = path.join(workdir, "upstream.tzst");
+    const results: RunResult[] = [];
+
+    for (let run = 0; run < runs; run++) {
+        // Save
+        const oursOut = path.join(workdir, "ours-out");
+        await rm(oursOut, { recursive: true, force: true });
+        await mkdir(oursOut, { recursive: true });
+        const oursMetrics = path.join(workdir, `ours-save-${run}.jsonl`);
+        await writeFile(oursMetrics, "");
+        const oursSave = await runCommand(
+            "save-ours",
+            [
+                process.execPath,
+                "bench/worker.ts",
+                "--mode",
+                "save-ours",
+                "--workspace",
+                fixture,
+                "--archive",
+                oursArchive,
+                "--method",
+                method
+            ],
+            { env: { FAST_CACHE_METRICS_FILE: oursMetrics }, run }
+        );
+        applyWorkerMetrics(oursSave, oursMetrics, await readFile(oursMetrics, "utf8"));
+        results.push(await collect("save-ours", oursSave, oursArchive));
+        results.push(
+            await collect(
+                "save-tar+zstd",
+                await runCommand(
+                    "save-tar+zstd",
+                    timeWrapper(
+                        `rm -f '${path.join(workdir, "upstream-run.tzst")}'; tar --posix -cf - -C '${fixture}' -P --files-from '${path.join(workdir, "manifest.txt")}' | zstd -q -T0 -o '${path.join(workdir, "upstream-run.tzst")}'`
+                    ),
+                    { run }
+                ),
+                path.join(workdir, "upstream-run.tzst")
+            )
+        );
+
+        // Extract
+        const outOurs = path.join(workdir, `extract-ours-${run}`);
+        await rm(outOurs, { recursive: true, force: true });
+        await mkdir(outOurs, { recursive: true });
+        const restoreMetrics = path.join(workdir, `restore-${run}.jsonl`);
+        await writeFile(restoreMetrics, "");
+        const restoreOurs = await runCommand(
+            "restore-ours",
+            [
+                process.execPath,
+                "bench/worker.ts",
+                "--mode",
+                "restore-ours",
+                "--workspace",
+                outOurs,
+                "--archive",
+                oursArchive,
+                "--method",
+                method
+            ],
+            { env: { FAST_CACHE_METRICS_FILE: restoreMetrics }, run }
+        );
+        applyWorkerMetrics(restoreOurs, restoreMetrics, await readFile(restoreMetrics, "utf8"));
+        results.push(await collect("restore-ours", restoreOurs));
+
+        const outRef = path.join(workdir, `extract-tar-${run}`);
+        await rm(outRef, { recursive: true, force: true });
+        await mkdir(outRef, { recursive: true });
+        results.push(
+            await collect(
+                "restore-tar+unzstd",
+                await runCommand(
+                    "restore-tar+unzstd",
+                    timeWrapper(restoreTarCommand(refArchive, outRef)),
+                    { run }
+                )
+            )
+        );
+
+        // Streaming download + extraction
+        const outDownload = path.join(workdir, `download-${run}`);
+        await rm(outDownload, { recursive: true, force: true });
+        await mkdir(outDownload, { recursive: true });
+        const downloadMetrics = path.join(workdir, `download-${run}.jsonl`);
+        await writeFile(downloadMetrics, "");
+        const download = await runCommand(
+            "download-ours",
+            [
+                process.execPath,
+                "bench/worker.ts",
+                "--mode",
+                "download-ours",
+                "--workspace",
+                outDownload,
+                "--archive",
+                oursArchive,
+                "--method",
+                method
+            ],
+            { env: { FAST_CACHE_METRICS_FILE: downloadMetrics }, run }
+        );
+        applyWorkerMetrics(download, downloadMetrics, await readFile(downloadMetrics, "utf8"));
+        results.push(await collect("download-ours", download));
+    }
+
+    const grouped = new Map<string, RunResult[]>();
+    for (const result of results) {
+        const list = grouped.get(result.name) ?? [];
+        list.push(result);
+        grouped.set(result.name, list);
+    }
+
+    const rows: Array<Record<string, string | number>> = [];
+    for (const [name, list] of grouped) {
+        const median = (values: number[]) =>
+            [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
+        const row: Record<string, string | number> = {
+            name,
+            runs: list.length,
+            wallMs: Math.round(median(list.map(x => x.wallMs))),
+            cpuMs: Math.round(
+                median(list.map(x => (x.cpuUserMs ?? 0) + (x.cpuSystemMs ?? 0)))
+            ),
+            peakRssMiB: Math.round(median(list.map(x => (x.peakRssBytes ?? 0) / 1024 / 1024))),
+            archiveMiB: Number(
+                (median(list.map(x => x.archiveBytes ?? 0)) / 1024 / 1024).toFixed(2)
+            )
+        };
+        const metrics = list.find(x => x.metrics)?.metrics;
+        if (metrics) {
+            const spans = (metrics.spans ?? {}) as Record<string, number>;
+            for (const key of Object.keys(spans)) {
+                if (key === "save.pack" || key === "restore.stream" || key === "download.stream") {
+                    row[`${key}Ms`] = Math.round(spans[key]);
+                }
+            }
+        }
+        rows.push(row);
+    }
+
+    console.log("\n| benchmark | runs | wall ms | cpu ms | peak RSS MiB | archive MiB |");
+    console.log("|---|---:|---:|---:|---:|---:|");
+    for (const row of rows) {
+        console.log(
+            `| ${row.name} | ${row.runs} | ${row.wallMs} | ${row.cpuMs} | ${row.peakRssMiB} | ${row.archiveMiB} |`
+        );
+    }
+
+    const report = {
+        fixture: fixtureInfo,
+        method,
+        results: rows,
+        raw: results
+    };
+    await writeFile(path.join(workdir, "results.json"), JSON.stringify(report, null, 2));
+    console.log(`\nwrote ${path.join(workdir, "results.json")}`);
+    if (flag("strict")) {
+        // Smoke assertions for CI: our restore must not regress wildly.
+        const ours = rows.find(row => row.name === "restore-ours");
+        const tar = rows.find(row => row.name === "restore-tar+unzstd");
+        if (ours && tar && (ours.wallMs as number) > (tar.wallMs as number) * 1.5) {
+            throw new Error("restore-ours is more than 1.5x slower than tar+unzstd");
+        }
+    }
+}
+
+await main();

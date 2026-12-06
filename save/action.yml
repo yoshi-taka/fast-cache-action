@@ -1,0 +1,23 @@
+name: 'Fast Cache Save'
+description: 'Save cached dependencies and build outputs without restoring first'
+author: 'fast-cache-action contributors'
+inputs:
+  path:
+    description: 'Files, directories, or wildcard patterns to cache'
+    required: true
+  key:
+    description: 'Explicit key for the cache entry to save'
+    required: true
+  upload-chunk-size:
+    description: 'Chunk size in bytes used to split large files during upload'
+    required: false
+  enableCrossOsArchive:
+    description: 'When true, allow the saved archive to be restored on another operating system'
+    default: 'false'
+    required: false
+runs:
+  using: 'node24'
+  main: '../dist/save-only/index.js'
+branding:
+  icon: 'archive'
+  color: 'gray-dark'

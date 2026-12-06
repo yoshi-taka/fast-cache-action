@@ -1,0 +1,15 @@
+node_modules/
+/bin/
+coverage/
+*.tsbuildinfo
+*.log
+*.jsonl
+.env
+.env.*
+.DS_Store
+.vscode/
+
+/formal/tools/
+/formal/tla/states/
+/formal/alloy/*/
+/formal/path_safety/

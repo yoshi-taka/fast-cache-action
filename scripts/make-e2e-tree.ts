@@ -1,0 +1,25 @@
+/**
+ * Create a deterministic tree for end-to-end cache tests.
+ * Usage: bun scripts/make-e2e-tree.ts <dir>
+ */
+import { chmod, link, mkdir, symlink, writeFile } from "node:fs/promises";
+import * as path from "node:path";
+
+const root = path.resolve(process.argv[2] ?? "fixtures/tree");
+await mkdir(path.join(root, "pkg-a", "nested"), { recursive: true });
+await mkdir(path.join(root, "pkg-b"), { recursive: true });
+await mkdir(path.join(root, "empty"), { recursive: true });
+
+for (let i = 0; i < 200; i++) {
+    const dir = i % 3 === 0 ? "pkg-a" : i % 3 === 1 ? "pkg-b" : "pkg-a/nested";
+    await writeFile(
+        path.join(root, dir, `file-${i}.txt`),
+        `file ${i}\n`.repeat(1 + (i % 8))
+    );
+}
+await writeFile(path.join(root, "pkg-a", "index.js"), "export const x = 1;\n");
+await chmod(path.join(root, "pkg-a", "index.js"), 0o755);
+await writeFile(path.join(root, "README.md"), "e2e fixture\n");
+await link(path.join(root, "README.md"), path.join(root, "README-hardlink.md"));
+await symlink("README.md", path.join(root, "README-link.md"));
+console.log(root);

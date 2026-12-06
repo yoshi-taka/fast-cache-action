@@ -1,0 +1,36 @@
+{
+  "name": "fast-cache-action",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Bun-native, streaming drop-in replacement for actions/cache",
+  "type": "module",
+  "main": "dist/restore/index.js",
+  "scripts": {
+    "build": "bun run scripts/build.ts",
+    "build:native": "bun run scripts/build.ts --native",
+    "test": "bun test",
+    "typecheck": "bun check --no-script",
+    "bench": "bun run bench/run.ts",
+    "bench:fixture": "bun run bench/gen-fixture.ts",
+    "formal": "bash formal/run.sh"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yoshi-taka/fast-cache-action.git"
+  },
+  "keywords": [
+    "actions",
+    "cache",
+    "bun",
+    "zstd",
+    "tar"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/node": "^26.6.11"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
