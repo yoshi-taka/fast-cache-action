@@ -33,7 +33,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: fixtures/tree
-          key: cross-upstream-${{ github.run_id }}-${{ github.run_attempt }}
+          key: cross-upstream-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Wipe
         shell: bash
@@ -44,7 +44,7 @@ jobs:
         uses: ./restore
         with:
           path: fixtures/tree
-          key: cross-upstream-${{ github.run_id }}-${{ github.run_attempt }}
+          key: cross-upstream-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Verify upstream -> fast-cache
         shell: bash
@@ -54,7 +54,7 @@ jobs:
         uses: ./save
         with:
           path: fixtures/tree
-          key: cross-fast-${{ github.run_id }}-${{ github.run_attempt }}
+          key: cross-fast-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Wipe again
         shell: bash
@@ -65,7 +65,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: fixtures/tree
-          key: cross-fast-${{ github.run_id }}-${{ github.run_attempt }}
+          key: cross-fast-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Verify fast-cache -> upstream
         shell: bash
