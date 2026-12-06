@@ -47,3 +47,7 @@ OpenJDK plus `z3` on `PATH`.
 - The parser copied every decompressed chunk when a header straddled a chunk
   boundary. Now only the 512-byte header is stitched, which removed the
   multi-hundred-MB allocator spike.
+- `AzureBlockSink` uploaded the whole 4 MiB block buffer for the final partial
+  block, appending uninitialised bytes and making the finalized size disagree
+  with the archive. Caught by the block-upload test; fixed by slicing to the
+  used length.

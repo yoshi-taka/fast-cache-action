@@ -24,7 +24,8 @@ const DIR_NAMES = ["src", "lib", "node_modules", "d".repeat(70), ".hidden", "wit
 
 test("random trees round-trip", async () => {
     const random = prng(0xc0ffee);
-    for (let iteration = 0; iteration < 8; iteration++) {
+    const iterations = parseInt(process.env["FAST_CACHE_FUZZ_ITERATIONS"] ?? "8", 10);
+    for (let iteration = 0; iteration < iterations; iteration++) {
         const workspace = await tempDir();
         dirs.push(workspace);
         const tree = path.join(workspace, "tree");

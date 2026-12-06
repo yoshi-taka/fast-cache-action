@@ -78,3 +78,49 @@ jobs:
           echo "upstream cache-hit=${{ steps.upstream-restore.outputs.cache-hit }}"
           test "${{ steps.fast-restore.outputs.cache-hit }}" = "true"
           test "${{ steps.upstream-restore.outputs.cache-hit }}" = "true"
+
+  root-action-save:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bun scripts/make-e2e-tree.ts fixtures/tree
+      - name: Run the primary action (restore + post save)
+        id: cache
+        uses: ./
+        with:
+          path: fixtures/tree
+          key: root-action-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify miss
+        shell: bash
+        run: test "${{ steps.cache.outputs.cache-hit }}" = "false"
+
+  root-action-restore:
+    needs: root-action-save
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bun scripts/make-e2e-tree.ts fixtures/expected
+      - run: rm -rf fixtures/tree
+      - name: Restore with the primary action
+        id: cache
+        uses: ./
+        with:
+          path: fixtures/tree
+          key: root-action-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify hit and contents
+        shell: bash
+        run: |
+          test "${{ steps.cache.outputs.cache-hit }}" = "true"
+          bun scripts/verify-tree.ts fixtures/expected fixtures/tree

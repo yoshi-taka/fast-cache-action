@@ -22,6 +22,16 @@ jobs:
       - run: bun run typecheck
       - run: bun test
       - run: bun run build
+      - run: bun run build:native
+      - name: Verify the standalone Linux binary starts
+        env:
+          GITHUB_OUTPUT: ${{ runner.temp }}/native-output
+          GITHUB_STATE: ${{ runner.temp }}/native-state
+          INPUT_PATH: node_modules
+          INPUT_KEY: native-smoke
+        run: |
+          ./bin/linux-x64/fast-cache restore
+          grep -q '^cache-hit=false$' "$GITHUB_OUTPUT"
       - name: Verify the built Node fallback starts
         env:
           GITHUB_OUTPUT: ${{ runner.temp }}/output

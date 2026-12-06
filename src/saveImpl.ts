@@ -10,9 +10,17 @@ import {
 } from "./stateProvider";
 import * as utils from "./utils/actionUtils";
 
-// Catch and log any unhandled exceptions (for example from a file read that
-// races with an upload). A cache save failure must not fail the job.
-process.on("uncaughtException", e => utils.logWarning(e.message));
+let uncaughtHandlerInstalled = false;
+
+function installUncaughtHandler(): void {
+    if (uncaughtHandlerInstalled) {
+        return;
+    }
+    uncaughtHandlerInstalled = true;
+    // Catch and log any unhandled exceptions (for example from a file read
+    // that races with an upload). A cache save failure must not fail the job.
+    process.on("uncaughtException", e => utils.logWarning(e.message));
+}
 
 export interface SaveDeps {
     saveCache: typeof defaultSaveCache;
@@ -28,6 +36,7 @@ export async function saveImpl(
     stateProvider: IStateProvider,
     deps: SaveDeps = defaultDeps
 ): Promise<number | void> {
+    installUncaughtHandler();
     let cacheId = -1;
     try {
         if (!deps.isCacheFeatureAvailable()) {

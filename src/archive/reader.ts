@@ -501,6 +501,9 @@ export class TarExtractor {
                         throw err;
                     }
                 }
+                if ((mode & 0o7000) !== 0) {
+                    job.needsChmod = true;
+                }
             } catch (err) {
                 this.fail(err as Error);
                 this.releaseSlot();
@@ -606,11 +609,14 @@ export class TarExtractor {
                 );
             }
             const handle = job.handle!;
-            if (job.needsChmod) {
-                await handle.chmod(job.mode);
+            try {
+                if (job.needsChmod) {
+                    await handle.chmod(job.mode);
+                }
+                await handle.utimes(job.mtime, job.mtime);
+            } finally {
+                await handle.close();
             }
-            await handle.utimes(job.mtime, job.mtime);
-            await handle.close();
         })()
             .catch(err => {
                 this.fail(err as Error);
@@ -627,6 +633,11 @@ export class TarExtractor {
             return;
         }
         job.done = true;
+        if (job.written !== job.size) {
+            throw new ArchiveError(
+                `Truncated data for ${job.target}: expected ${job.size}, got ${job.written}`
+            );
+        }
         this.ensureDirSync(path.dirname(job.target));
         const flags =
             fsConstants.O_WRONLY |
@@ -666,6 +677,9 @@ export class TarExtractor {
                 } else {
                     fd = openSync(job.target, flags, job.mode);
                 }
+            }
+            if ((job.mode & 0o7000) !== 0) {
+                needsChmod = true;
             }
             try {
                 if (job.chunks.length === 1) {
@@ -884,6 +898,7 @@ export class TarExtractor {
             return;
         }
         this.signal?.throwIfAborted();
+        try {
         const data = chunk;
         let offset = 0;
         if (this.remainder.length > 0) {
@@ -979,30 +994,43 @@ export class TarExtractor {
         if (this.remainder.length > 0) {
             // keep backpressure sane; remainder is < 512 bytes
         }
+        } catch (err) {
+            await this.closeCurrentAndWait().catch(() => undefined);
+            throw err;
+        }
     }
 
     /** Flush and verify the archive. */
-    async finish(): Promise<TarExtractStats> {
-        if (this.remainder.length > 0 && this.state !== "done") {
-            throw new ArchiveError(`Truncated tar header (${this.remainder.length} trailing bytes)`);
-        }
-        if (this.state === "data" && this.remainingData > 0) {
-            throw new ArchiveError(`Truncated tar data (${this.remainingData} bytes missing)`);
-        }
-        if (this.state === "padding" && this.remainingPadding > 0) {
-            throw new ArchiveError(`Truncated tar padding (${this.remainingPadding} bytes missing)`);
-        }
-        if (this.state === "meta" && this.meta && this.meta.remaining > 0) {
-            throw new ArchiveError(`Truncated tar metadata (${this.meta.remaining} bytes missing)`);
-        }
-        // A parse error may leave a partially fed current entry. Close it so
-        // pending file handles cannot keep finish() waiting forever.
+    private async closeCurrentAndWait(): Promise<void> {
+        // A parse error or truncation may leave a partially fed entry. Close it
+        // so file handles are released before the error is reported.
         if (this.currentFile) {
             this.endFileData();
         }
         while (this.pendingFiles > 0) {
             await new Promise<void>(resolve => this.drainWaiters.push(resolve));
         }
+    }
+
+    async finish(): Promise<TarExtractStats> {
+        const headerTruncated = this.remainder.length > 0 && this.state !== "done";
+        const dataTruncated = this.state === "data" && this.remainingData > 0;
+        const paddingTruncated = this.state === "padding" && this.remainingPadding > 0;
+        const metaTruncated = this.state === "meta" && this.meta && this.meta.remaining > 0;
+        if (headerTruncated || dataTruncated || paddingTruncated || metaTruncated) {
+            await this.closeCurrentAndWait();
+            if (headerTruncated) {
+                throw new ArchiveError(`Truncated tar header (${this.remainder.length} trailing bytes)`);
+            }
+            if (dataTruncated) {
+                throw new ArchiveError(`Truncated tar data (${this.remainingData} bytes missing)`);
+            }
+            if (paddingTruncated) {
+                throw new ArchiveError(`Truncated tar padding (${this.remainingPadding} bytes missing)`);
+            }
+            throw new ArchiveError(`Truncated tar metadata (${this.meta?.remaining ?? 0} bytes missing)`);
+        }
+        await this.closeCurrentAndWait();
         await this.resolveHardlinks();
         await this.applyDirectoryMetadata();
         if (this.firstError) {

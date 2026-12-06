@@ -1,0 +1,91 @@
+import { afterAll, expect, test } from "bun:test";
+
+import { AzureBlockSink, ChunkUploadSink } from "../src/cache/http";
+
+const blocks = new Map<string, Map<string, Buffer>>();
+const blobs = new Map<string, Buffer>();
+let lastBlockList = "";
+
+const server = Bun.serve({
+    port: 0,
+    async fetch(request) {
+        const url = new URL(request.url);
+        const id = url.pathname.split("/").pop() ?? "default";
+        const comp = url.searchParams.get("comp");
+        if (comp === "block") {
+            const blockId = url.searchParams.get("blockid")!;
+            const map = blocks.get(id) ?? new Map<string, Buffer>();
+            map.set(blockId, Buffer.from(await request.arrayBuffer()));
+            blocks.set(id, map);
+            return new Response(null, { status: 201 });
+        }
+        if (comp === "blocklist") {
+            lastBlockList = await request.text();
+            const ids = [...lastBlockList.matchAll(/<Latest>([^<]+)<\/Latest>/g)].map(m => m[1]);
+            const map = blocks.get(id)!;
+            blobs.set(id, Buffer.concat(ids.map(blockId => map.get(blockId)!)));
+            return new Response(null, { status: 201 });
+        }
+        if (request.method === "PATCH") {
+            const range = request.headers.get("content-range")!;
+            const start = Number(/bytes (\d+)-/.exec(range)![1]);
+            const map = blocks.get(id) ?? new Map<string, Buffer>();
+            map.set(String(start).padStart(16, "0"), Buffer.from(await request.arrayBuffer()));
+            blocks.set(id, map);
+            return new Response(null, { status: 204 });
+        }
+        if (request.method === "PUT") {
+            blobs.set(id, Buffer.from(await request.arrayBuffer()));
+            return new Response(null, { status: 201 });
+        }
+        return new Response("unexpected", { status: 500 });
+    }
+});
+
+afterAll(() => server.stop(true));
+
+test("AzureBlockSink uses a single Put Blob for small payloads", async () => {
+    const data = Buffer.from("small payload");
+    const sink = new AzureBlockSink(`http://127.0.0.1:${server.port}/blob/single`, {
+        blockSize: 1024 * 1024
+    });
+    await sink.write(data);
+    const result = await sink.finish();
+    expect(result.size).toBe(data.byteLength);
+    expect(blobs.get("single")).toEqual(data);
+});
+
+test("AzureBlockSink uploads and commits an ordered block list", async () => {
+    const data = Buffer.alloc(9 * 1024 * 1024);
+    for (let i = 0; i < data.length; i++) {
+        data[i] = i % 251;
+    }
+    const sink = new AzureBlockSink(`http://127.0.0.1:${server.port}/blob/blocks`, {
+        blockSize: 4 * 1024 * 1024,
+        concurrency: 2
+    });
+    await sink.write(data);
+    const result = await sink.finish();
+    expect(result.size).toBe(data.byteLength);
+    expect(blobs.get("blocks")).toEqual(data);
+    expect(lastBlockList.match(/<Latest>/g)?.length).toBe(3);
+});
+
+test("ChunkUploadSink uploads ranged PATCH chunks in order", async () => {
+    const data = Buffer.alloc(200 * 1024);
+    for (let i = 0; i < data.length; i++) {
+        data[i] = (i * 7) % 256;
+    }
+    const sink = new ChunkUploadSink(`http://127.0.0.1:${server.port}/chunks`, {
+        uploadChunkSize: 64 * 1024,
+        concurrency: 2
+    });
+    await sink.write(data);
+    const result = await sink.finish();
+    expect(result.size).toBe(data.byteLength);
+    const parts = blocks.get("chunks")!;
+    const ordered = [...parts.entries()]
+        .sort((a, b) => Number(a[0]) - Number(b[0]))
+        .map(([, value]) => value);
+    expect(Buffer.concat(ordered)).toEqual(data);
+});

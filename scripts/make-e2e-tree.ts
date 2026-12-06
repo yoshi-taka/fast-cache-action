@@ -7,6 +7,9 @@ import * as path from "node:path";
 
 const root = path.resolve(process.argv[2] ?? "fixtures/tree");
 await mkdir(path.join(root, "pkg-a", "nested"), { recursive: true });
+const longDir = "d".repeat(60);
+const longSub = "e".repeat(60);
+await mkdir(path.join(root, "pkg-a", longDir, longSub), { recursive: true });
 await mkdir(path.join(root, "pkg-b"), { recursive: true });
 await mkdir(path.join(root, "empty"), { recursive: true });
 
@@ -20,6 +23,8 @@ for (let i = 0; i < 200; i++) {
 await writeFile(path.join(root, "pkg-a", "index.js"), "export const x = 1;\n");
 await chmod(path.join(root, "pkg-a", "index.js"), 0o755);
 await writeFile(path.join(root, "README.md"), "e2e fixture\n");
+await writeFile(path.join(root, "pkg-a", longDir, longSub, "long-name.txt"), "long path\n");
+await writeFile(path.join(root, "unicode-日本語-😀.txt"), "unicode\n");
 await link(path.join(root, "README.md"), path.join(root, "README-hardlink.md"));
 await symlink("README.md", path.join(root, "README-link.md"));
 console.log(root);

@@ -197,6 +197,25 @@ async function main(): Promise<void> {
         );
         applyWorkerMetrics(oursSave, oursMetrics, await readFile(oursMetrics, "utf8"));
         results.push(await collect("save-ours", oursSave, oursArchive));
+        const httpMetrics = path.join(workdir, `save-http-${run}.jsonl`);
+        await writeFile(httpMetrics, "");
+        const saveHttp = await runCommand(
+            "save-http",
+            [
+                process.execPath,
+                "bench/worker.ts",
+                "--mode",
+                "save-http",
+                "--workspace",
+                fixture,
+                "--archive",
+                oursArchive
+            ],
+            { env: { FAST_CACHE_METRICS_FILE: httpMetrics }, run }
+        );
+        applyWorkerMetrics(saveHttp, httpMetrics, await readFile(httpMetrics, "utf8"));
+        results.push(await collect("save-http (v2 upload)", saveHttp));
+
         results.push(
             await collect(
                 "save-tar+zstd",
