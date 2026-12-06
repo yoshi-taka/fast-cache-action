@@ -2,6 +2,11 @@
 
 This action allows caching dependencies and build outputs to improve workflow execution time.
 
+> **This fork** replaces the Node/tar/unzstd implementation with a Bun-native
+> streaming tar/zstd pipeline while keeping the GitHub Actions Cache Service,
+> keys, versions, inputs, outputs and state semantics. See
+> [docs/architecture.md](docs/architecture.md) and [bench/README.md](bench/README.md).
+
 >Two other actions are available in addition to the primary `cache` action:
 >
 >* [Restore action](./restore/README.md)
