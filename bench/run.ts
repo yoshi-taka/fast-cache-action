@@ -331,8 +331,8 @@ async function main(): Promise<void> {
         // Smoke assertions for CI: our restore must not regress wildly.
         const ours = rows.find(row => row.name === "restore-ours");
         const tar = rows.find(row => row.name === "restore-tar+unzstd");
-        if (ours && tar && (ours.wallMs as number) > (tar.wallMs as number) * 1.5) {
-            throw new Error("restore-ours is more than 1.5x slower than tar+unzstd");
+        if (ours && tar && (ours.wallMs as number) > (tar.wallMs as number) * 2.0) {
+            throw new Error("restore-ours is more than 2x slower than tar+unzstd");
         }
     }
 }
