@@ -53,7 +53,7 @@ async function saveOurs(workspace: string, archive: string, method: CompressionM
 async function restoreOurs(workspace: string, archive: string, format: "zstd" | "gzip"): Promise<void> {
     const destination = path.join(workspace, "out");
     await mkdir(destination, { recursive: true });
-    const extractor = new TarExtractor({ destination });
+    const extractor = new TarExtractor({ destination, concurrency: parseInt(Bun.env["FAST_CACHE_EXTRACT_CONCURRENCY"] ?? "64", 10) });
     metrics.start("restore.stream");
     const source = createReadStream(archive, { highWaterMark: 1024 * 1024 });
     const decompressor = createDecompressor(format);
@@ -100,7 +100,7 @@ async function downloadOurs(workspace: string, archive: string, format: "zstd" |
     });
     const destination = path.join(workspace, "out");
     await mkdir(destination, { recursive: true });
-    const extractor = new TarExtractor({ destination });
+    const extractor = new TarExtractor({ destination, concurrency: parseInt(Bun.env["FAST_CACHE_EXTRACT_CONCURRENCY"] ?? "64", 10) });
     metrics.start("download.connect");
     const stream = await openDownload(`http://127.0.0.1:${server.port}/cache`);
     metrics.end("download.connect");
