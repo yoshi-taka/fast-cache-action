@@ -12,6 +12,7 @@ import * as metrics from "../metrics";
 import {
     createDecompressor,
     detectArchiveFormat,
+    waitForDrain,
     type ArchiveFormat
 } from "../archive/compression";
 import { TarExtractor } from "../archive/reader";
@@ -105,10 +106,7 @@ async function feedCompressed(
         if (first.byteLength > 0) {
             const t = performance.now();
             if (!decompressor.write(first)) {
-                await new Promise<void>((resolve, reject) => {
-                    decompressor.once("drain", resolve);
-                    decompressor.once("error", reject);
-                });
+                await waitForDrain(decompressor);
             }
             decompressMs += performance.now() - t;
         }
@@ -117,10 +115,7 @@ async function feedCompressed(
             downloaded += chunk.byteLength;
             const t = performance.now();
             if (!decompressor.write(chunk)) {
-                await new Promise<void>((resolve, reject) => {
-                    decompressor.once("drain", resolve);
-                    decompressor.once("error", reject);
-                });
+                await waitForDrain(decompressor);
             }
             decompressMs += performance.now() - t;
         }

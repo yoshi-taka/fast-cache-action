@@ -51,3 +51,6 @@ OpenJDK plus `z3` on `PATH`.
   block, appending uninitialised bytes and making the finalized size disagree
   with the archive. Caught by the block-upload test; fixed by slicing to the
   used length.
+- Every zstd backpressure wait added a `once("error")` listener that was never
+  removed. The real-service 6 MiB e2e produced `MaxListenersExceededWarning`;
+  fixed with an explicit drain/error cleanup helper.

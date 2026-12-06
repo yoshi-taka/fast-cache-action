@@ -6,7 +6,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import * as path from "node:path";
 
 import { createTarStream } from "../src/archive/writer";
-import { compressIterable, createDecompressor } from "../src/archive/compression";
+import { compressIterable, createDecompressor, waitForDrain } from "../src/archive/compression";
 import { TarExtractor } from "../src/archive/reader";
 import { resolvePaths } from "../src/archive/paths";
 import { openDownload } from "../src/cache/http";
@@ -94,10 +94,7 @@ async function restoreOurs(workspace: string, archive: string, format: "zstd" | 
                 readWaitMs += performance.now() - waitStart;
                 if (next.done) break;
                 if (!decompressor.write(next.value)) {
-                    await new Promise<void>((resolve, reject) => {
-                        decompressor.once("drain", resolve);
-                        decompressor.once("error", reject);
-                    });
+                    await waitForDrain(decompressor);
                 }
             }
             decompressor.end();
@@ -193,10 +190,7 @@ async function downloadOurs(workspace: string, archive: string, format: "zstd" |
             downloadWaitMs += performance.now() - waitStart;
             if (next.done) break;
             if (!decompressor.write(next.value)) {
-                await new Promise<void>((resolve, reject) => {
-                    decompressor.once("drain", resolve);
-                    decompressor.once("error", reject);
-                });
+                await waitForDrain(decompressor);
             }
         }
         decompressor.end();
