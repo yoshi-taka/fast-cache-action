@@ -66,6 +66,26 @@ function clampGzipLevel(level: number | undefined): number {
     return Math.max(0, Math.min(9, level));
 }
 
+/** Wait for drain without accumulating error listeners on the stream. */
+export function waitForDrain(stream: Transform): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+        const cleanup = () => {
+            stream.off("drain", onDrain);
+            stream.off("error", onError);
+        };
+        const onDrain = () => {
+            cleanup();
+            resolve();
+        };
+        const onError = (error: Error) => {
+            cleanup();
+            reject(error);
+        };
+        stream.once("drain", onDrain);
+        stream.once("error", onError);
+    });
+}
+
 export function compressionName(method: CompressionMethod): "gzip" | "zstd" {
     return method === CompressionMethod.Gzip ? "gzip" : "zstd";
 }
