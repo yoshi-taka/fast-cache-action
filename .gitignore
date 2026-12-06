@@ -94,3 +94,10 @@ typings/
 
 # Text editor files
 .vscode/
+
+# fast-cache-action build/benchmark artifacts
+bin/
+formal/tools/
+*.jsonl
+formal/tla/states/
+formal/alloy/*/

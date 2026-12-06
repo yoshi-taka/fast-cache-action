@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Formal checks used to supplement the executable tests.
+#
+# Z3:      cache-version preimage and tar padding/byte accounting
+# Alloy:   symlink-ancestor and dot-dot path safety
+# TLA+:    tar parser state machine and save/restore lifecycle invariants
+#
+# The models are bounded/compositional, not a proof of the whole program.
+# Each is paired with a conformance test in test/ that runs the real code.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+cd "$here"
+
+JAVA="${JAVA:-java}"
+if ! "$JAVA" -version >/dev/null 2>&1; then
+    if [ -x /opt/homebrew/opt/openjdk/bin/java ]; then
+        JAVA=/opt/homebrew/opt/openjdk/bin/java
+    else
+        echo "java not found; install OpenJDK to run Alloy/TLA+" >&2
+        exit 2
+    fi
+fi
+
+if ! command -v z3 >/dev/null 2>&1; then
+    echo "z3 not found; brew install z3" >&2
+    exit 2
+fi
+
+mkdir -p tools
+if [ ! -f tools/alloy.jar ]; then
+    echo "downloading Alloy..." >&2
+    curl -L --fail -o tools/alloy.jar \
+        https://github.com/AlloyTools/org.alloytools.alloy/releases/download/v6.2.0/org.alloytools.alloy.dist.jar
+fi
+if [ ! -f tools/tla2tools.jar ]; then
+    echo "downloading TLA+ tools..." >&2
+    curl -L --fail -o tools/tla2tools.jar \
+        https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar
+fi
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+fail=0
+check_line() {
+    local file="$1" expected="$2" line="$3" text="$4"
+    if [ "$line" != "$expected" ]; then
+        echo "FAIL: $file expected '$expected', got '$line' ($text)" >&2
+        fail=1
+    else
+        echo "ok: $file -> $line"
+    fi
+}
+
+echo "== Z3 =="
+(cd z3 && z3 version.smt2) > "$tmp/version.out" || true
+check_line "version.smt2 (equality)" "unsat" "$(sed -n '1p' "$tmp/version.out")" ""
+check_line "version.smt2 (windows-only sensitivity)" "sat" "$(sed -n '2p' "$tmp/version.out")" ""
+
+(cd z3 && z3 tar_padding.smt2) > "$tmp/padding.out" || true
+check_line "tar_padding.smt2 (correct padding)" "unsat" "$(sed -n '1p' "$tmp/padding.out")" ""
+check_line "tar_padding.smt2 (buggy padding found)" "sat" "$(sed -n '2p' "$tmp/padding.out")" ""
+check_line "tar_padding.smt2 (16 MiB metadata aligned)" "unsat" "$(tail -n 1 "$tmp/padding.out")" ""
+
+echo "== Alloy =="
+rm -rf alloy/path_safety
+"$JAVA" -jar tools/alloy.jar exec alloy/path_safety.als > "$tmp/alloy.out" 2>&1 || {
+    cat "$tmp/alloy.out" >&2
+    exit 1
+}
+grep -q 'check NoSymlinkEscape.*UNSAT' "$tmp/alloy.out" || {
+    echo "FAIL: Alloy found a symlink escape" >&2
+    fail=1
+}
+grep -q 'check NaiveCheckFails.*SAT' "$tmp/alloy.out" || {
+    echo "FAIL: Alloy did not produce the expected naive-check counterexample" >&2
+    fail=1
+}
+grep -q 'check PrefixRejectsDotDot.*SAT' "$tmp/alloy.out" || {
+    echo "FAIL: Alloy did not produce the expected dot-dot counterexample" >&2
+    fail=1
+}
+grep -E '^0[0-9]\.' "$tmp/alloy.out" | sed 's/^/  /'
+
+echo "== TLA+ =="
+"$JAVA" -cp tools/tla2tools.jar tlc2.TLC -config tla/TarParser.cfg tla/TarParser.tla > "$tmp/parser.out" 2>&1 || {
+    cat "$tmp/parser.out" >&2
+    exit 1
+}
+grep -q 'No error has been found' "$tmp/parser.out" || {
+    echo "FAIL: TLC found a TarParser invariant violation" >&2
+    fail=1
+}
+"$JAVA" -cp tools/tla2tools.jar tlc2.TLC -config tla/CacheLifecycle.cfg tla/CacheLifecycle.tla > "$tmp/lifecycle.out" 2>&1 || {
+    cat "$tmp/lifecycle.out" >&2
+    exit 1
+}
+grep -q 'No error has been found' "$tmp/lifecycle.out" || {
+    echo "FAIL: TLC found a lifecycle invariant violation" >&2
+    fail=1
+}
+echo "  TarParser: $(grep -o '[0-9]* distinct states found' "$tmp/parser.out" | head -1)"
+echo "  CacheLifecycle: $(grep -o '[0-9]* distinct states found' "$tmp/lifecycle.out" | head -1)"
+
+if [ "$fail" -ne 0 ]; then
+    echo "formal checks failed" >&2
+    exit 1
+fi
+echo "all formal checks passed"

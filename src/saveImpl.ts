@@ -1,7 +1,8 @@
-import * as cache from "@actions/cache";
-import * as core from "@actions/core";
+import * as core from "./runtime/core";
 
 import { Events, Inputs, State } from "./constants";
+import { saveCache as defaultSaveCache } from "./cache/save";
+import { CacheWriteDeniedError, FinalizeCacheError, HttpError, ReserveCacheError } from "./errors";
 import {
     IStateProvider,
     NullStateProvider,
@@ -9,17 +10,27 @@ import {
 } from "./stateProvider";
 import * as utils from "./utils/actionUtils";
 
-// Catch and log any unhandled exceptions.  These exceptions can leak out of the uploadChunk method in
-// @actions/toolkit when a failed upload closes the file descriptor causing any in-process reads to
-// throw an uncaught exception.  Instead of failing this action, just warn.
+// Catch and log any unhandled exceptions (for example from a file read that
+// races with an upload). A cache save failure must not fail the job.
 process.on("uncaughtException", e => utils.logWarning(e.message));
 
+export interface SaveDeps {
+    saveCache: typeof defaultSaveCache;
+    isCacheFeatureAvailable: typeof utils.isCacheFeatureAvailable;
+}
+
+const defaultDeps: SaveDeps = {
+    saveCache: defaultSaveCache,
+    isCacheFeatureAvailable: utils.isCacheFeatureAvailable
+};
+
 export async function saveImpl(
-    stateProvider: IStateProvider
+    stateProvider: IStateProvider,
+    deps: SaveDeps = defaultDeps
 ): Promise<number | void> {
     let cacheId = -1;
     try {
-        if (!utils.isCacheFeatureAvailable()) {
+        if (!deps.isCacheFeatureAvailable()) {
             return;
         }
 
@@ -32,8 +43,8 @@ export async function saveImpl(
             return;
         }
 
-        // If restore has stored a primary key in state, reuse that
-        // Else re-evaluate from inputs
+        // If restore stored a primary key in state, reuse that.
+        // Otherwise re-evaluate from inputs (save-only action).
         const primaryKey =
             stateProvider.getState(State.CachePrimaryKey) ||
             core.getInput(Inputs.Key);
@@ -43,8 +54,6 @@ export async function saveImpl(
             return;
         }
 
-        // If matched restore key is same as primary key, then do not save cache
-        // NO-OP in case of SaveOnly action
         const restoredKey = stateProvider.getCacheState();
 
         if (utils.isExactKeyMatch(primaryKey, restoredKey)) {
@@ -62,7 +71,7 @@ export async function saveImpl(
             Inputs.EnableCrossOsArchive
         );
 
-        cacheId = await cache.saveCache(
+        cacheId = await deps.saveCache(
             cachePaths,
             primaryKey,
             { uploadChunkSize: utils.getInputAsInt(Inputs.UploadChunkSize) },
@@ -73,21 +82,27 @@ export async function saveImpl(
             core.info(`Cache saved with key: ${primaryKey}`);
         }
     } catch (error: unknown) {
-        utils.logWarning((error as Error).message);
+        const typed = error as Error;
+        if (typed instanceof ReserveCacheError && !(typed instanceof CacheWriteDeniedError)) {
+            core.info(`Failed to save: ${typed.message}`);
+        } else if (typed instanceof FinalizeCacheError) {
+            core.warning(typed.message);
+        } else if (typed instanceof HttpError && typeof typed.statusCode === "number" && typed.statusCode >= 500) {
+            core.error(`Failed to save: ${typed.message}`);
+        } else {
+            utils.logWarning(typed.message);
+        }
     }
     return cacheId;
 }
 
 export async function saveOnlyRun(
-    earlyExit?: boolean | undefined
+    earlyExit?: boolean | undefined,
+    deps?: SaveDeps
 ): Promise<void> {
     try {
-        const cacheId = await saveImpl(new NullStateProvider());
+        const cacheId = await saveImpl(new NullStateProvider(), deps);
         if (cacheId === -1) {
-            // The toolkit's saveCache already logs the underlying reason at
-            // the appropriate severity (warning for most failures, info for
-            // benign concurrency races, error for 5xx). Avoid emitting a
-            // generic warning here that would duplicate or mask that signal.
             core.debug(`Cache was not saved.`);
         }
     } catch (err) {
@@ -97,19 +112,17 @@ export async function saveOnlyRun(
         }
     }
 
-    // node will stay alive if any promises are not resolved,
-    // which is a possibility if HTTP requests are dangling
-    // due to retries or timeouts. We know that if we got here
-    // that all promises that we care about have successfully
-    // resolved, so simply exit with success.
     if (earlyExit) {
         process.exit(0);
     }
 }
 
-export async function saveRun(earlyExit?: boolean | undefined): Promise<void> {
+export async function saveRun(
+    earlyExit?: boolean | undefined,
+    deps?: SaveDeps
+): Promise<void> {
     try {
-        await saveImpl(new StateProvider());
+        await saveImpl(new StateProvider(), deps);
     } catch (err) {
         console.error(err);
         if (earlyExit) {
@@ -117,11 +130,6 @@ export async function saveRun(earlyExit?: boolean | undefined): Promise<void> {
         }
     }
 
-    // node will stay alive if any promises are not resolved,
-    // which is a possibility if HTTP requests are dangling
-    // due to retries or timeouts. We know that if we got here
-    // that all promises that we care about have successfully
-    // resolved, so simply exit with success.
     if (earlyExit) {
         process.exit(0);
     }

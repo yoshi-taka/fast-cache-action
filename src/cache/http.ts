@@ -1,0 +1,510 @@
+/**
+ * HTTP primitives for the cache service and Azure Blob Storage.
+ *
+ * fetch() is used everywhere. Large bodies are streamed; no archive is ever
+ * buffered in full. The only retry loop here is idempotent metadata/block
+ * requests; a body stream that dies mid-flight is reported to the caller.
+ */
+import * as core from "./../runtime/core";
+import {
+    DefaultRetryAttempts,
+    DefaultRetryDelayMs,
+    USER_AGENT
+} from "../constants";
+import { HttpError } from "../errors";
+import { addBytes } from "../metrics";
+
+export interface JsonResponse<T> {
+    status: number;
+    headers: Headers;
+    body: T;
+    text: string;
+}
+
+function sleep(ms: number): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function retryable(status: number): boolean {
+    return status === 429 || status === 502 || status === 503 || status === 504 || status >= 500;
+}
+
+export function joinBase(base: string, suffix: string): string {
+    const normalized = base.endsWith("/") ? base : `${base}/`;
+    return `${normalized}${suffix}`;
+}
+
+export interface RequestOptions {
+    token?: string;
+    headers?: Record<string, string>;
+    signal?: AbortSignal;
+    attempts?: number;
+    delayMs?: number;
+}
+
+export async function fetchJson<T>(
+    url: string,
+    init: RequestInit,
+    options: RequestOptions = {}
+): Promise<JsonResponse<T>> {
+    const attempts = options.attempts ?? DefaultRetryAttempts;
+    const delay = options.delayMs ?? DefaultRetryDelayMs;
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+        const headers = new Headers(init.headers);
+        headers.set("User-Agent", USER_AGENT);
+        if (options.token) {
+            headers.set("Authorization", `Bearer ${options.token}`);
+        }
+        for (const [key, value] of Object.entries(options.headers ?? {})) {
+            headers.set(key, value);
+        }
+        try {
+            const response = await fetch(url, {
+                ...init,
+                headers,
+                signal: options.signal
+            });
+            const text = await response.text();
+            let body: T;
+            try {
+                body = text ? (JSON.parse(text) as T) : ({} as T);
+            } catch {
+                body = {} as T;
+            }
+            if (response.ok) {
+                return { status: response.status, headers: response.headers, body, text };
+            }
+            const message =
+                (body as { message?: string; msg?: string }).message ??
+                (body as { msg?: string }).msg ??
+                text ??
+                `Cache service responded with ${response.status}`;
+            if (attempt < attempts && retryable(response.status)) {
+                core.debug(`HTTP ${response.status} from ${url}; retrying in ${delay} ms`);
+                await sleep(delay);
+                lastError = new HttpError(message, response.status);
+                continue;
+            }
+            throw new HttpError(message, response.status);
+        } catch (err) {
+            if (err instanceof HttpError && !retryable(err.statusCode ?? 0)) {
+                throw err;
+            }
+            lastError = err;
+            if (attempt < attempts) {
+                core.debug(`Request to ${url} failed: ${(err as Error).message}; retrying`);
+                await sleep(delay);
+                continue;
+            }
+            throw err;
+        }
+    }
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+}
+
+export interface DownloadStream {
+    status: number;
+    contentLength?: number;
+    first: Uint8Array;
+    rest: AsyncIterable<Uint8Array>;
+    bytesRead: () => number;
+    url: string;
+}
+
+function idleTimeoutIterator(
+    iterator: AsyncIterator<Uint8Array>,
+    idleMs: number,
+    controller: AbortController
+): AsyncIterable<Uint8Array> {
+    return {
+        async *[Symbol.asyncIterator]() {
+            while (true) {
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                const timeout = new Promise<never>((_, reject) => {
+                    timer = setTimeout(() => {
+                        controller.abort();
+                        reject(new Error(`Download made no progress for ${idleMs} ms`));
+                    }, idleMs);
+                });
+                try {
+                    const next = await Promise.race([iterator.next(), timeout]);
+                    if (next.done) {
+                        return;
+                    }
+                    yield next.value;
+                } finally {
+                    if (timer) {
+                        clearTimeout(timer);
+                    }
+                }
+            }
+        }
+    };
+}
+
+/**
+ * Open a cache download and read the first chunk so the caller can sniff the
+ * compression format before choosing a decompressor.
+ */
+export async function openDownload(
+    url: string,
+    options: { signal?: AbortSignal; idleTimeoutMs?: number; headers?: Record<string, string> } = {}
+): Promise<DownloadStream> {
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+    const headers = new Headers(options.headers);
+    headers.set("User-Agent", USER_AGENT);
+    let response: Response;
+    try {
+        response = await fetch(url, {
+            method: "GET",
+            headers,
+            redirect: "follow",
+            signal: controller.signal
+        });
+    } catch (err) {
+        options.signal?.removeEventListener("abort", onAbort);
+        throw err;
+    }
+    if (!response.ok) {
+        const text = await response.text().catch(() => "");
+        options.signal?.removeEventListener("abort", onAbort);
+        throw new HttpError(text || `Download failed with ${response.status}`, response.status);
+    }
+    const contentLengthHeader = response.headers.get("content-length");
+    const contentLength = contentLengthHeader ? parseInt(contentLengthHeader, 10) : undefined;
+    const body = response.body;
+    if (!body) {
+        options.signal?.removeEventListener("abort", onAbort);
+        throw new HttpError("Download response has no body", response.status);
+    }
+    let iterator = body[Symbol.asyncIterator]() as AsyncIterator<Uint8Array>;
+    let bytes = 0;
+    let first: Uint8Array;
+    const idleMs = options.idleTimeoutMs ?? 30_000;
+    while (true) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+                controller.abort();
+                reject(new Error(`Download made no progress for ${idleMs} ms`));
+            }, idleMs);
+        });
+        let next: IteratorResult<Uint8Array>;
+        try {
+            next = await Promise.race([iterator.next(), timeout]);
+        } finally {
+            if (timer) {
+                clearTimeout(timer);
+            }
+        }
+        if (next.done) {
+            first = new Uint8Array(0);
+            break;
+        }
+        const chunk = next.value instanceof Uint8Array ? next.value : new Uint8Array(next.value as ArrayBuffer);
+        if (chunk.byteLength === 0) {
+            continue;
+        }
+        bytes += chunk.byteLength;
+        addBytes("download", chunk.byteLength);
+        first = chunk;
+        break;
+    }
+    const rest = idleTimeoutIterator(iterator, idleMs, controller);
+    return {
+        status: response.status,
+        contentLength,
+        first,
+        rest,
+        bytesRead: () => bytes,
+        url
+    };
+}
+
+/** Feed all chunks of a download body into a callback. */
+export async function consumeDownload(
+    stream: DownloadStream,
+    onChunk: (chunk: Uint8Array) => Promise<void> | void
+): Promise<number> {
+    let bytes = stream.first.byteLength;
+    if (stream.first.byteLength > 0) {
+        await onChunk(stream.first);
+    }
+    for await (const chunk of stream.rest) {
+        bytes += chunk.byteLength;
+        addBytes("download", chunk.byteLength);
+        await onChunk(chunk);
+    }
+    if (stream.contentLength !== undefined && bytes !== stream.contentLength) {
+        throw new Error(
+            `Incomplete download. Expected ${stream.contentLength} bytes, got ${bytes}`
+        );
+    }
+    return bytes;
+}
+
+export interface BlobUploadOptions {
+    blockSize?: number;
+    concurrency?: number;
+    signal?: AbortSignal;
+    onUploaded?: (bytes: number) => void;
+}
+
+async function putWithRetry(
+    url: string,
+    body: Uint8Array,
+    headers: Record<string, string>,
+    options: BlobUploadOptions
+): Promise<void> {
+    const attempts = 4;
+    let last: unknown;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+        try {
+            const response = await fetch(url, {
+                method: "PUT",
+                headers: {
+                    ...headers,
+                    "Content-Length": String(body.byteLength)
+                },
+                body: body as unknown as BodyInit,
+                signal: options.signal
+            });
+            if (response.ok) {
+                addBytes("upload", body.byteLength);
+                options.onUploaded?.(body.byteLength);
+                // Drain a small response body so the connection can be reused.
+                await response.arrayBuffer().catch(() => undefined);
+                return;
+            }
+            const text = await response.text().catch(() => "");
+            if (attempt < attempts && retryable(response.status)) {
+                await sleep(250 * attempt);
+                last = new HttpError(text || `Upload failed with ${response.status}`, response.status);
+                continue;
+            }
+            throw new HttpError(text || `Upload failed with ${response.status}`, response.status);
+        } catch (err) {
+            last = err;
+            if (attempt < attempts) {
+                await sleep(250 * attempt);
+                continue;
+            }
+            throw err;
+        }
+    }
+    throw last instanceof Error ? last : new Error(String(last));
+}
+
+function blockId(index: number): string {
+    return Buffer.from(index.toString(16).padStart(16, "0"), "ascii").toString("base64");
+}
+
+function withQuery(url: string, params: Record<string, string>): string {
+    const parsed = new URL(url);
+    for (const [key, value] of Object.entries(params)) {
+        parsed.searchParams.set(key, value);
+    }
+    return parsed.toString();
+}
+
+/**
+ * Uploads a stream as an Azure block blob. Blocks are sent as they fill up,
+ * so compression and upload overlap. If the whole archive fits in one block
+ * we use a single Put Blob request.
+ */
+export class AzureBlockSink {
+    private readonly url: string;
+    private readonly blockSize: number;
+    private readonly concurrency: number;
+    private readonly signal?: AbortSignal;
+    private buffer: Buffer;
+    private used = 0;
+    private index = 0;
+    private readonly ids: string[] = [];
+    private readonly inflight = new Set<Promise<void>>();
+    private startedBlocks = false;
+    private totalSize = 0;
+
+    constructor(url: string, options: BlobUploadOptions = {}) {
+        this.url = url;
+        this.blockSize = Math.max(4 * 1024 * 1024, options.blockSize ?? 32 * 1024 * 1024);
+        this.concurrency = Math.max(1, options.concurrency ?? 6);
+        this.signal = options.signal;
+        this.buffer = Buffer.allocUnsafe(this.blockSize);
+    }
+
+    async write(chunk: Uint8Array): Promise<void> {
+        this.totalSize += chunk.byteLength;
+        let offset = 0;
+        while (offset < chunk.byteLength) {
+            const take = Math.min(chunk.byteLength - offset, this.blockSize - this.used);
+            this.buffer.set(chunk.subarray(offset, offset + take), this.used);
+            this.used += take;
+            offset += take;
+            if (this.used === this.blockSize) {
+                await this.flushBlock();
+            }
+        }
+    }
+
+    private async flushBlock(): Promise<void> {
+        if (this.used === 0) {
+            return;
+        }
+        this.startedBlocks = true;
+        const index = this.index++;
+        const id = blockId(index);
+        this.ids.push(id);
+        const data = this.buffer;
+        this.buffer = Buffer.allocUnsafe(this.blockSize);
+        this.used = 0;
+        const url = withQuery(this.url, { comp: "block", blockid: id });
+        const promise = putWithRetry(
+            url,
+            data,
+            {
+                "x-ms-blob-type": "BlockBlob",
+                "x-ms-version": "2023-11-03",
+                "Content-Type": "application/octet-stream"
+            },
+            { signal: this.signal }
+        ).finally(() => this.inflight.delete(promise));
+        this.inflight.add(promise);
+        if (this.inflight.size >= this.concurrency) {
+            await Promise.race(this.inflight);
+        }
+    }
+
+    async finish(): Promise<{ size: number }> {
+        if (!this.startedBlocks) {
+            // Single Put Blob. This is the common path for small caches and
+            // avoids the block-list round trip entirely.
+            const body = this.buffer.subarray(0, this.used);
+            await putWithRetry(
+                this.url,
+                body,
+                {
+                    "x-ms-blob-type": "BlockBlob",
+                    "x-ms-version": "2023-11-03",
+                    "Content-Type": "application/octet-stream"
+                },
+                { signal: this.signal }
+            );
+        } else {
+            await this.flushBlock();
+            while (this.inflight.size > 0) {
+                await Promise.allSettled([...this.inflight]);
+            }
+            const xml =
+                `<?xml version="1.0" encoding="utf-8"?><BlockList>` +
+                this.ids.map(id => `<Latest>${id}</Latest>`).join("") +
+                `</BlockList>`;
+            const url = withQuery(this.url, { comp: "blocklist" });
+            await putWithRetry(
+                url,
+                Buffer.from(xml, "utf8"),
+                {
+                    "x-ms-version": "2023-11-03",
+                    "Content-Type": "application/xml"
+                },
+                { signal: this.signal }
+            );
+        }
+        return { size: this.totalSize };
+    }
+}
+
+/**
+ * Legacy v1 chunk uploader. Uses PATCH with Content-Range, matching the
+ * actions/cache client.
+ */
+export class ChunkUploadSink {
+    private readonly url: string;
+    private readonly chunkSize: number;
+    private readonly concurrency: number;
+    private readonly token?: string;
+    private readonly signal?: AbortSignal;
+    private buffer: Buffer;
+    private used = 0;
+    private offset = 0;
+    private readonly inflight = new Set<Promise<void>>();
+    private totalSize = 0;
+
+    constructor(
+        url: string,
+        options: BlobUploadOptions & { token?: string; uploadChunkSize?: number } = {}
+    ) {
+        this.url = url;
+        this.chunkSize = Math.max(1, options.uploadChunkSize ?? options.blockSize ?? 32 * 1024 * 1024);
+        this.concurrency = Math.max(1, options.concurrency ?? 4);
+        this.token = options.token;
+        this.signal = options.signal;
+        this.buffer = Buffer.allocUnsafe(this.chunkSize);
+    }
+
+    async write(chunk: Uint8Array): Promise<void> {
+        this.totalSize += chunk.byteLength;
+        let offset = 0;
+        while (offset < chunk.byteLength) {
+            const take = Math.min(chunk.byteLength - offset, this.chunkSize - this.used);
+            this.buffer.set(chunk.subarray(offset, offset + take), this.used);
+            this.used += take;
+            offset += take;
+            if (this.used === this.chunkSize) {
+                await this.flush();
+            }
+        }
+    }
+
+    private async flush(): Promise<void> {
+        if (this.used === 0) {
+            return;
+        }
+        const data = this.buffer;
+        const length = this.used;
+        const start = this.offset;
+        const end = start + length - 1;
+        this.offset += length;
+        this.used = 0;
+        this.buffer = Buffer.allocUnsafe(this.chunkSize);
+        const headers: Record<string, string> = {
+            "Content-Type": "application/octet-stream",
+            "Content-Range": `bytes ${start}-${end}/*`
+        };
+        if (this.token) {
+            headers["Authorization"] = `Bearer ${this.token}`;
+        }
+        const promise = (async () => {
+            const response = await fetch(this.url, {
+                method: "PATCH",
+                headers: { ...headers, "User-Agent": USER_AGENT },
+                body: data.subarray(0, length) as unknown as BodyInit,
+                signal: this.signal
+            });
+            if (!response.ok) {
+                const text = await response.text().catch(() => "");
+                throw new HttpError(
+                    text || `Cache service responded with ${response.status} during upload chunk`,
+                    response.status
+                );
+            }
+            addBytes("upload", length);
+            await response.arrayBuffer().catch(() => undefined);
+        })().finally(() => this.inflight.delete(promise));
+        this.inflight.add(promise);
+        if (this.inflight.size >= this.concurrency) {
+            await Promise.race(this.inflight);
+        }
+    }
+
+    async finish(): Promise<{ size: number }> {
+        await this.flush();
+        while (this.inflight.size > 0) {
+            await Promise.allSettled([...this.inflight]);
+        }
+        return { size: this.totalSize };
+    }
+}

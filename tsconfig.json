@@ -2,12 +2,17 @@
   "compilerOptions": {
     "target": "ES2022",
     "module": "ESNext",
-    "outDir": "./lib",
+    "outDir": "./dist/types",
     "rootDir": "./src",
     "strict": true,
     "noImplicitAny": false,
     "moduleResolution": "bundler",
-    "esModuleInterop": true
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "skipLibCheck": true,
+    "types": ["bun", "node"],
+    "lib": ["ES2023", "DOM", "DOM.Iterable"]
   },
-  "exclude": ["node_modules", "**/*.test.ts", "jest.config.ts", "__tests__"]
+  "include": ["src/**/*.ts"],
+  "exclude": ["node_modules", "dist", "bin"]
 }

@@ -1,3 +1,3 @@
-import { saveRun } from "./saveImpl";
+import { runMain } from "./main";
 
-saveRun(true);
+runMain("save").then(code => process.exit(code));

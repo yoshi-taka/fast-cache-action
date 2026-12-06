@@ -1,11 +1,10 @@
-import * as core from "@actions/core";
+import * as core from "./runtime/core";
 
 import { Outputs, State } from "./constants";
 
 export interface IStateProvider {
     setState(key: string, value: string): void;
     getState(key: string): string;
-
     getCacheState(): string | undefined;
 }
 
@@ -16,15 +15,12 @@ class StateProviderBase implements IStateProvider {
             core.debug(`Cache state/key: ${cacheKey}`);
             return cacheKey;
         }
-
         return undefined;
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars, @typescript-eslint/no-empty-function
-    setState = (key: string, value: string) => {};
+    setState = (_key: string, _value: string) => {};
 
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    getState = (key: string) => "";
+    getState = (_key: string) => "";
 }
 
 export class StateProvider extends StateProviderBase {
@@ -41,6 +37,6 @@ export class NullStateProvider extends StateProviderBase {
     setState = (key: string, value: string) => {
         core.setOutput(this.stateToOutputMap.get(key) as string, value);
     };
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    getState = (key: string) => "";
+
+    getState = (_key: string) => "";
 }

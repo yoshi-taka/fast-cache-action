@@ -1,7 +1,7 @@
-import * as cache from "@actions/cache";
-import * as core from "@actions/core";
+import * as core from "./runtime/core";
 
 import { Events, Inputs, Outputs, State } from "./constants";
+import { restoreCache as defaultRestoreCache } from "./cache/restore";
 import {
     IStateProvider,
     NullStateProvider,
@@ -9,17 +9,27 @@ import {
 } from "./stateProvider";
 import * as utils from "./utils/actionUtils";
 
+export interface RestoreDeps {
+    restoreCache: typeof defaultRestoreCache;
+    isCacheFeatureAvailable: typeof utils.isCacheFeatureAvailable;
+}
+
+const defaultDeps: RestoreDeps = {
+    restoreCache: defaultRestoreCache,
+    isCacheFeatureAvailable: utils.isCacheFeatureAvailable
+};
+
 export async function restoreImpl(
     stateProvider: IStateProvider,
-    earlyExit?: boolean | undefined
+    earlyExit?: boolean | undefined,
+    deps: RestoreDeps = defaultDeps
 ): Promise<string | undefined> {
     try {
-        if (!utils.isCacheFeatureAvailable()) {
+        if (!deps.isCacheFeatureAvailable()) {
             core.setOutput(Outputs.CacheHit, "false");
             return;
         }
 
-        // Validate inputs, this can cause task failure
         if (!utils.isValidEvent()) {
             utils.logWarning(
                 `Event Validation Error: The event type ${
@@ -42,18 +52,17 @@ export async function restoreImpl(
         const failOnCacheMiss = utils.getInputAsBool(Inputs.FailOnCacheMiss);
         const lookupOnly = utils.getInputAsBool(Inputs.LookupOnly);
 
-        const cacheKey = await cache.restoreCache(
+        const cacheKey = await deps.restoreCache(
             cachePaths,
             primaryKey,
             restoreKeys,
-            { lookupOnly: lookupOnly },
+            { lookupOnly },
             enableCrossOsArchive
         );
 
         if (!cacheKey) {
-            // `cache-hit` is intentionally not set to `false` here to preserve existing behavior
-            // See https://github.com/actions/cache/issues/1466
-
+            // `cache-hit` is intentionally not set to `false` here to preserve
+            // existing behavior (actions/cache#1466).
             if (failOnCacheMiss) {
                 throw new Error(
                     `Failed to restore cache entry. Exiting as fail-on-cache-miss is set. Input key: ${primaryKey}`
@@ -68,7 +77,6 @@ export async function restoreImpl(
             return;
         }
 
-        // Store the matched cache key in states
         stateProvider.setState(State.CacheMatchedKey, cacheKey);
 
         const isExactKeyMatch = utils.isExactKeyMatch(
@@ -94,28 +102,26 @@ export async function restoreImpl(
 
 async function run(
     stateProvider: IStateProvider,
-    earlyExit: boolean | undefined
+    earlyExit: boolean | undefined,
+    deps?: RestoreDeps
 ): Promise<void> {
-    await restoreImpl(stateProvider, earlyExit);
+    await restoreImpl(stateProvider, earlyExit, deps);
 
-    // node will stay alive if any promises are not resolved,
-    // which is a possibility if HTTP requests are dangling
-    // due to retries or timeouts. We know that if we got here
-    // that all promises that we care about have successfully
-    // resolved, so simply exit with success.
     if (earlyExit) {
         process.exit(0);
     }
 }
 
 export async function restoreOnlyRun(
-    earlyExit?: boolean | undefined
+    earlyExit?: boolean | undefined,
+    deps?: RestoreDeps
 ): Promise<void> {
-    await run(new NullStateProvider(), earlyExit);
+    await run(new NullStateProvider(), earlyExit, deps);
 }
 
 export async function restoreRun(
-    earlyExit?: boolean | undefined
+    earlyExit?: boolean | undefined,
+    deps?: RestoreDeps
 ): Promise<void> {
-    await run(new StateProvider(), earlyExit);
+    await run(new StateProvider(), earlyExit, deps);
 }

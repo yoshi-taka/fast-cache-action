@@ -1,20 +1,8 @@
-import * as cache from "@actions/cache";
-import * as core from "@actions/core";
-
+import * as core from "../runtime/core";
 import { RefKey } from "../constants";
+import { isFeatureAvailable, isGhes } from "../cache/config";
 
-export function isGhes(): boolean {
-    const ghUrl = new URL(
-        process.env["GITHUB_SERVER_URL"] || "https://github.com"
-    );
-
-    const hostname = ghUrl.hostname.trimEnd().toUpperCase();
-    const isGitHubHost = hostname === "GITHUB.COM";
-    const isGitHubEnterpriseCloudHost = hostname.endsWith(".GHE.COM");
-    const isLocalHost = hostname.endsWith(".LOCALHOST");
-
-    return !isGitHubHost && !isGitHubEnterpriseCloudHost && !isLocalHost;
-}
+export { isGhes };
 
 export function isExactKeyMatch(key: string, cacheKey?: string): boolean {
     return !!(
@@ -30,8 +18,6 @@ export function logWarning(message: string): void {
     core.info(`${warningPrefix}${message}`);
 }
 
-// Cache token authorized for all events that are tied to a ref
-// See GitHub Context https://help.github.com/actions/automating-your-workflow-with-github-actions/contexts-and-expression-syntax-for-github-actions#github-context
 export function isValidEvent(): boolean {
     return RefKey in process.env && Boolean(process.env[RefKey]);
 }
@@ -51,7 +37,7 @@ export function getInputAsInt(
     name: string,
     options?: core.InputOptions
 ): number | undefined {
-    const value = parseInt(core.getInput(name, options));
+    const value = parseInt(core.getInput(name, options), 10);
     if (isNaN(value) || value < 0) {
         return undefined;
     }
@@ -67,7 +53,7 @@ export function getInputAsBool(
 }
 
 export function isCacheFeatureAvailable(): boolean {
-    if (cache.isFeatureAvailable()) {
+    if (isFeatureAvailable()) {
         return true;
     }
 

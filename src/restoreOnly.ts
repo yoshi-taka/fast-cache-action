@@ -1,3 +1,3 @@
-import { restoreOnlyRun } from "./restoreImpl";
+import { runMain } from "./main";
 
-restoreOnlyRun(true);
+runMain("restore-only").then(code => process.exit(code));

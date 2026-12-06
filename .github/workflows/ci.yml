@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test
+      - run: bun run build
+      - name: Verify the built Node fallback starts
+        env:
+          GITHUB_OUTPUT: ${{ runner.temp }}/output
+          GITHUB_STATE: ${{ runner.temp }}/state
+          INPUT_PATH: node_modules
+          INPUT_KEY: ci-smoke
+        run: |
+          node dist/node/index.js restore
+          test -f "$GITHUB_OUTPUT"
+          grep -q '^cache-hit=false$' "$GITHUB_OUTPUT"
+
+  formal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install formal tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3 default-jre-headless curl
+      - run: bun run formal

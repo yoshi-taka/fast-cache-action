@@ -1,0 +1,80 @@
+name: Cache compatibility e2e
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [bun-rewrite]
+
+permissions:
+  contents: read
+
+jobs:
+  cross-compat:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Create fixture
+        shell: bash
+        run: |
+          bun scripts/make-e2e-tree.ts fixtures/tree
+          cp -R fixtures/tree fixtures/expected
+
+      - name: Save with upstream actions/cache
+        uses: actions/cache/save@v4
+        with:
+          path: fixtures/tree
+          key: cross-upstream-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Wipe
+        shell: bash
+        run: rm -rf fixtures/tree
+
+      - name: Restore with fast-cache
+        id: fast-restore
+        uses: ./restore
+        with:
+          path: fixtures/tree
+          key: cross-upstream-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Verify upstream -> fast-cache
+        shell: bash
+        run: bun scripts/verify-tree.ts fixtures/expected fixtures/tree
+
+      - name: Save with fast-cache
+        uses: ./save
+        with:
+          path: fixtures/tree
+          key: cross-fast-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Wipe again
+        shell: bash
+        run: rm -rf fixtures/tree
+
+      - name: Restore with upstream actions/cache
+        id: upstream-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: fixtures/tree
+          key: cross-fast-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Verify fast-cache -> upstream
+        shell: bash
+        run: bun scripts/verify-tree.ts fixtures/expected fixtures/tree
+
+      - name: Check outputs
+        shell: bash
+        run: |
+          echo "fast cache-hit=${{ steps.fast-restore.outputs.cache-hit }}"
+          echo "upstream cache-hit=${{ steps.upstream-restore.outputs.cache-hit }}"
+          test "${{ steps.fast-restore.outputs.cache-hit }}" = "true"
+          test "${{ steps.upstream-restore.outputs.cache-hit }}" = "true"

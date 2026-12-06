@@ -1,3 +1,3 @@
-import { restoreRun } from "./restoreImpl";
+import { runMain } from "./main";
 
-restoreRun(true);
+runMain("restore").then(code => process.exit(code));

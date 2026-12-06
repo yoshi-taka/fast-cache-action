@@ -1,3 +1,3 @@
-import { saveOnlyRun } from "./saveImpl";
+import { runMain } from "./main";
 
-saveOnlyRun(true);
+runMain("save-only").then(code => process.exit(code));
