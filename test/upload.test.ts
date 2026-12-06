@@ -5,6 +5,7 @@ import { AzureBlockSink, ChunkUploadSink } from "../src/cache/http";
 const blocks = new Map<string, Map<string, Buffer>>();
 const blobs = new Map<string, Buffer>();
 let lastBlockList = "";
+let flakyFailures = 0;
 
 const server = Bun.serve({
     port: 0,
@@ -14,9 +15,12 @@ const server = Bun.serve({
         const comp = url.searchParams.get("comp");
         if (comp === "block") {
             const blockId = url.searchParams.get("blockid")!;
-            const map = blocks.get(id) ?? new Map<string, Buffer>();
+            let map = blocks.get(id);
+            if (!map) {
+                map = new Map<string, Buffer>();
+                blocks.set(id, map);
+            }
             map.set(blockId, Buffer.from(await request.arrayBuffer()));
-            blocks.set(id, map);
             return new Response(null, { status: 201 });
         }
         if (comp === "blocklist") {
@@ -27,6 +31,10 @@ const server = Bun.serve({
             return new Response(null, { status: 201 });
         }
         if (request.method === "PATCH") {
+            if (id === "flaky" && flakyFailures < 1) {
+                flakyFailures++;
+                return new Response("try again", { status: 503 });
+            }
             const range = request.headers.get("content-range")!;
             const start = Number(/bytes (\d+)-/.exec(range)![1]);
             const map = blocks.get(id) ?? new Map<string, Buffer>();
@@ -88,4 +96,17 @@ test("ChunkUploadSink uploads ranged PATCH chunks in order", async () => {
         .sort((a, b) => Number(a[0]) - Number(b[0]))
         .map(([, value]) => value);
     expect(Buffer.concat(ordered)).toEqual(data);
+});
+
+test("ChunkUploadSink retries a transient server error", async () => {
+    flakyFailures = 0;
+    const data = Buffer.alloc(64 * 1024, 7);
+    const sink = new ChunkUploadSink(`http://127.0.0.1:${server.port}/flaky`, {
+        uploadChunkSize: 64 * 1024,
+        concurrency: 1
+    });
+    await sink.write(data);
+    const result = await sink.finish();
+    expect(result.size).toBe(data.byteLength);
+    expect(flakyFailures).toBe(1);
 });

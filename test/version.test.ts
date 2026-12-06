@@ -47,3 +47,15 @@ test("compression override is honoured", () => {
         }
     }
 });
+
+test("matches known upstream version hashes", () => {
+    expect(getCacheVersion(["node_modules"], CompressionMethod.ZstdWithoutLong, false, "linux")).toBe(
+        "7fcda33c1e1d849a13bcc06f49b9ab64efc01ca9dabe4d7a8d0d387feef4fc88"
+    );
+    expect(getCacheVersion(["node_modules"], CompressionMethod.ZstdWithoutLong, false, "win32")).toBe(
+        "809ada9ac328ef09e7a0035d561946e904cc9cb3e1af153caf2fb96ccee78675"
+    );
+    expect(getCacheVersion(["path/to/cache"], CompressionMethod.Gzip, false, "linux")).toBe(
+        "a923f2b503cb268cbcc22563c290db8fb8c1231beb07e81c640323a47490b493"
+    );
+});

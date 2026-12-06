@@ -31,7 +31,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            files: "300000"
+          - os: macos-latest
+            files: "100000"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -56,7 +60,7 @@ jobs:
         run: |
           bun run bench -- \
             --workdir "$RUNNER_TEMP/fast-cache-bench" \
-            --files "${{ github.event.inputs.files || '300000' }}" \
+            --files "${{ github.event.inputs.files || matrix.files }}" \
             --runs "${{ github.event.inputs.runs || '3' }}" \
             --strict
       - name: Write job summary

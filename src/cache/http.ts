@@ -405,7 +405,11 @@ export class AzureBlockSink {
         } else {
             await this.flushBlock();
             while (this.inflight.size > 0) {
-                await Promise.allSettled([...this.inflight]);
+                const settled = await Promise.allSettled([...this.inflight]);
+                const failed = settled.find((item): item is PromiseRejectedResult => item.status === "rejected");
+                if (failed) {
+                    throw failed.reason;
+                }
             }
             const xml =
                 `<?xml version="1.0" encoding="utf-8"?><BlockList>` +
@@ -491,22 +495,41 @@ export class ChunkUploadSink {
         }
         const promise = (async () => {
             const requestStart = performance.now();
-            const response = await fetch(this.url, {
-                method: "PATCH",
-                headers: { ...headers, "User-Agent": USER_AGENT },
-                body: data.subarray(0, length) as unknown as BodyInit,
-                signal: this.signal
-            });
-            if (!response.ok) {
+            let lastError: unknown;
+            for (let attempt = 1; attempt <= 3; attempt++) {
+                let response: Response;
+                try {
+                    response = await fetch(this.url, {
+                        method: "PATCH",
+                        headers: { ...headers, "User-Agent": USER_AGENT },
+                        body: data.subarray(0, length) as unknown as BodyInit,
+                        signal: this.signal
+                    });
+                } catch (err) {
+                    lastError = err;
+                    if (attempt === 3) {
+                        throw err;
+                    }
+                    await sleep(250 * attempt);
+                    continue;
+                }
+                if (response.ok) {
+                    addBytes("upload", length);
+                    await response.arrayBuffer().catch(() => undefined);
+                    this.uploadRequestMs += performance.now() - requestStart;
+                    return;
+                }
                 const text = await response.text().catch(() => "");
-                throw new HttpError(
+                lastError = new HttpError(
                     text || `Cache service responded with ${response.status} during upload chunk`,
                     response.status
                 );
+                if (!retryable(response.status) || attempt === 3) {
+                    throw lastError;
+                }
+                await sleep(250 * attempt);
             }
-            addBytes("upload", length);
-            await response.arrayBuffer().catch(() => undefined);
-            this.uploadRequestMs += performance.now() - requestStart;
+            throw lastError instanceof Error ? lastError : new Error(String(lastError));
         })().finally(() => this.inflight.delete(promise));
         this.inflight.add(promise);
         if (this.inflight.size >= this.concurrency) {
@@ -517,7 +540,11 @@ export class ChunkUploadSink {
     async finish(): Promise<{ size: number }> {
         await this.flush();
         while (this.inflight.size > 0) {
-            await Promise.allSettled([...this.inflight]);
+            const settled = await Promise.allSettled([...this.inflight]);
+            const failed = settled.find((item): item is PromiseRejectedResult => item.status === "rejected");
+            if (failed) {
+                throw failed.reason;
+            }
         }
         setMeta("uploadRequestMs", this.uploadRequestMs);
         setMeta("uploadBytes", this.totalSize);

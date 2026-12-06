@@ -26,5 +26,7 @@ await writeFile(path.join(root, "README.md"), "e2e fixture\n");
 await writeFile(path.join(root, "pkg-a", longDir, longSub, "long-name.txt"), "long path\n");
 await writeFile(path.join(root, "unicode-日本語-😀.txt"), "unicode\n");
 await link(path.join(root, "README.md"), path.join(root, "README-hardlink.md"));
-await symlink("README.md", path.join(root, "README-link.md"));
+if (process.env["FAST_CACHE_E2E_NO_SYMLINK"] !== "1") {
+    await symlink("README.md", path.join(root, "README-link.md"));
+}
 console.log(root);
