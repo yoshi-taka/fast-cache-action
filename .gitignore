@@ -101,3 +101,4 @@ formal/tools/
 *.jsonl
 formal/tla/states/
 formal/alloy/*/
+formal/path_safety/

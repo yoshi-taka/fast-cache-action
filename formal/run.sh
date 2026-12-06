@@ -64,7 +64,7 @@ check_line "tar_padding.smt2 (buggy padding found)" "sat" "$(sed -n '2p' "$tmp/p
 check_line "tar_padding.smt2 (16 MiB metadata aligned)" "unsat" "$(tail -n 1 "$tmp/padding.out")" ""
 
 echo "== Alloy =="
-rm -rf alloy/path_safety
+rm -rf path_safety
 "$JAVA" -jar tools/alloy.jar exec alloy/path_safety.als > "$tmp/alloy.out" 2>&1 || {
     cat "$tmp/alloy.out" >&2
     exit 1
