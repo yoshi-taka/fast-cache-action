@@ -13,6 +13,16 @@ await mkdir(path.join(root, "pkg-a", longDir, longSub), { recursive: true });
 await mkdir(path.join(root, "pkg-b"), { recursive: true });
 await mkdir(path.join(root, "empty"), { recursive: true });
 
+for (let i = 0; i < 70; i++) {
+    const dir = path.join(root, `pkg-extra-${String(i).padStart(2, "0")}`);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "file.txt"), `extra ${i}\n`);
+}
+await link(
+    path.join(root, "pkg-extra-00", "file.txt"),
+    path.join(root, "pkg-extra-69", "hardlink.txt")
+);
+
 for (let i = 0; i < 200; i++) {
     const dir = i % 3 === 0 ? "pkg-a" : i % 3 === 1 ? "pkg-b" : "pkg-a/nested";
     await writeFile(

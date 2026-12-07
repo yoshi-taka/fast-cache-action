@@ -10,7 +10,7 @@
  * Archives are produced from the filesystem directly: no manifest, no
  * temporary tar, no child process.
  */
-import { createReadStream, lstatSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync } from "node:fs";
+import { createReadStream, lstatSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { cpus, tmpdir } from "node:os";
 import { readFile } from "node:fs/promises";
@@ -30,6 +30,8 @@ export interface TarCreateOptions {
     onStats?: (stats: TarCreateStats) => void;
     /** Internal: omit the two end-of-archive blocks (fragment mode). */
     emitEnd?: boolean;
+    /** Global dev:ino -> archive name map for parallel fragments. */
+    hardlinkMap?: Map<string, string>;
 }
 
 export interface TarCreateStats {
@@ -333,8 +335,9 @@ async function* createDirectTarStream(options: TarCreateOptions): AsyncGenerator
 
         if (stat.nlink > 1) {
             const inodeKey = `${stat.dev}:${stat.ino}`;
-            const existing = inodeToName.get(inodeKey);
-            if (existing !== undefined) {
+            const global = options.hardlinkMap;
+            const existing = global ? global.get(inodeKey) : inodeToName.get(inodeKey);
+            if (existing !== undefined && existing !== name) {
                 const entry: TarEntry = {
                     name,
                     mode: stat.mode & 0o7777,
@@ -576,8 +579,9 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
 
         if (stat.nlink > 1) {
             const inodeKey = `${stat.dev}:${stat.ino}`;
-            const existing = inodeToName.get(inodeKey);
-            if (existing !== undefined) {
+            const global = options.hardlinkMap;
+            const existing = global ? global.get(inodeKey) : inodeToName.get(inodeKey);
+            if (existing !== undefined && existing !== name) {
                 const entry: TarEntry = {
                     name,
                     mode: stat.mode & 0o7777,
@@ -600,7 +604,9 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
                 }
                 continue;
             }
-            inodeToName.set(inodeKey, name);
+            if (!global) {
+                inodeToName.set(inodeKey, name);
+            }
         }
 
         const size = stat.size;
@@ -1011,6 +1017,42 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
  * which are concatenated in order. A small tree falls back to the single-pass
  * iterative writer.
  */
+
+/** Pre-walk only hardlinked files. Used to keep hardlinks intact across fragments. */
+function collectHardlinks(root: string, workspace: string): Map<string, string> {
+    const map = new Map<string, string>();
+    const stack = [root];
+    while (stack.length > 0) {
+        const key = stack.pop()!;
+        let stat;
+        try {
+            stat = lstatSync(key);
+        } catch {
+            continue;
+        }
+        if (stat.isDirectory()) {
+            let children: string[];
+            try {
+                children = readdirSync(key);
+            } catch {
+                continue;
+            }
+            for (const child of children) {
+                stack.push(path.join(key, child));
+            }
+            continue;
+        }
+        if (!stat.isFile() || stat.nlink <= 1) {
+            continue;
+        }
+        const inode = `${stat.dev}:${stat.ino}`;
+        if (!map.has(inode)) {
+            map.set(inode, toArchiveName(key, workspace));
+        }
+    }
+    return map;
+}
+
 export async function* createParallelTarStream(
     options: TarCreateOptions
 ): AsyncGenerator<Uint8Array> {
@@ -1054,6 +1096,16 @@ export async function* createParallelTarStream(
     }
 
     const tmp = mkdtempSync(path.join(tmpdir(), "fast-cache-frag-"));
+    const hardlinks = collectHardlinks(root, options.workspace);
+    let hardlinkFile = "";
+    if (hardlinks.size > 0) {
+        hardlinkFile = path.join(tmp, "hardlinks.tsv");
+        const lines: string[] = [];
+        for (const [inode, name] of hardlinks) {
+            lines.push(inode, name);
+        }
+        writeFileSync(hardlinkFile, `${lines.join("\0")}\0`);
+    }
     const groupSize = Math.ceil(children.length / workers);
     const groups: string[][] = [];
     for (let i = 0; i < children.length; i += groupSize) {
@@ -1067,7 +1119,12 @@ export async function* createParallelTarStream(
         const child = spawn(
             process.execPath,
             [...prefix, output, options.workspace, ...group],
-            { env: process.env, stdio: ["ignore", "ignore", "pipe"] }
+            {
+                env: hardlinkFile
+                    ? { ...process.env, FAST_CACHE_HARDLINK_MAP: hardlinkFile }
+                    : process.env,
+                stdio: ["ignore", "ignore", "pipe"]
+            }
         );
         const stderr: Buffer[] = [];
         child.stderr?.on("data", chunk => stderr.push(chunk));
