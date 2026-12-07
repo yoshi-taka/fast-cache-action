@@ -173,7 +173,7 @@ async function streamArchive(
     const source = createTarStream({
         workspace,
         roots,
-        onEntry: entry => core.debug(`Packing ${entry.name}`),
+        onEntry: core.isDebug() ? entry => core.debug(`Packing ${entry.name}`) : undefined,
         onFileBytes: bytes => metrics.addBytes("archive.read", bytes),
         onStats
     });
