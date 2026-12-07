@@ -23,6 +23,18 @@ on:
         description: "Small-file extraction worker threads (auto, 0, 2, 4)"
         required: false
         default: "auto"
+      walk_mode:
+        description: "Save walk: auto/iterative, 0 (queue), 1 (recursive)"
+        required: false
+        default: "auto"
+      gc_every:
+        description: "Full GC interval during extraction (0 = disable)"
+        required: false
+        default: "10000"
+      extract_concurrency:
+        description: "Async extraction concurrency"
+        required: false
+        default: "64"
   push:
     branches: [bun-rewrite]
     paths: [bench/*.ts, src/archive/**, src/cache/**]
@@ -62,6 +74,9 @@ jobs:
           FAST_CACHE_SYNC_EXTRACT_LIMIT: ${{ github.event.inputs.sync_limit || '0' }}
           FAST_CACHE_SYNC_READ: ${{ github.event.inputs.sync_read || 'auto' }}
           FAST_CACHE_WRITE_WORKERS: ${{ github.event.inputs.write_workers || 'auto' }}
+          FAST_CACHE_DIRECT_WALK: ${{ github.event.inputs.walk_mode || 'auto' }}
+          FAST_CACHE_GC_EVERY: ${{ github.event.inputs.gc_every || '10000' }}
+          FAST_CACHE_EXTRACT_CONCURRENCY: ${{ github.event.inputs.extract_concurrency || '64' }}
         run: |
           bun run bench -- \
             --workdir "$RUNNER_TEMP/fast-cache-bench" \
