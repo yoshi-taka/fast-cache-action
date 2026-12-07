@@ -77,7 +77,7 @@ test("extracts an archive created by system tar + zstd", async () => {
 }, 60_000);
 
 test("system tar can extract an archive created by us", async () => {
-    if (!Bun.which("tar")) {
+    if (!Bun.which("tar") || !Bun.which("zstd")) {
         return;
     }
     const workspace = await tempDir();
