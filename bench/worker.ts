@@ -11,6 +11,7 @@ import { compressIterable, createDecompressor, waitForDrain } from "../src/archi
 import { TarExtractor } from "../src/archive/reader";
 import { resolvePaths } from "../src/archive/paths";
 import { openDownload } from "../src/cache/http";
+import { extractRanges } from "../src/archive/rangeRestore";
 import { saveCache } from "../src/cache/save";
 import { CompressionMethod } from "../src/constants";
 import * as metrics from "../src/metrics";
@@ -156,6 +157,47 @@ async function saveHttp(workspace: string): Promise<void> {
 }
 
 
+
+async function restoreRanges(workspace: string, archive: string, format: "zstd" | "gzip"): Promise<void> {
+    const { mkdtemp, rm } = await import("node:fs/promises");
+    const os = await import("node:os");
+    const temp = await mkdtemp(path.join(os.tmpdir(), "fast-cache-range-bench-"));
+    const tarPath = path.join(temp, "cache.tar");
+    const sink = createWriteStream(tarPath, { highWaterMark: 1024 * 1024 });
+    const decompressor = createDecompressor(format)!;
+    const source = createReadStream(archive, { highWaterMark: 1024 * 1024 });
+    const consumer = (async () => {
+        for await (const chunk of decompressor) {
+            if (!sink.write(chunk as Uint8Array)) {
+                await new Promise<void>((resolve, reject) => {
+                    sink.once("drain", resolve);
+                    sink.once("error", reject);
+                });
+            }
+        }
+    })();
+    consumer.catch(err => decompressor.destroy(err as Error));
+    try {
+        for await (const chunk of source) {
+            if (!decompressor.write(chunk)) {
+                await waitForDrain(decompressor);
+            }
+        }
+        decompressor.end();
+        await consumer;
+        await new Promise<void>((resolve, reject) =>
+            sink.end(error => (error ? reject(error) : resolve()))
+        );
+        const destination = path.join(workspace, "out");
+        await mkdir(destination, { recursive: true });
+        metrics.start("restore.ranges");
+        await extractRanges(tarPath, destination, []);
+        metrics.end("restore.ranges");
+    } finally {
+        await rm(temp, { recursive: true, force: true });
+    }
+}
+
 async function downloadOurs(workspace: string, archive: string, format: "zstd" | "gzip"): Promise<void> {
     const data = await readFile(archive);
     const server = Bun.serve({
@@ -226,6 +268,9 @@ try {
             break;
         case "restore-ours":
             await restoreOurs(workspace, archive, method === CompressionMethod.Gzip ? "gzip" : "zstd");
+            break;
+        case "restore-ranges":
+            await restoreRanges(workspace, archive, method === CompressionMethod.Gzip ? "gzip" : "zstd");
             break;
         case "download-ours":
             await downloadOurs(workspace, archive, method === CompressionMethod.Gzip ? "gzip" : "zstd");
