@@ -2,6 +2,7 @@
   "name": "fast-cache-action",
   "version": "1.0.0",
   "private": true,
+  "packageManager": "bun@1.4.5",
   "description": "Bun-native, streaming drop-in replacement for actions/cache",
   "type": "module",
   "main": "dist/restore/index.js",

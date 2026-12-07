@@ -123,6 +123,16 @@ function mtimeOf(stat: { mtimeMs: number }): number {
     return Math.floor(stat.mtimeMs / 1000);
 }
 
+/** Prefer Bun's native file stream; fall back to node:fs on the Node bundle. */
+function fileStream(absolute: string): AsyncIterable<Uint8Array> & { destroy?: () => void } {
+    if (typeof Bun !== "undefined") {
+        return Bun.file(absolute).stream() as unknown as AsyncIterable<Uint8Array> & {
+            destroy?: () => void;
+        };
+    }
+    return createReadStream(absolute, { highWaterMark: 256 * 1024 });
+}
+
 /**
  * Coalesce small headers and file payloads into larger stream chunks. This
  * matters for node_modules-sized trees: one compressor write per 512-byte
@@ -194,11 +204,11 @@ async function* createDirectTarStream(options: TarCreateOptions): AsyncGenerator
         absolute: string,
         size: number
     ): AsyncGenerator<Uint8Array> {
-        const stream = createReadStream(absolute, { highWaterMark: 256 * 1024 });
+        const stream = fileStream(absolute);
         let remaining = size;
         for await (const chunk of stream) {
             signal?.throwIfAborted();
-            const buffer = chunk as Buffer;
+            const buffer = chunk;
             const take = Math.min(buffer.length, remaining);
             if (take > 0) {
                 remaining -= take;
@@ -208,7 +218,8 @@ async function* createDirectTarStream(options: TarCreateOptions): AsyncGenerator
                 break;
             }
         }
-        stream.destroy();
+        stream.destroy?.();
+        await (stream as { cancel?: () => Promise<void> }).cancel?.().catch(() => undefined);
         if (remaining > 0) {
             const pad = Buffer.alloc(Math.min(remaining, 1024 * 1024));
             while (remaining > 0) {
@@ -640,11 +651,11 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
         if (size === 0) {
             return;
         }
-        const stream = createReadStream(absolute, { highWaterMark: 256 * 1024 });
+        const stream = fileStream(absolute);
         let remaining = size;
         for await (const chunk of stream) {
             signal?.throwIfAborted();
-            const buffer = chunk as Buffer;
+            const buffer = chunk;
             const take = Math.min(buffer.length, remaining);
             if (take > 0) {
                 remaining -= take;
@@ -654,7 +665,8 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
                 break;
             }
         }
-        stream.destroy();
+        stream.destroy?.();
+        await (stream as { cancel?: () => Promise<void> }).cancel?.().catch(() => undefined);
         if (remaining > 0) {
             const pad = Buffer.alloc(Math.min(remaining, 1024 * 1024));
             while (remaining > 0) {
