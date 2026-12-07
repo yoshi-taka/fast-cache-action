@@ -103,17 +103,23 @@ finalize/commit.
 
 ## Concurrency and memory
 
-- Save on Linux uses synchronous small-file reads and a 64-entry producer
-  queue. The queue's look-ahead overlaps reads with compression and tar output;
-  a no-queue direct walk and a worker-thread read pool are available behind
-  `FAST_CACHE_DIRECT_WALK=1` / `FAST_CACHE_READ_WORKERS`, but both were slower
-  on the GitHub Linux runner. macOS/Windows use `Bun.file` read-ahead.
+- Save uses a thresholded strategy. If the root has fewer than
+  `FAST_CACHE_PARALLEL_MIN_CHILDREN` (default 64) top-level entries, it uses
+  one pass with synchronous small-file reads on Linux and `Bun.file` read-ahead
+  on macOS/Windows. Above the threshold, top-level children are split into
+  contiguous groups; child processes write tar fragments (no end blocks) and
+  the parent concatenates them in order. A pre-walk records `dev:ino` for
+  hardlinked files into a shared map so links can cross fragments.
+  `FAST_CACHE_PARALLEL_SAVE=0` disables fragment mode.
+- Fragment mode uses temporary tar fragments under `TMPDIR`; total temporary
+  bytes are the uncompressed tar size. Trees with very large files usually
+  have few top-level children and stay on the single-pass path.
 - Extract: the parser validates entries and keeps 64 async file handles in
-  flight. On macOS files up to 256 KiB are handed to a 4-thread write pool
-  (batched, transferred ArrayBuffers) so open/write/utimes/close run in
-  parallel; on the GitHub Linux runner the pool was slower and is opt-in via
-  `FAST_CACHE_WRITE_WORKERS`. A global 128 MiB budget applies backpressure to
-  the decompressor. Large files are flushed every 4 MiB.
+  flight. Files up to 256 KiB are handed to a write pool: 2 workers on Linux,
+  4 on macOS, 0 on Windows (batched, transferred ArrayBuffers). Larger files
+  use async handles and are flushed every 4 MiB. A global 128 MiB budget
+  applies backpressure to the decompressor. `FAST_CACHE_WRITE_WORKERS`
+  overrides the count.
 - zstd uses Bun's libzstd binding (`node:zlib` streaming), with worker threads
   requested via `ZSTD_c_nbWorkers`.
 - A full GC every 10,000 extracted files keeps RSS bounded on million-file
