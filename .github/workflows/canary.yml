@@ -1,0 +1,124 @@
+name: Canary / Bun main
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [bun-rewrite]
+    paths:
+      - .github/workflows/canary.yml
+      - src/**
+      - test/**
+      - action.yml
+      - .bun-version
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: canary
+      - name: Show Bun version
+        run: bun --version && bun --revision
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test
+      - run: bun run build
+      - run: bun run build:native
+      - name: Native binary smoke test
+        env:
+          GITHUB_OUTPUT: ${{ runner.temp }}/output
+          GITHUB_STATE: ${{ runner.temp }}/state
+          INPUT_PATH: node_modules
+          INPUT_KEY: canary-smoke
+        run: |
+          ./bin/linux-x64/fast-cache restore
+          grep -q '^cache-hit=false$' "$GITHUB_OUTPUT"
+
+  cache-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: canary
+      - run: bun install --frozen-lockfile
+      - run: bun run build:native
+      - name: Create fixture
+        shell: bash
+        run: |
+          bun scripts/make-e2e-tree.ts fixtures/tree
+          bun scripts/make-e2e-tree.ts fixtures/expected
+
+      - name: Save with upstream actions/cache
+        uses: actions/cache/save@v4
+        with:
+          path: fixtures/tree
+          key: canary-upstream-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Wipe
+        shell: bash
+        run: rm -rf fixtures/tree
+
+      - name: Restore with fast-cache on canary
+        uses: ./restore
+        with:
+          path: fixtures/tree
+          key: canary-upstream-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Verify upstream -> fast-cache
+        shell: bash
+        run: bun scripts/verify-tree.ts fixtures/expected fixtures/tree
+
+      - name: Save with fast-cache on canary
+        uses: ./save
+        with:
+          path: fixtures/tree
+          key: canary-fast-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Wipe again
+        shell: bash
+        run: rm -rf fixtures/tree
+
+      - name: Restore with upstream actions/cache
+        uses: actions/cache/restore@v4
+        with:
+          path: fixtures/tree
+          key: canary-fast-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Verify fast-cache -> upstream
+        shell: bash
+        run: bun scripts/verify-tree.ts fixtures/expected fixtures/tree
+
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: canary
+      - name: Install benchmark tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd time
+      - run: bun install --frozen-lockfile
+      - run: bun run build:native
+      - name: Run benchmark on canary
+        run: |
+          bun run bench -- \
+            --workdir "$RUNNER_TEMP/fast-cache-canary" \
+            --files 150000 \
+            --runs 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark-results-canary
+          path: ${{ runner.temp }}/fast-cache-canary/results.json
+          if-no-files-found: ignore
