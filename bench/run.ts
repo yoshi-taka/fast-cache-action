@@ -257,6 +257,30 @@ async function main(): Promise<void> {
         applyWorkerMetrics(restoreOurs, restoreMetrics, await readFile(restoreMetrics, "utf8"));
         results.push(await collect("restore-ours", restoreOurs));
 
+        const outRanges = path.join(workdir, `extract-ranges-${run}`);
+        await rm(outRanges, { recursive: true, force: true });
+        await mkdir(outRanges, { recursive: true });
+        const rangeMetrics = path.join(workdir, `ranges-${run}.jsonl`);
+        await writeFile(rangeMetrics, "");
+        const ranges = await runCommand(
+            "restore-ranges",
+            [
+                process.execPath,
+                "bench/worker.ts",
+                "--mode",
+                "restore-ranges",
+                "--workspace",
+                outRanges,
+                "--archive",
+                oursArchive,
+                "--method",
+                method
+            ],
+            { env: { FAST_CACHE_METRICS_FILE: rangeMetrics }, run }
+        );
+        applyWorkerMetrics(ranges, rangeMetrics, await readFile(rangeMetrics, "utf8"));
+        results.push(await collect("restore-ranges", ranges));
+
         const outRef = path.join(workdir, `extract-tar-${run}`);
         await rm(outRef, { recursive: true, force: true });
         await mkdir(outRef, { recursive: true });

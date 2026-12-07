@@ -61,6 +61,9 @@ export interface TarExtractOptions {
     signal?: AbortSignal;
     onEntry?: (entry: TarEntry) => void;
     onWarning?: (message: string) => void;
+    deferDirectoryMetadata?: boolean;
+    blockedSymlinks?: string[];
+    onDeferredHardlink?: (target: string, linkTarget: string) => void;
 }
 
 export interface TarExtractStats {
@@ -150,6 +153,9 @@ export class TarExtractor {
     private readonly signal?: AbortSignal;
     private readonly onEntry?: (entry: TarEntry) => void;
     private readonly onWarning?: (message: string) => void;
+    private readonly deferDirectoryMetadata: boolean;
+    private readonly blockedSymlinks: string[];
+    private readonly onDeferredHardlink?: (target: string, linkTarget: string) => void;
 
     private state: ParserState = "header";
     private remainder: Buffer = Buffer.alloc(0);
@@ -208,6 +214,11 @@ export class TarExtractor {
         this.signal = options.signal;
         this.onEntry = options.onEntry;
         this.onWarning = options.onWarning;
+        this.deferDirectoryMetadata = options.deferDirectoryMetadata === true;
+        this.blockedSymlinks = (options.blockedSymlinks ?? []).map(name =>
+            path.isAbsolute(name) ? path.normalize(name) : path.resolve(this.destination, name)
+        );
+        this.onDeferredHardlink = options.onDeferredHardlink;
         // On the GitHub Linux runner the pool competed with the parser and was
         // slower; macOS benefits. FAST_CACHE_WRITE_WORKERS overrides both.
         const defaultWriteWorkers =
@@ -260,6 +271,11 @@ export class TarExtractor {
             ? path.normalize(normalized)
             : path.resolve(this.destination, normalized);
         this.checkAllowed(target, entryName);
+        for (const blocked of this.blockedSymlinks) {
+            if (target !== blocked && isUnderRoot(target, blocked)) {
+                throw new ArchiveError(`Tar entry is below an archive symlink: ${entryName}`);
+            }
+        }
         return target;
     }
 
@@ -788,7 +804,9 @@ export class TarExtractor {
     private async handleDirectory(entry: TarEntry, target: string): Promise<void> {
         await this.ensureDir(target);
         this.stats.directories++;
-        this.dirMeta.push({ target, mode: entry.mode, mtime: entry.mtime });
+        if (!this.deferDirectoryMetadata) {
+            this.dirMeta.push({ target, mode: entry.mode, mtime: entry.mtime });
+        }
     }
 
     private async handleSymlink(entry: TarEntry, target: string): Promise<void> {
@@ -1169,6 +1187,12 @@ export class TarExtractor {
             pending = next;
         }
         if (pending.length > 0) {
+            if (this.onDeferredHardlink) {
+                for (const item of pending) {
+                    this.onDeferredHardlink(item.target, item.linkTarget);
+                }
+                return;
+            }
             throw new ArchiveError(`Unresolved hardlink targets: ${pending.map(x => x.target).join(", ")}`);
         }
     }
