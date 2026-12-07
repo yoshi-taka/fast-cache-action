@@ -70,7 +70,8 @@ export async function extractTarShards(
                 env: {
                     ...process.env,
                     FAST_CACHE_ALLOWED_ROOTS: JSON.stringify(allowedRoots),
-                    FAST_CACHE_BLOCKED_SYMLINKS_FILE: symlinkFile
+                    FAST_CACHE_BLOCKED_SYMLINKS_FILE: symlinkFile,
+                    FAST_CACHE_WRITE_WORKERS: "0"
                 },
                 stdio: ["ignore", "ignore", "pipe"]
             }

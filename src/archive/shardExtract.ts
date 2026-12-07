@@ -10,6 +10,9 @@ export async function extractShard(
     allowedRoots: string[],
     sidecar: string
 ): Promise<void> {
+    // Shard processes already provide parallelism; nested write workers would
+    // multiply the thread count (4 shards x 4 writers).
+    process.env["FAST_CACHE_WRITE_WORKERS"] = "0";
     const symlinkFile = process.env["FAST_CACHE_BLOCKED_SYMLINKS_FILE"];
     const blockedSymlinks = symlinkFile
         ? readFileSync(symlinkFile, "utf8").split("\0").filter(Boolean)
