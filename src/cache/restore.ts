@@ -223,7 +223,7 @@ async function decompressToFile(
 }
 
 function shouldExtractRanges(contentLength: number | undefined): boolean {
-    if (process.platform === "win32" || process.env["FAST_CACHE_RANGE_RESTORE"] === "0") {
+    if (process.platform !== "linux" || process.env["FAST_CACHE_RANGE_RESTORE"] === "0") {
         return false;
     }
     if (contentLength === undefined) {

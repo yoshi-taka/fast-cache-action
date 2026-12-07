@@ -12,9 +12,14 @@ export async function extractRange(
 ): Promise<void> {
     process.env["FAST_CACHE_WRITE_WORKERS"] = "0";
     const symlinkFile = process.env["FAST_CACHE_BLOCKED_SYMLINKS_FILE"];
-    const blockedSymlinks = symlinkFile
-        ? readFileSync(symlinkFile, "utf8").split("\0").filter(Boolean)
-        : [];
+    let blockedSymlinks: string[] = [];
+    if (symlinkFile) {
+        try {
+            blockedSymlinks = readFileSync(symlinkFile, "utf8").split("\0").filter(Boolean);
+        } catch {
+            blockedSymlinks = [];
+        }
+    }
     const deferred: Array<[string, string]> = [];
     const extractor = new TarExtractor({
         destination,

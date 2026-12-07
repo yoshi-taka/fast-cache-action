@@ -17,6 +17,7 @@ CPU time, peak RSS, archive size and phase metrics:
 - upload: `uploadRequestMs`, `uploadBytes`
 - restore: `restore.connect`, `restore.extract`, `readWaitMs`,
   `decompressWaitMs`, `extractWriteMs`, `finishMs`
+- range restore: `restore.decompress`, `restore.ranges` (Linux, 4–512 MiB)
 - download: `download.connect`, `download.stream`, `downloadWaitMs`
 
 Restore is measured from a local archive and through a local HTTP server, so
