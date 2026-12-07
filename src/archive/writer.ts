@@ -472,15 +472,18 @@ async function* createIterativeTarStream(options: TarCreateOptions): AsyncGenera
         }
     }
 
+    const dedupe = roots.length > 1;
     const stack = [...roots].sort().reverse();
     const start = performance.now();
     while (stack.length > 0) {
         signal?.throwIfAborted();
-        const key = path.resolve(stack.pop()!);
-        if (visitedPaths.has(key)) {
-            continue;
+        const key = stack.pop()!;
+        if (dedupe) {
+            if (visitedPaths.has(key)) {
+                continue;
+            }
+            visitedPaths.add(key);
         }
-        visitedPaths.add(key);
         let stat;
         try {
             stat = lstatSync(key);
@@ -492,10 +495,12 @@ async function* createIterativeTarStream(options: TarCreateOptions): AsyncGenera
             throw err;
         }
         const name = toArchiveName(key, workspace);
-        if (visitedNames.has(name)) {
-            continue;
+        if (dedupe) {
+            if (visitedNames.has(name)) {
+                continue;
+            }
+            visitedNames.add(name);
         }
-        visitedNames.add(name);
 
         if (stat.isDirectory()) {
             const entry: TarEntry = {

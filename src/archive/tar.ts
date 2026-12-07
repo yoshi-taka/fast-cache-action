@@ -256,8 +256,13 @@ export function applyPax(entry: TarEntry, pax: Map<string, string>): TarEntry {
 }
 
 function writeString(buf: Buffer, offset: number, length: number, value: string): void {
-    const bytes = Buffer.from(value, "utf8");
-    bytes.copy(buf, offset, 0, Math.min(bytes.length, length));
+    if (value.length === 0) {
+        return;
+    }
+    // Write straight into the header. Allocating a Buffer for every field
+    // (including empty uname/gname/linkname) was a measurable cost on
+    // million-file trees.
+    buf.write(value, offset, length, "utf8");
 }
 
 function writeOctal(buf: Buffer, offset: number, length: number, value: number): void {
@@ -364,7 +369,7 @@ export function encodeEntry(entry: TarEntry, options: EncodeOptions = {}): Encod
     if (Buffer.byteLength(entry.name) > 100) {
         records.push(paxRecord("path", entry.name));
     }
-    if (Buffer.byteLength(entry.linkname) > 100) {
+    if (entry.linkname.length > 0 && Buffer.byteLength(entry.linkname) > 100) {
         records.push(paxRecord("linkpath", entry.linkname));
     }
     if (entry.size > 0o77777777777) {
@@ -378,6 +383,10 @@ export function encodeEntry(entry: TarEntry, options: EncodeOptions = {}): Encod
     }
     if (entry.gid > 0o7777777) {
         records.push(paxRecord("gid", String(entry.gid)));
+    }
+
+    if (records.length === 0) {
+        return { preamble: [], header: encodeHeader(entry) };
     }
 
     const headerEntry: TarEntry = { ...entry };
