@@ -15,6 +15,13 @@ import { saveCache } from "../src/cache/save";
 import { CompressionMethod } from "../src/constants";
 import * as metrics from "../src/metrics";
 
+if (!process.env["FAST_CACHE_FRAGMENT_READY"]) {
+    process.env["FAST_CACHE_FRAGMENT_READY"] = "1";
+    process.env["FAST_CACHE_FRAGMENT_SCRIPT"] = fileURLToPath(
+        new URL("../src/cli.ts", import.meta.url)
+    );
+}
+
 function arg(name: string, fallback?: string): string {
     const index = process.argv.indexOf(`--${name}`);
     const value = index >= 0 ? process.argv[index + 1] : fallback;
@@ -38,12 +45,6 @@ async function writeAll(iterable: AsyncIterable<Uint8Array>, file: string): Prom
 }
 
 async function saveOurs(workspace: string, archive: string, method: CompressionMethod): Promise<void> {
-    if (!process.env["FAST_CACHE_FRAGMENT_READY"]) {
-        process.env["FAST_CACHE_FRAGMENT_READY"] = "1";
-        process.env["FAST_CACHE_FRAGMENT_SCRIPT"] = fileURLToPath(
-            new URL("../src/cli.ts", import.meta.url)
-        );
-    }
     const roots = (await resolvePaths(["tree"], workspace)).roots;
     metrics.start("save.pack");
     const source = createArchiveStream({ workspace, roots });

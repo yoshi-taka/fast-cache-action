@@ -61,6 +61,10 @@ export interface TarExtractOptions {
     signal?: AbortSignal;
     onEntry?: (entry: TarEntry) => void;
     onWarning?: (message: string) => void;
+    /** Extract only entries whose shard key hashes to this index. */
+    shard?: { index: number; count: number };
+    /** Called instead of throwing for hardlinks whose target is not in this shard. */
+    onDeferredHardlink?: (target: string, linkTarget: string) => void;
 }
 
 export interface TarExtractStats {
@@ -150,6 +154,8 @@ export class TarExtractor {
     private readonly signal?: AbortSignal;
     private readonly onEntry?: (entry: TarEntry) => void;
     private readonly onWarning?: (message: string) => void;
+    private readonly shard?: { index: number; count: number };
+    private readonly onDeferredHardlink?: (target: string, linkTarget: string) => void;
 
     private state: ParserState = "header";
     private remainder: Buffer = Buffer.alloc(0);
@@ -208,6 +214,8 @@ export class TarExtractor {
         this.signal = options.signal;
         this.onEntry = options.onEntry;
         this.onWarning = options.onWarning;
+        this.shard = options.shard;
+        this.onDeferredHardlink = options.onDeferredHardlink;
         // On the GitHub Linux runner the pool competed with the parser and was
         // slower; macOS benefits. FAST_CACHE_WRITE_WORKERS overrides both.
         const defaultWriteWorkers =
@@ -928,6 +936,24 @@ export class TarExtractor {
         }
     }
 
+    private assignedToShard(name: string): boolean {
+        if (!this.shard) {
+            return true;
+        }
+        let normalized = name.replace(/^\.\//, "").replace(/^\/+/, "");
+        if (isWindows()) {
+            normalized = normalized.replace(/\\/g, "/");
+        }
+        const parts = normalized.split("/").filter(Boolean);
+        const key = parts.slice(0, 2).join("/");
+        let hash = 2166136261;
+        for (let i = 0; i < key.length; i++) {
+            hash ^= key.charCodeAt(i);
+            hash = Math.imul(hash, 16777619);
+        }
+        return ((hash >>> 0) % this.shard.count) === this.shard.index;
+    }
+
     private async beginEntryFromHeader(block: Buffer): Promise<void> {
         const parsed = parseHeader(block, this.parsedBytes - BLOCK_SIZE);
         let entry = parsed.entry;
@@ -952,6 +978,16 @@ export class TarExtractor {
 
         if (entry.type === "file" && entry.sparse) {
             throw new ArchiveError(`Sparse tar entries are not supported: ${entry.name}`);
+        }
+
+        if (!this.assignedToShard(entry.name)) {
+            this.stats.skipped++;
+            this.remainingData = entry.size;
+            this.fileWritten = 0;
+            this.remainingPadding = (BLOCK_SIZE - (entry.size % BLOCK_SIZE)) % BLOCK_SIZE;
+            this.currentFile = undefined;
+            this.state = entry.size > 0 ? "data" : this.remainingPadding > 0 ? "padding" : "header";
+            return;
         }
 
         this.remainingData = entry.size;
@@ -1040,13 +1076,15 @@ export class TarExtractor {
                     const available = data.length - offset;
                     const take = Math.min(available, this.remainingData);
                     if (take > 0) {
-                        const result = this.writeData(data.subarray(offset, offset + take));
-                        if (result) {
-                            await result;
+                        if (this.currentFile) {
+                            const result = this.writeData(data.subarray(offset, offset + take));
+                            if (result) {
+                                await result;
+                            }
+                            this.stats.fileBytes += take;
                         }
                         this.remainingData -= take;
                         this.fileWritten += take;
-                        this.stats.fileBytes += take;
                         offset += take;
                     }
                     if (this.bufferedBytes > this.maxBuffered) {
@@ -1167,6 +1205,12 @@ export class TarExtractor {
             pending = next;
         }
         if (pending.length > 0) {
+            if (this.onDeferredHardlink) {
+                for (const item of pending) {
+                    this.onDeferredHardlink(item.target, item.linkTarget);
+                }
+                return;
+            }
             throw new ArchiveError(`Unresolved hardlink targets: ${pending.map(x => x.target).join(", ")}`);
         }
     }
