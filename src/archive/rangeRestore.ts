@@ -285,9 +285,10 @@ export async function extractRanges(
     }
 
     const symlinkFile = `${tarPath}.symlinks`;
-    if (scan.symlinks.length > 0) {
-        writeFileSync(symlinkFile, `${scan.symlinks.join("\0")}\0`);
-    }
+    writeFileSync(
+        symlinkFile,
+        scan.symlinks.length > 0 ? `${scan.symlinks.join("\0")}\0` : ""
+    );
     const prefix = commandPrefix();
     const processes: ChildProcessInfo[] = [];
     for (let i = 0; i < ranges.length; i++) {
@@ -335,8 +336,14 @@ export async function extractRanges(
         await applyDirectoryMetadata(scan.dirs, destination, allowedRoots);
         return { workers: ranges.length };
     } catch {
-        // A range bug must not corrupt the restore: rewrite sequentially from
-        // the already-decompressed tar, which also repairs partial ranges.
+        // A range bug must not corrupt the restore: stop every child, then
+        // rewrite sequentially from the already-decompressed tar.
+        for (const item of processes) {
+            if (item.child.exitCode === null) {
+                item.child.kill("SIGKILL");
+            }
+        }
+        await Promise.allSettled(processes.map(item => item.exited));
         await extractSequential(tarPath, destination, allowedRoots);
         return { workers: 1 };
     } finally {

@@ -8,7 +8,7 @@ outputs, but replaces the archive pipeline with a streaming implementation.
 
 ### Restore
 
-The default path streams end-to-end:
+Small archives and non-Linux platforms stream end-to-end:
 
 ```
 Cache Service metadata (v1 HTTP / v2 Twirp)
@@ -23,14 +23,35 @@ Cache Service metadata (v1 HTTP / v2 Twirp)
   libzstd or gzip transform
         │  128 KiB chunks
         ▼
-  streaming tar parser ──► bounded file-write pool
+  streaming tar parser ──► small-file write pool
         │
         ▼
   workspace, with modes/times/symlinks/hardlinks
 ```
 
-Small files (≤256 KiB) go to 2 write workers on Linux and 4 on macOS;
-larger files use async handles. A global 128 MiB budget applies backpressure.
+On Linux, archives of 4–512 MiB decompress to a temporary tar. The parent scans
+headers once to find logical entry boundaries (including preceding PAX blocks),
+directory metadata and symlink paths. Four child processes then parse and
+extract disjoint byte ranges:
+
+```
+fetch ─► zstd/gzip ─► temp tar
+                         │ scan headers (one pass)
+                         ├─ child 0: bytes [0, cut1)
+                         ├─ child 1: bytes [cut1, cut2)
+                         ├─ child 2: bytes [cut2, cut3)
+                         └─ child 3: bytes [cut3, end)
+                         │
+              cross-range hardlink sidecars
+              directory metadata applied last
+                         ▼
+                     workspace
+```
+
+A symlink scan blocks writes through symlinks created in another range. If a
+child fails, the parent kills the children and rewrites the temp tar
+sequentially, so a range bug cannot leave a partially restored tree.
+`FAST_CACHE_RANGE_RESTORE=0` disables the range path.
 
 ### Save
 
