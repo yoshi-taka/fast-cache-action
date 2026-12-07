@@ -32,13 +32,6 @@ Cache Service metadata (v1 HTTP / v2 Twirp)
 Small files (≤256 KiB) go to 2 write workers on Linux and 4 on macOS;
 larger files use async handles. A global 128 MiB budget applies backpressure.
 
-A four-process shard mode exists behind
-`FAST_CACHE_PARALLEL_RESTORE=1`: it decompresses to a temp tar, scans symlink
-paths for security, and extracts by hashing the first two path components.
-Cross-shard hardlinks are deferred to the parent. It preserved correctness in
-tests, but re-parsing the uncompressed tar in four processes was slower than
-the streaming extractor on the measured runners, so it is not the default.
-
 ### Save
 
 ```
@@ -135,9 +128,8 @@ finalize/commit.
 - Optional sync paths:
   - `FAST_CACHE_SYNC_READ=1` (default on Linux) uses `readFileSync` for small
     files; Linux syscalls are cheaper than promise allocation.
-  - `FAST_CACHE_SYNC_EXTRACT_LIMIT=<bytes>` enables a synchronous small-file
-    extractor (default 0). Benchmarks showed it is slower on macOS/Linux than
-    the async pool, so it stays opt-in.
+  - `FAST_CACHE_SYNC_EXTRACT_LIMIT=<bytes>` controls the small-file threshold
+    for the write pool (256 KiB by default when workers are enabled).
 - Multi-GB archives are never materialised. Peak RSS is driven by the
   concurrency budgets, not archive size.
 

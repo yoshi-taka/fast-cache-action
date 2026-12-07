@@ -16,7 +16,6 @@ import { cpus, tmpdir } from "node:os";
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 
-import { ReadPool } from "./readPool";
 import * as metrics from "../metrics";
 import { BLOCK_SIZE, encodeEntry, TAR_END, type TarEntry } from "./tar";
 
@@ -175,255 +174,6 @@ export async function* batchChunks(
 
 export async function* createTarStream(options: TarCreateOptions): AsyncGenerator<Uint8Array> {
     yield* batchChunks(createRawTarStream(options));
-}
-
-/**
- * Direct walk used when file data is read synchronously (the Linux default).
- * There is no producer/consumer queue, so a 300k-file tree pays no per-file
- * promise hand-off. Large files still stream.
- */
-async function* createDirectTarStream(options: TarCreateOptions): AsyncGenerator<Uint8Array> {
-    const { workspace, roots, signal } = options;
-    const visitedNames = new Set<string>();
-    const visitedPaths = new Set<string>();
-    const inodeToName = new Map<string, string>();
-    const stats: TarCreateStats = {
-        entries: 0,
-        files: 0,
-        directories: 0,
-        symlinks: 0,
-        hardlinks: 0,
-        uncompressedBytes: 0
-    };
-    const gcEvery = Math.max(0, parseInt(process.env["FAST_CACHE_GC_EVERY"] ?? "0", 10));
-    let completedFiles = 0;
-
-    function* emit(entry: TarEntry): Generator<Uint8Array> {
-        const encoded = encodeEntry(entry, { paxPrefix: path.basename(entry.name) || "entry" });
-        for (const block of encoded.preamble) {
-            yield block;
-        }
-        yield encoded.header;
-    }
-
-    async function* streamLarge(
-        absolute: string,
-        size: number
-    ): AsyncGenerator<Uint8Array> {
-        const stream = fileStream(absolute);
-        let remaining = size;
-        for await (const chunk of stream) {
-            signal?.throwIfAborted();
-            const buffer = chunk;
-            const take = Math.min(buffer.length, remaining);
-            if (take > 0) {
-                remaining -= take;
-                yield take === buffer.length ? buffer : buffer.subarray(0, take);
-            }
-            if (remaining <= 0) {
-                break;
-            }
-        }
-        stream.destroy?.();
-        await (stream as { cancel?: () => Promise<void> }).cancel?.().catch(() => undefined);
-        if (remaining > 0) {
-            const pad = Buffer.alloc(Math.min(remaining, 1024 * 1024));
-            while (remaining > 0) {
-                const take = Math.min(remaining, pad.length);
-                remaining -= take;
-                yield pad.subarray(0, take);
-            }
-        }
-    }
-
-    async function* walk(absolute: string): AsyncGenerator<Uint8Array> {
-        signal?.throwIfAborted();
-        const key = path.resolve(absolute);
-        if (visitedPaths.has(key)) {
-            return;
-        }
-        visitedPaths.add(key);
-
-        let stat;
-        try {
-            stat = lstatSync(key);
-        } catch (err) {
-            const code = (err as NodeJS.ErrnoException).code;
-            if (code === "ENOENT" || code === "ENOTDIR") {
-                return;
-            }
-            throw err;
-        }
-
-        const name = toArchiveName(key, workspace);
-        if (visitedNames.has(name)) {
-            return;
-        }
-        visitedNames.add(name);
-
-        if (stat.isDirectory()) {
-            const seen = new Set<string>();
-            const entry: TarEntry = {
-                name: name.endsWith("/") ? name : `${name}/`,
-                mode: stat.mode & 0o7777,
-                uid: stat.uid,
-                gid: stat.gid,
-                size: 0,
-                mtime: mtimeOf(stat),
-                type: "dir",
-                linkname: "",
-                uname: "",
-                gname: "",
-                devmajor: 0,
-                devminor: 0
-            };
-            stats.entries++;
-            stats.directories++;
-            options.onEntry?.(entry);
-            for (const block of emit(entry)) {
-                yield block;
-            }
-            let children;
-            try {
-                children = readdirSync(key);
-            } catch (err) {
-                const code = (err as NodeJS.ErrnoException).code;
-                if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES") {
-                    return;
-                }
-                throw err;
-            }
-            children.sort();
-            for (const child of children) {
-                if (seen.has(child)) {
-                    continue;
-                }
-                seen.add(child);
-                yield* walk(path.join(key, child));
-            }
-            return;
-        }
-
-        if (stat.isSymbolicLink()) {
-            const target = readlinkSync(key);
-            const entry: TarEntry = {
-                name,
-                mode: 0o777,
-                uid: stat.uid,
-                gid: stat.gid,
-                size: 0,
-                mtime: mtimeOf(stat),
-                type: "symlink",
-                linkname: target,
-                uname: "",
-                gname: "",
-                devmajor: 0,
-                devminor: 0
-            };
-            stats.entries++;
-            stats.symlinks++;
-            options.onEntry?.(entry);
-            for (const block of emit(entry)) {
-                yield block;
-            }
-            return;
-        }
-
-        if (!stat.isFile()) {
-            return;
-        }
-
-        if (stat.nlink > 1) {
-            const inodeKey = `${stat.dev}:${stat.ino}`;
-            const global = options.hardlinkMap;
-            const existing = global ? global.get(inodeKey) : inodeToName.get(inodeKey);
-            if (existing !== undefined && existing !== name) {
-                const entry: TarEntry = {
-                    name,
-                    mode: stat.mode & 0o7777,
-                    uid: stat.uid,
-                    gid: stat.gid,
-                    size: 0,
-                    mtime: mtimeOf(stat),
-                    type: "hardlink",
-                    linkname: existing,
-                    uname: "",
-                    gname: "",
-                    devmajor: 0,
-                    devminor: 0
-                };
-                stats.entries++;
-                stats.hardlinks++;
-                options.onEntry?.(entry);
-                for (const block of emit(entry)) {
-                    yield block;
-                }
-                return;
-            }
-            inodeToName.set(inodeKey, name);
-        }
-
-        const size = stat.size;
-        const entry: TarEntry = {
-            name,
-            mode: stat.mode & 0o7777,
-            uid: stat.uid,
-            gid: stat.gid,
-            size,
-            mtime: mtimeOf(stat),
-            type: "file",
-            linkname: "",
-            uname: "",
-            gname: "",
-            devmajor: 0,
-            devminor: 0
-        };
-        stats.entries++;
-        stats.files++;
-        options.onEntry?.(entry);
-        for (const block of emit(entry)) {
-            yield block;
-        }
-
-        options.onFileBytes?.(size);
-        stats.uncompressedBytes += size;
-        if (size <= PREFETCH_LIMIT) {
-            const data = readFileSync(key);
-            const take = Math.min(data.byteLength, size);
-            if (take > 0) {
-                yield take === data.byteLength ? data : data.subarray(0, take);
-            }
-            if (take < size) {
-                yield Buffer.alloc(size - take);
-            }
-        } else {
-            for await (const chunk of streamLarge(key, size)) {
-                yield chunk;
-            }
-        }
-        const padding = size % BLOCK_SIZE;
-        if (padding !== 0) {
-            yield Buffer.alloc(BLOCK_SIZE - padding);
-        }
-        if (gcEvery > 0 && ++completedFiles % gcEvery === 0) {
-            const bun = (globalThis as { Bun?: { gc?: (force: boolean) => void } }).Bun;
-            if (typeof bun?.gc === "function") {
-                bun.gc(true);
-            }
-        }
-    }
-
-    const start = performance.now();
-    for (const root of [...roots].sort()) {
-        yield* walk(root);
-    }
-    if (options.emitEnd !== false) {
-        yield TAR_END;
-    }
-    if (metrics.metricsEnabled()) {
-        metrics.setMeta("directWalkMs", performance.now() - start);
-    }
-    options.onStats?.(stats);
 }
 
 /**
@@ -689,24 +439,10 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
             ? process.platform === "linux"
             : syncReadValue === "1";
     const timing = metrics.metricsEnabled();
-    // Opt-in: on the GitHub Linux runner the worker message/copy overhead
-    // made the pool slower than readFileSync. Kept for experimentation.
-    const readWorkers = parseInt(process.env["FAST_CACHE_READ_WORKERS"] ?? "0", 10);
-    const walkMode = process.env["FAST_CACHE_DIRECT_WALK"];
-    if (
-        syncRead &&
-        readWorkers === 0 &&
-        (walkMode === "iterative" || walkMode === undefined || walkMode === "auto")
-    ) {
+    if (syncRead) {
         yield* createIterativeTarStream(options);
         return;
     }
-    if (walkMode === "1" && syncRead && readWorkers === 0) {
-        yield* createDirectTarStream(options);
-        return;
-    }
-    const readPool =
-        syncRead && readWorkers > 0 ? new ReadPool(readWorkers) : undefined;
     const bunRead = process.env["FAST_CACHE_BUN_READ"] !== "0" && typeof Bun !== "undefined";
     let completedFiles = 0;
 
@@ -854,9 +590,7 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
                 absolute: key
             };
             if (size <= PREFETCH_LIMIT) {
-                if (syncRead && readPool?.available) {
-                    entry.prefetch = readPool.read(key).catch(() => new Uint8Array(readFileSync(key)));
-                } else if (syncRead) {
+                if (syncRead) {
                     if (timing) {
                         const readStart = performance.now();
                         entry.data = readFileSync(key);
@@ -1006,7 +740,6 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
     } finally {
         queue.close();
         await producer.catch(() => undefined);
-        await readPool?.close();
     }
 }
 
@@ -1058,14 +791,13 @@ export async function* createParallelTarStream(
 ): AsyncGenerator<Uint8Array> {
     const root = options.roots[0];
     const ready = process.env["FAST_CACHE_FRAGMENT_READY"] === "1";
-    const forced = process.env["FAST_CACHE_PARALLEL_FORCE"] === "1";
     if (!ready) {
         yield* createIterativeTarStream(options);
         return;
     }
     if (
         !root ||
-        (process.platform !== "linux" && process.platform !== "darwin" && !forced) ||
+        (process.platform !== "linux" && process.platform !== "darwin") ||
         options.roots.length !== 1
     ) {
         yield* createIterativeTarStream(options);
@@ -1197,9 +929,7 @@ export async function* createParallelTarStream(
 /** Public selection point for save: parallel fragments for large Linux trees. */
 export function createArchiveStream(options: TarCreateOptions): AsyncGenerator<Uint8Array> {
     if (
-        (process.platform === "linux" ||
-            process.platform === "darwin" ||
-            process.env["FAST_CACHE_PARALLEL_FORCE"] === "1") &&
+        (process.platform === "linux" || process.platform === "darwin") &&
         options.roots.length === 1 &&
         process.env["FAST_CACHE_PARALLEL_SAVE"] !== "0"
     ) {
