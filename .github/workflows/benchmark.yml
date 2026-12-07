@@ -35,6 +35,10 @@ on:
         description: "Parallel save fragments: auto or 0"
         required: false
         default: "auto"
+      tune_dirty:
+        description: "Tune Linux dirty writeback for a disposable runner (1 = yes)"
+        required: false
+        default: "0"
   push:
     branches: [bun-rewrite]
     paths: [bench/*.ts, src/archive/**, src/cache/**]
@@ -69,6 +73,9 @@ jobs:
         run: brew install zstd
       - run: bun install --frozen-lockfile
       - run: bun run build:native
+      - name: Tune Linux dirty writeback
+        if: runner.os == 'Linux' && github.event.inputs.tune_dirty == '1'
+        run: bash bench/tune-linux.sh
       - name: Run benchmark
         env:
           FAST_CACHE_SYNC_EXTRACT_LIMIT: ${{ github.event.inputs.sync_limit || '0' }}
