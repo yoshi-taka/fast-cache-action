@@ -19,6 +19,10 @@ on:
         description: "Use synchronous file reads during save (auto, 0, 1)"
         required: false
         default: "auto"
+      write_workers:
+        description: "Small-file extraction worker threads (auto, 0, 2, 4)"
+        required: false
+        default: "auto"
   push:
     branches: [bun-rewrite]
     paths: [bench/**, src/archive/**, src/cache/**]
@@ -57,6 +61,7 @@ jobs:
         env:
           FAST_CACHE_SYNC_EXTRACT_LIMIT: ${{ github.event.inputs.sync_limit || '0' }}
           FAST_CACHE_SYNC_READ: ${{ github.event.inputs.sync_read || 'auto' }}
+          FAST_CACHE_WRITE_WORKERS: ${{ github.event.inputs.write_workers || 'auto' }}
         run: |
           bun run bench -- \
             --workdir "$RUNNER_TEMP/fast-cache-bench" \

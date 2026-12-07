@@ -92,3 +92,8 @@ Use the `Benchmark` workflow (`workflow_dispatch`). Inputs:
 - `sync_limit`: opt-in synchronous small-file extraction limit
 
 Artifacts contain the full `results.json`.
+
+GitHub-hosted runner I/O varies noticeably between runs (typically ±20–30%
+for 300k-file extraction). The tables above are medians; compare the
+`restore-ours` and `restore-tar+unzstd` rows from the same run rather than
+mixing runs. A 5-run job can be requested with `runs=5`.
