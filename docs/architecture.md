@@ -8,6 +8,8 @@ outputs, but replaces the archive pipeline with a streaming implementation.
 
 ### Restore
 
+The default path streams end-to-end:
+
 ```
 Cache Service metadata (v1 HTTP / v2 Twirp)
         │
@@ -21,15 +23,21 @@ Cache Service metadata (v1 HTTP / v2 Twirp)
   libzstd or gzip transform
         │  128 KiB chunks
         ▼
-  streaming tar parser ──► bounded file-write pool (64 files)
+  streaming tar parser ──► bounded file-write pool
         │
         ▼
   workspace, with modes/times/symlinks/hardlinks
 ```
 
-There is **no archive temp file** and no second read of the archive. The
-download, decompression and extraction overlap. Every buffer that survives
-more than one parser step is bounded by the extraction queue.
+Small files (≤256 KiB) go to 2 write workers on Linux and 4 on macOS;
+larger files use async handles. A global 128 MiB budget applies backpressure.
+
+A four-process shard mode exists behind
+`FAST_CACHE_PARALLEL_RESTORE=1`: it decompresses to a temp tar, scans symlink
+paths for security, and extracts by hashing the first two path components.
+Cross-shard hardlinks are deferred to the parent. It preserved correctness in
+tests, but re-parsing the uncompressed tar in four processes was slower than
+the streaming extractor on the measured runners, so it is not the default.
 
 ### Save
 

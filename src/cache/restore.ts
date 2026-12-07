@@ -223,7 +223,9 @@ function shouldExtractShards(contentLength: number | undefined): boolean {
     if (process.platform === "win32") {
         return false;
     }
-    if (process.env["FAST_CACHE_PARALLEL_RESTORE"] === "0") {
+    // Opt-in only: four shard processes re-parse the whole uncompressed tar.
+    // On the measured runners that lost to the single streaming extractor.
+    if (process.env["FAST_CACHE_PARALLEL_RESTORE"] !== "1") {
         return false;
     }
     if (process.env["FAST_CACHE_FRAGMENT_READY"] !== "1") {
