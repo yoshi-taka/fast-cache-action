@@ -29,7 +29,7 @@ jobs:
       - run: bun run typecheck
       - run: bun test
       - run: bun run build
-      - run: bun run build:native
+      - run: bun run build:native -- --aot
       - name: Native binary smoke test
         env:
           GITHUB_OUTPUT: ${{ runner.temp }}/output
@@ -49,7 +49,7 @@ jobs:
         with:
           bun-version: canary
       - run: bun install --frozen-lockfile
-      - run: bun run build:native
+      - run: bun run build:native -- --aot
       - name: Create fixture
         shell: bash
         run: |
@@ -109,7 +109,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y zstd time
       - run: bun install --frozen-lockfile
-      - run: bun run build:native
+      - run: bun run build:native -- --aot
       - name: Run benchmark on canary
         run: |
           bun run bench -- \
