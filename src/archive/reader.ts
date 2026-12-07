@@ -208,8 +208,9 @@ export class TarExtractor {
         this.signal = options.signal;
         this.onEntry = options.onEntry;
         this.onWarning = options.onWarning;
-        const defaultWriteWorkers =
-            process.platform === "linux" || process.platform === "darwin" ? 4 : 0;
+        // On the GitHub Linux runner the pool competed with the parser and was
+        // slower; macOS benefits. FAST_CACHE_WRITE_WORKERS overrides both.
+        const defaultWriteWorkers = process.platform === "darwin" ? 4 : 0;
         const writeWorkers = Math.max(
             0,
             parseInt(
