@@ -25,7 +25,7 @@ on:
         default: "auto"
   push:
     branches: [bun-rewrite]
-    paths: [bench/**, src/archive/**, src/cache/**]
+    paths: [bench/*.ts, src/archive/**, src/cache/**]
 
 permissions:
   contents: read
