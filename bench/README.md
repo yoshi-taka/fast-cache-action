@@ -25,29 +25,31 @@ network wait, decompression wait and extractor write time are separate.
 ## GitHub-hosted Linux x64 results
 
 Fixture: 300,000 files, 90.7 MiB, 15,000 package directories. Median of 3 runs
-on `ubuntu-latest` (commit `c631ac0`):
+on `ubuntu-latest` (commits `0a63164`/`069c6f0`):
 
 | benchmark | wall ms | cpu ms | peak RSS MiB | archive MiB |
 |---|---:|---:|---:|---:|
-| save, ours (sync read queue) | 5,748 | 6,660 | 279 | 7.80 |
-| save through local v2 upload | 5,962 | 6,692 | 336 | 7.80 |
-| save, tar + zstdmt | 2,689 | — | 44 | 16.63 |
-| restore, ours | 8,127 | 16,212 | 78 | — |
-| restore, tar + unzstd | 8,112 | — | 7 | — |
-| download + restore, ours (local HTTP) | 9,177 | 15,911 | 101 | — |
+| save, ours (parallel fragments) | 4,203 | 982* | 130 | 7.83 |
+| save through local v2 upload | 5,860 | 6,469* | 157 | 7.83 |
+| save, tar + zstdmt | 3,484 | — | 44 | 16.56 |
+| restore, ours (2 write workers) | 9,581 | 24,682 | 82 | — |
+| restore, tar + unzstd | 10,053 | — | 7 | — |
+| download + restore, ours (local HTTP) | 10,806 | 24,048 | 106 | — |
 
-The write-pool build measured 11.7 s restore / 18.7 s CPU on the same runner;
-it is therefore disabled by default on Linux. The 8.6 s row is the default
-(asynchronous 64-handle path).
+\* Parent-process CPU only; tar/read work runs in four child processes.
+
+Run-to-run ranges across the measured jobs: save 3.3–4.7 s vs tar 3.3–3.5 s;
+restore 9.6–11.7 s vs tar 10.0–10.9 s. Linux now uses two small-file write
+workers; larger files use the async 64-handle path.
 
 Phase profile for restore (run 0): `extractWriteMs` 7.27 s, `finishMs` 1.23 s,
 `decompressWaitMs` 49 ms, `readWaitMs` 4 ms. Extraction is the wall-clock
 bottleneck; decompression and local download are effectively free.
 
-Phase profile for save (run 0): `producerReadMs` 1.52 s, `compressWriteMs`
-0.16 s, total 6.48 s. The remainder is the per-file metadata/iterator layer.
-A direct no-queue walk (9.3 s) and a 4-thread read pool (7.9 s, 13.4 s CPU)
-were both slower and are opt-in experiments.
+Phase profile for save: compression is ~0.2 s; the wall time is dominated by
+the per-file metadata/read work, which is why the large-tree path shards that
+work across child processes. A direct no-queue walk and a worker read pool
+were both slower and remain opt-in experiments.
 
 ## GitHub-hosted macOS results
 
@@ -73,16 +75,19 @@ sample, restore was 5.78 s vs tar 4.76 s; on the 3-run sample above it was
   parity with GNU tar on Linux** (run-to-run range 0.7–1.2x), while the archive
   is ~2.1x smaller. On a real network the smaller archive reduces download
   time and bytes transferred.
-- **Save on Linux is still slower than tar+zstdmt** (~2.1x in this sample,
-  4.6 s vs 1.6 s in the 5-run sample). The gap is Bun's per-file JavaScript
-  read/metadata loop, not compression (~0.2 s) or tar encoding. The archive is
-  half the size because upstream emits a PAX header per entry.
+- **Save on Linux is now close to tar+zstdmt** (3.3–4.7 s vs 3.3–3.5 s).
+  Above 64 top-level children, contiguous groups are written as tar fragments
+  by four child processes and concatenated; below that the single-pass writer
+  is used. A pre-walk records hardlinked inodes so cross-fragment hardlinks
+  survive. The archive is half the size because upstream emits a PAX header
+  per entry.
 - Peak RSS is bounded by the concurrency budgets; restore's live heap after a
   forced GC is ~5 MiB and the feed buffer peaks around 20 MiB. Save's RSS is
   higher because read-ahead/queue pages are retained by the allocator.
 - On million-file trees, extraction syscalls (open/write/utimes/close) are the
-  floor. Parallelising those works on macOS but oversubscribes the GitHub Linux
-  runner; both strategies are selectable at runtime.
+  floor. Two write workers help Linux slightly; four oversubscribe it. macOS
+  uses four. The remaining Linux restore gap is syscall/JS overhead, not
+  decompression or download.
 
 ## Reproducing on a runner
 
