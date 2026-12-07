@@ -65,6 +65,10 @@ export interface TarExtractOptions {
     shard?: { index: number; count: number };
     /** Called instead of throwing for hardlinks whose target is not in this shard. */
     onDeferredHardlink?: (target: string, linkTarget: string) => void;
+    /** Parse only; collect symlink names, write nothing. */
+    scanOnly?: boolean;
+    /** Paths that archive symlinks will occupy; entries below them are rejected. */
+    blockedSymlinks?: string[];
 }
 
 export interface TarExtractStats {
@@ -156,6 +160,9 @@ export class TarExtractor {
     private readonly onWarning?: (message: string) => void;
     private readonly shard?: { index: number; count: number };
     private readonly onDeferredHardlink?: (target: string, linkTarget: string) => void;
+    private readonly scanOnly: boolean;
+    private readonly blockedSymlinks: string[];
+    readonly symlinkNames: string[] = [];
 
     private state: ParserState = "header";
     private remainder: Buffer = Buffer.alloc(0);
@@ -216,6 +223,10 @@ export class TarExtractor {
         this.onWarning = options.onWarning;
         this.shard = options.shard;
         this.onDeferredHardlink = options.onDeferredHardlink;
+        this.scanOnly = options.scanOnly === true;
+        this.blockedSymlinks = (options.blockedSymlinks ?? []).map(name =>
+            path.isAbsolute(name) ? path.normalize(name) : path.resolve(this.destination, name)
+        );
         // On the GitHub Linux runner the pool competed with the parser and was
         // slower; macOS benefits. FAST_CACHE_WRITE_WORKERS overrides both.
         const defaultWriteWorkers =
@@ -268,6 +279,13 @@ export class TarExtractor {
             ? path.normalize(normalized)
             : path.resolve(this.destination, normalized);
         this.checkAllowed(target, entryName);
+        for (const blocked of this.blockedSymlinks) {
+            if (target !== blocked && isUnderRoot(target, blocked)) {
+                throw new ArchiveError(
+                    `Tar entry is below an archive symlink: ${entryName}`
+                );
+            }
+        }
         return target;
     }
 
@@ -978,6 +996,19 @@ export class TarExtractor {
 
         if (entry.type === "file" && entry.sparse) {
             throw new ArchiveError(`Sparse tar entries are not supported: ${entry.name}`);
+        }
+
+        if (this.scanOnly) {
+            this.stats.entries++;
+            if (entry.type === "symlink") {
+                this.symlinkNames.push(entry.name);
+            }
+            this.remainingData = entry.size;
+            this.fileWritten = 0;
+            this.remainingPadding = (BLOCK_SIZE - (entry.size % BLOCK_SIZE)) % BLOCK_SIZE;
+            this.currentFile = undefined;
+            this.state = entry.size > 0 ? "data" : this.remainingPadding > 0 ? "padding" : "header";
+            return;
         }
 
         if (!this.assignedToShard(entry.name)) {

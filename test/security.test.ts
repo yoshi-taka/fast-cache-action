@@ -113,3 +113,21 @@ test("rejects sparse entries instead of silently corrupting them", async () => {
     archive.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, 8, "ascii");
     await expect(extractRaw(out, archive)).rejects.toThrow(/Sparse/);
 });
+
+test("blocked archive symlinks reject child entries even when the symlink is an allowed root", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const out = path.join(workspace, "out");
+    const outside = path.join(workspace, "outside");
+    await mkdir(out);
+    await mkdir(outside);
+    const archive = rawTar([{ name: "tree/pwned.txt", data: "pwned" }]);
+    const extractor = new TarExtractor({
+        destination: out,
+        allowedRoots: [path.join(out, "tree")],
+        blockedSymlinks: ["tree"]
+    });
+    await extractor.write(archive);
+    await expect(extractor.finish()).rejects.toThrow(/symlink/);
+    await expect(Bun.file(path.join(outside, "pwned.txt")).exists()).resolves.toBe(false);
+});

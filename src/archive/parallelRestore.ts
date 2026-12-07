@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { createReadStream, readFileSync, writeFileSync } from "node:fs";
 import { link, mkdir, rm, unlink } from "node:fs/promises";
 import { cpus } from "node:os";
 import * as path from "node:path";
 
 import { ArchiveError } from "../errors";
+import { TarExtractor } from "./reader";
 
 interface ShardProcess {
     child: ReturnType<typeof spawn>;
@@ -37,6 +38,20 @@ export async function extractTarShards(
         return { workers: 1 };
     }
 
+    const symlinkFile = `${tarPath}.symlinks`;
+    try {
+        const scanner = new TarExtractor({ destination, scanOnly: true });
+        for await (const chunk of createReadStream(tarPath, { highWaterMark: 1024 * 1024 })) {
+            await scanner.write(chunk);
+        }
+        await scanner.finish();
+        if (scanner.symlinkNames.length > 0) {
+            writeFileSync(symlinkFile, `${scanner.symlinkNames.join("\0")}\0`);
+        }
+    } catch {
+        // The extraction pass will report the real error.
+    }
+
     const prefix = resolveCommand();
     const processes: ShardProcess[] = [];
     for (let index = 0; index < count; index++) {
@@ -54,7 +69,8 @@ export async function extractTarShards(
             {
                 env: {
                     ...process.env,
-                    FAST_CACHE_ALLOWED_ROOTS: JSON.stringify(allowedRoots)
+                    FAST_CACHE_ALLOWED_ROOTS: JSON.stringify(allowedRoots),
+                    FAST_CACHE_BLOCKED_SYMLINKS_FILE: symlinkFile
                 },
                 stdio: ["ignore", "ignore", "pipe"]
             }
@@ -86,6 +102,7 @@ export async function extractTarShards(
             }
             await rm(item.sidecar, { force: true });
         }
+        await rm(symlinkFile, { force: true });
     }
 }
 

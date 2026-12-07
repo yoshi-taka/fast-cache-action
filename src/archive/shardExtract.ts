@@ -1,4 +1,4 @@
-import { createReadStream, writeFileSync } from "node:fs";
+import { createReadStream, readFileSync, writeFileSync } from "node:fs";
 
 import { TarExtractor } from "./reader";
 
@@ -10,10 +10,15 @@ export async function extractShard(
     allowedRoots: string[],
     sidecar: string
 ): Promise<void> {
+    const symlinkFile = process.env["FAST_CACHE_BLOCKED_SYMLINKS_FILE"];
+    const blockedSymlinks = symlinkFile
+        ? readFileSync(symlinkFile, "utf8").split("\0").filter(Boolean)
+        : [];
     const deferred: Array<[string, string]> = [];
     const extractor = new TarExtractor({
         destination,
         allowedRoots,
+        blockedSymlinks,
         shard: { index, count },
         concurrency: parseInt(process.env["FAST_CACHE_SHARD_CONCURRENCY"] ?? "16", 10),
         onDeferredHardlink: (target, linkTarget) => deferred.push([target, linkTarget])

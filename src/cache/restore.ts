@@ -340,7 +340,7 @@ export async function restoreCache(
                 metrics.start("restore.shards");
                 const workers = Math.min(
                     4,
-                    Math.max(1, parseInt(process.env["FAST_CACHE_SHARD_WORKERS"] ?? "2", 10))
+                    Math.max(1, parseInt(process.env["FAST_CACHE_SHARD_WORKERS"] ?? "4", 10))
                 );
                 const result = await extractTarShards(tarPath, workspace, allowedRoots, workers);
                 metrics.end("restore.shards", { meta: { workers: result.workers } });
