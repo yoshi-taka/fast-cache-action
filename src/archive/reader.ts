@@ -210,7 +210,8 @@ export class TarExtractor {
         this.onWarning = options.onWarning;
         // On the GitHub Linux runner the pool competed with the parser and was
         // slower; macOS benefits. FAST_CACHE_WRITE_WORKERS overrides both.
-        const defaultWriteWorkers = process.platform === "darwin" ? 4 : 0;
+        const defaultWriteWorkers =
+            process.platform === "darwin" ? 4 : process.platform === "linux" ? 2 : 0;
         const writeWorkersEnv = process.env["FAST_CACHE_WRITE_WORKERS"];
         const writeWorkers = Math.max(
             0,
