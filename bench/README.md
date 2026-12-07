@@ -96,8 +96,6 @@ Use the `Benchmark` workflow (`workflow_dispatch`). Inputs:
 - `runs`: measured runs (default 3)
 - `sync_read`: `auto` (Linux sync, macOS/Windows read-ahead), `0`, `1`
 - `sync_limit`: small-file write-pool threshold override
-- `tune_dirty`: on a disposable Linux runner, delay dirty writeback
-  (`bench/tune-linux.sh`) to avoid background flushes during extraction
 
 Artifacts contain the full `results.json`.
 
