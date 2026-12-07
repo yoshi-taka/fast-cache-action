@@ -145,6 +145,7 @@ function buildNative(targets: string[]): void {
             "--compile",
             "--minify",
             "--sourcemap=none",
+            ...(aot ? ["--aot"] : []),
             "--target",
             target,
             "--outfile",
@@ -162,6 +163,7 @@ function buildNative(targets: string[]): void {
 const args = process.argv.slice(2);
 const native = args.includes("--native");
 const all = args.includes("--all");
+const aot = args.includes("--aot") || process.env["FAST_CACHE_AOT"] === "1";
 
 generateBootstraps();
 buildBundle("bun", path.join(dist, "bun", "index.js"));

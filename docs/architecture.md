@@ -146,6 +146,11 @@ prefers, in order:
 adds a binary for the host; `bun run scripts/build.ts --native --all`
 cross-compiles Linux x64/arm64, macOS x64/arm64 and Windows x64.
 
+On Bun 1.5-dev/main, `--aot` compiles the CLI ahead of time. The canary
+workflow uses it (`bun run build:native -- --aot`); on the local 50k-file test
+the AOT binary was 61 MiB vs 134 MiB for the JIT build and restored about 10%
+faster. AOT is not enabled for the pinned 1.4.5 artifacts.
+
 ## Verification
 
 - `bun test`: unit, lifecycle, protocol (mock v2/v1 service), compatibility
