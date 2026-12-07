@@ -108,9 +108,12 @@ finalize/commit.
   a no-queue direct walk and a worker-thread read pool are available behind
   `FAST_CACHE_DIRECT_WALK=1` / `FAST_CACHE_READ_WORKERS`, but both were slower
   on the GitHub Linux runner. macOS/Windows use `Bun.file` read-ahead.
-- Extract write pool: 64 files by default. A global byte budget (128 MiB)
-  applies backpressure to the decompressor. Large files are flushed every
-  4 MiB.
+- Extract: the parser validates entries and keeps 64 async file handles in
+  flight. On macOS files up to 256 KiB are handed to a 4-thread write pool
+  (batched, transferred ArrayBuffers) so open/write/utimes/close run in
+  parallel; on the GitHub Linux runner the pool was slower and is opt-in via
+  `FAST_CACHE_WRITE_WORKERS`. A global 128 MiB budget applies backpressure to
+  the decompressor. Large files are flushed every 4 MiB.
 - zstd uses Bun's libzstd binding (`node:zlib` streaming), with worker threads
   requested via `ZSTD_c_nbWorkers`.
 - A full GC every 10,000 extracted files keeps RSS bounded on million-file
@@ -153,7 +156,7 @@ cross-compiles Linux x64/arm64, macOS x64/arm64 and Windows x64.
 - Linux, macOS and Windows are validated against the real cache service in
   both directions (upstream save → this restore, this save → upstream restore).
 - On Linux, save is still limited by the JavaScript per-file read loop when
-  the page cache is warm; extraction (the stated primary target) is at parity
-  or faster depending on filesystem state.
+  the page cache is warm. Extraction uses parallel workers and a smaller
+  archive, but raw syscall throughput is close to GNU tar on ext4/overlayfs.
 - The archive size is smaller than upstream because upstream emits a PAX header
   per entry; this is valid but not byte-identical.
