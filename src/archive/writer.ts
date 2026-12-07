@@ -10,7 +10,9 @@
  * Archives are produced from the filesystem directly: no manifest, no
  * temporary tar, no child process.
  */
-import { createReadStream, lstatSync, readFileSync, readdirSync, readlinkSync } from "node:fs";
+import { createReadStream, lstatSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { cpus, tmpdir } from "node:os";
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 
@@ -26,6 +28,8 @@ export interface TarCreateOptions {
     onEntry?: (entry: TarEntry) => void;
     onFileBytes?: (bytes: number) => void;
     onStats?: (stats: TarCreateStats) => void;
+    /** Internal: omit the two end-of-archive blocks (fragment mode). */
+    emitEnd?: boolean;
 }
 
 export interface TarCreateStats {
@@ -410,7 +414,9 @@ async function* createDirectTarStream(options: TarCreateOptions): AsyncGenerator
     for (const root of [...roots].sort()) {
         yield* walk(root);
     }
-    yield TAR_END;
+    if (options.emitEnd !== false) {
+        yield TAR_END;
+    }
     if (metrics.metricsEnabled()) {
         metrics.setMeta("directWalkMs", performance.now() - start);
     }
@@ -422,7 +428,7 @@ async function* createDirectTarStream(options: TarCreateOptions): AsyncGenerator
  * producer/consumer queue both pay a per-file async-generator/promise cost;
  * this version keeps one loop and lets batchChunks coalesce the output.
  */
-async function* createIterativeTarStream(options: TarCreateOptions): AsyncGenerator<Uint8Array> {
+export async function* createIterativeTarStream(options: TarCreateOptions): AsyncGenerator<Uint8Array> {
     const { workspace, roots, signal } = options;
     const visitedNames = new Set<string>();
     const visitedPaths = new Set<string>();
@@ -645,7 +651,9 @@ async function* createIterativeTarStream(options: TarCreateOptions): AsyncGenera
             }
         }
     }
-    yield TAR_END;
+    if (options.emitEnd !== false) {
+        yield TAR_END;
+    }
     if (metrics.metricsEnabled()) {
         metrics.setMeta("iterativeWalkMs", performance.now() - start);
     }
@@ -983,7 +991,9 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
                 }
             }
         }
-        yield TAR_END;
+        if (options.emitEnd !== false) {
+            yield TAR_END;
+        }
         metrics.setMeta("consumerMs", performance.now() - consumerStart);
         metrics.setMeta("consumerReadMs", consumerReadMs);
         options.onStats?.(stats);
@@ -992,6 +1002,153 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
         await producer.catch(() => undefined);
         await readPool?.close();
     }
+}
+
+
+/**
+ * Parallel save for large Linux trees. The top-level children are split into
+ * contiguous groups; child processes write tar fragments (without end blocks)
+ * which are concatenated in order. A small tree falls back to the single-pass
+ * iterative writer.
+ */
+export async function* createParallelTarStream(
+    options: TarCreateOptions
+): AsyncGenerator<Uint8Array> {
+    const root = options.roots[0];
+    const ready = process.env["FAST_CACHE_FRAGMENT_READY"] === "1";
+    const forced = process.env["FAST_CACHE_PARALLEL_FORCE"] === "1";
+    if (!ready) {
+        yield* createIterativeTarStream(options);
+        return;
+    }
+    if (
+        !root ||
+        (process.platform !== "linux" && process.platform !== "darwin" && !forced) ||
+        options.roots.length !== 1
+    ) {
+        yield* createIterativeTarStream(options);
+        return;
+    }
+    let stat;
+    try {
+        stat = lstatSync(root);
+    } catch {
+        yield* createIterativeTarStream(options);
+        return;
+    }
+    if (!stat.isDirectory()) {
+        yield* createIterativeTarStream(options);
+        return;
+    }
+    const children = readdirSync(root).sort();
+    const minChildren = Math.max(2, parseInt(process.env["FAST_CACHE_PARALLEL_MIN_CHILDREN"] ?? "64", 10));
+    const requested = parseInt(process.env["FAST_CACHE_PARALLEL_WORKERS"] ?? "0", 10);
+    const workers = Math.min(
+        requested > 0 ? requested : 4,
+        Math.max(1, cpus().length - 1),
+        children.length
+    );
+    if (children.length < minChildren || workers < 2) {
+        yield* createIterativeTarStream(options);
+        return;
+    }
+
+    const tmp = mkdtempSync(path.join(tmpdir(), "fast-cache-frag-"));
+    const groupSize = Math.ceil(children.length / workers);
+    const groups: string[][] = [];
+    for (let i = 0; i < children.length; i += groupSize) {
+        groups.push(children.slice(i, i + groupSize).map(child => path.join(root, child)));
+    }
+
+    const script = process.env["FAST_CACHE_FRAGMENT_SCRIPT"] || "";
+    const prefix = script ? [script, "--write-fragment"] : ["--write-fragment"];
+    const childrenProcs = groups.map((group, index) => {
+        const output = path.join(tmp, `${index}.tar`);
+        const child = spawn(
+            process.execPath,
+            [...prefix, output, options.workspace, ...group],
+            { env: process.env, stdio: ["ignore", "ignore", "pipe"] }
+        );
+        const stderr: Buffer[] = [];
+        child.stderr?.on("data", chunk => stderr.push(chunk));
+        const exited = new Promise<number>((resolve, reject) => {
+            child.on("error", reject);
+            child.on("exit", code => resolve(code ?? 1));
+        });
+        return { child, output, exited, stderr };
+    });
+
+    try {
+        const dirName = toArchiveName(root, options.workspace);
+        const rootEntry: TarEntry = {
+            name: dirName.endsWith("/") ? dirName : `${dirName}/`,
+            mode: stat.mode & 0o7777,
+            uid: stat.uid,
+            gid: stat.gid,
+            size: 0,
+            mtime: mtimeOf(stat),
+            type: "dir",
+            linkname: "",
+            uname: "",
+            gname: "",
+            devmajor: 0,
+            devminor: 0
+        };
+        const encoded = encodeEntry(rootEntry, {
+            paxPrefix: path.basename(rootEntry.name) || "entry"
+        });
+        for (const block of encoded.preamble) {
+            yield block;
+        }
+        yield encoded.header;
+
+        for (const item of childrenProcs) {
+            const code = await item.exited;
+            if (code !== 0) {
+                throw new Error(
+                    `Save fragment failed (${code}): ${Buffer.concat(item.stderr).toString("utf8").slice(-2000)}`
+                );
+            }
+            const stream = createReadStream(item.output);
+            for await (const chunk of stream) {
+                yield chunk as Buffer;
+            }
+            rmSync(item.output, { force: true });
+        }
+        if (options.emitEnd !== false) {
+            yield TAR_END;
+        }
+        metrics.setMeta("parallelFragments", groups.length);
+        options.onStats?.({
+            entries: 0,
+            files: 0,
+            directories: 0,
+            symlinks: 0,
+            hardlinks: 0,
+            uncompressedBytes: 0
+        });
+    } finally {
+        for (const item of childrenProcs) {
+            if (item.child.exitCode === null) {
+                item.child.kill("SIGKILL");
+            }
+        }
+        rmSync(tmp, { recursive: true, force: true });
+    }
+}
+
+/** Public selection point for save: parallel fragments for large Linux trees. */
+export function createArchiveStream(options: TarCreateOptions): AsyncGenerator<Uint8Array> {
+    if (
+        (process.platform === "linux" ||
+            process.platform === "darwin" ||
+            process.env["FAST_CACHE_PARALLEL_FORCE"] === "1") &&
+        options.roots.length === 1 &&
+        process.env["FAST_CACHE_PARALLEL_SAVE"] !== "0"
+    ) {
+        return batchChunks(createParallelTarStream(options));
+    }
+    return createTarStream(options);
 }
 
 export function tarStats(stats: TarCreateStats): TarCreateStats {

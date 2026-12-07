@@ -4,8 +4,9 @@
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 
-import { createTarStream } from "../src/archive/writer";
+import { createArchiveStream } from "../src/archive/writer";
 import { compressIterable, createDecompressor, waitForDrain } from "../src/archive/compression";
 import { TarExtractor } from "../src/archive/reader";
 import { resolvePaths } from "../src/archive/paths";
@@ -37,9 +38,15 @@ async function writeAll(iterable: AsyncIterable<Uint8Array>, file: string): Prom
 }
 
 async function saveOurs(workspace: string, archive: string, method: CompressionMethod): Promise<void> {
+    if (!process.env["FAST_CACHE_FRAGMENT_READY"]) {
+        process.env["FAST_CACHE_FRAGMENT_READY"] = "1";
+        process.env["FAST_CACHE_FRAGMENT_SCRIPT"] = fileURLToPath(
+            new URL("../src/cli.ts", import.meta.url)
+        );
+    }
     const roots = (await resolvePaths(["tree"], workspace)).roots;
     metrics.start("save.pack");
-    const source = createTarStream({ workspace, roots });
+    const source = createArchiveStream({ workspace, roots });
     const compressed = compressIterable(source, method, bytes => metrics.addBytes("archive.uncompressed", bytes));
     metrics.start("save.write");
     try {
