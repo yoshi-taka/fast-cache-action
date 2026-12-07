@@ -54,3 +54,6 @@ OpenJDK plus `z3` on `PATH`.
 - Every zstd backpressure wait added a `once("error")` listener that was never
   removed. The real-service 6 MiB e2e produced `MaxListenersExceededWarning`;
   fixed with an explicit drain/error cleanup helper.
+- The drain wait could miss a `drain` event emitted before the listener was
+  attached. Exposed by the worker-thread write pool; fixed by checking
+  `writableNeedDrain` at attach time and after the current turn.

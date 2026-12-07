@@ -92,16 +92,19 @@ grep -q 'No error has been found' "$tmp/parser.out" || {
     echo "FAIL: TLC found a TarParser invariant violation" >&2
     fail=1
 }
-"$JAVA" -cp tools/tla2tools.jar tlc2.TLC -config tla/CacheLifecycle.cfg tla/CacheLifecycle.tla > "$tmp/lifecycle.out" 2>&1 || {
-    cat "$tmp/lifecycle.out" >&2
-    exit 1
-}
-grep -q 'No error has been found' "$tmp/lifecycle.out" || {
-    echo "FAIL: TLC found a lifecycle invariant violation" >&2
-    fail=1
-}
+for cfg in CacheLifecycle.cfg CacheLifecycle.read.cfg; do
+    out="$tmp/lifecycle-${cfg%.cfg}.out"
+    "$JAVA" -cp tools/tla2tools.jar tlc2.TLC -config "tla/$cfg" tla/CacheLifecycle.tla > "$out" 2>&1 || {
+        cat "$out" >&2
+        exit 1
+    }
+    grep -q 'No error has been found' "$out" || {
+        echo "FAIL: TLC found a lifecycle invariant violation in $cfg" >&2
+        fail=1
+    }
+    echo "  CacheLifecycle ($cfg): $(grep -o '[0-9]* distinct states found' "$out" | head -1)"
+done
 echo "  TarParser: $(grep -o '[0-9]* distinct states found' "$tmp/parser.out" | head -1)"
-echo "  CacheLifecycle: $(grep -o '[0-9]* distinct states found' "$tmp/lifecycle.out" | head -1)"
 
 if [ "$fail" -ne 0 ]; then
     echo "formal checks failed" >&2
