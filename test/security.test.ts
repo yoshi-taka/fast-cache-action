@@ -127,7 +127,6 @@ test("blocked archive symlinks reject child entries even when the symlink is an 
         allowedRoots: [path.join(out, "tree")],
         blockedSymlinks: ["tree"]
     });
-    await extractor.write(archive);
-    await expect(extractor.finish()).rejects.toThrow(/symlink/);
+    await expect(extractor.write(archive)).rejects.toThrow(/symlink/);
     await expect(Bun.file(path.join(outside, "pwned.txt")).exists()).resolves.toBe(false);
 });
