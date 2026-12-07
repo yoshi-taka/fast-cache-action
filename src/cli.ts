@@ -1,9 +1,23 @@
 import { modeFromArgv, runMain } from "./main";
 
-runMain(modeFromArgv()).then(
-    code => process.exit(code),
-    error => {
-        console.error(error);
-        process.exit(1);
+async function main(): Promise<void> {
+    const fragmentIndex = process.argv.indexOf("--write-fragment");
+    if (fragmentIndex >= 0) {
+        const output = process.argv[fragmentIndex + 1];
+        const workspace = process.argv[fragmentIndex + 2];
+        const roots = process.argv.slice(fragmentIndex + 3);
+        const { writeFragment } = await import("./archive/fragment");
+        await writeFragment(output, workspace, roots);
+        return;
     }
-);
+    const entry = process.argv[1];
+    process.env["FAST_CACHE_FRAGMENT_SCRIPT"] =
+        entry && /\.[cm]?[jt]s$/.test(entry) ? entry : "";
+    process.env["FAST_CACHE_FRAGMENT_READY"] = "1";
+    process.exit(await runMain(modeFromArgv()));
+}
+
+main().catch(error => {
+    console.error(error);
+    process.exit(1);
+});

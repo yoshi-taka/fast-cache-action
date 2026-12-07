@@ -7,7 +7,7 @@ import * as core from "../runtime/core";
 import { CacheFileSizeLimit, CompressionMethod } from "../constants";
 import { ValidationError } from "../errors";
 import * as metrics from "../metrics";
-import { createTarStream, type TarCreateStats } from "../archive/writer";
+import { createArchiveStream, type TarCreateStats } from "../archive/writer";
 import { resolvePaths, workspacePath } from "../archive/paths";
 import { compressIterable } from "../archive/compression";
 import {
@@ -170,7 +170,7 @@ async function streamArchive(
     onStats: (stats: TarCreateStats) => void,
     options: CacheOptions
 ): Promise<{ size: number }> {
-    const source = createTarStream({
+    const source = createArchiveStream({
         workspace,
         roots,
         onEntry: core.isDebug() ? entry => core.debug(`Packing ${entry.name}`) : undefined,
