@@ -73,3 +73,20 @@ test("extracts a zero-byte file", async () => {
     const info = await stat(path.join(out, "tree", "zero"));
     expect(info.size).toBe(0);
 });
+
+test("streams a file larger than the read-ahead threshold", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    await mkdir(path.join(workspace, "tree"));
+    const data = Buffer.alloc(2 * 1024 * 1024 + 123);
+    for (let i = 0; i < data.length; i++) {
+        data[i] = (i * 31) % 251;
+    }
+    await Bun.write(path.join(workspace, "tree", "large.bin"), data);
+    const archive = await archiveToBuffer(workspace, [path.join(workspace, "tree")]);
+    const out = path.join(workspace, "out");
+    await mkdir(out);
+    await extractBuffer(out, archive);
+    const actual = await readFile(path.join(out, "tree", "large.bin"));
+    expect(actual.equals(data)).toBe(true);
+});
