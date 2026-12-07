@@ -5,11 +5,6 @@
  * libzstd and into the tar extractor. This removes the download temp file and
  * the second read that upstream's tar pipeline performs.
  */
-import { createWriteStream } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import { cpus, tmpdir } from "node:os";
-import * as path from "node:path";
-
 import * as core from "../runtime/core";
 import { CacheReadDeniedMessagePrefix, CompressionMethod } from "../constants";
 import { CacheReadDeniedError, HttpError, ValidationError } from "../errors";
@@ -21,7 +16,6 @@ import {
     type ArchiveFormat
 } from "../archive/compression";
 import { TarExtractor } from "../archive/reader";
-import { extractTarShards } from "../archive/parallelRestore";
 import { allowedRootsForPatterns, workspacePath } from "../archive/paths";
 import { detectCompressionMethod } from "./version";
 import {
@@ -156,89 +150,6 @@ function logRestoreFailure(error: unknown): void {
 }
 
 
-async function decompressToFile(
-    stream: DownloadStream,
-    format: ArchiveFormat,
-    file: string
-): Promise<number> {
-    const sink = createWriteStream(file, { highWaterMark: 1024 * 1024 });
-    const write = async (chunk: Uint8Array) => {
-        if (!sink.write(chunk)) {
-            await new Promise<void>((resolve, reject) => {
-                sink.once("drain", resolve);
-                sink.once("error", reject);
-            });
-        }
-    };
-    let downloaded = stream.first.byteLength;
-    let decompressed = 0;
-    const decompressor = createDecompressor(format);
-    if (!decompressor) {
-        if (stream.first.byteLength > 0) {
-            decompressed += stream.first.byteLength;
-            await write(stream.first);
-        }
-        for await (const chunk of stream.rest) {
-            downloaded += chunk.byteLength;
-            decompressed += chunk.byteLength;
-            await write(chunk);
-        }
-    } else {
-        const consumer = (async () => {
-            for await (const chunk of decompressor) {
-                decompressed += chunk.byteLength;
-                await write(chunk as Uint8Array);
-            }
-        })();
-        consumer.catch(error => decompressor.destroy(error as Error));
-        try {
-            if (stream.first.byteLength > 0 && !decompressor.write(stream.first)) {
-                await waitForDrain(decompressor);
-            }
-            for await (const chunk of stream.rest) {
-                downloaded += chunk.byteLength;
-                if (!decompressor.write(chunk)) {
-                    await waitForDrain(decompressor);
-                }
-            }
-            decompressor.end();
-            await consumer;
-        } catch (error) {
-            decompressor.destroy(error as Error);
-            await consumer.catch(() => undefined);
-            throw error;
-        }
-    }
-    await new Promise<void>((resolve, reject) => sink.end(error => (error ? reject(error) : resolve())));
-    if (stream.contentLength !== undefined && downloaded !== stream.contentLength) {
-        throw new Error(
-            `Incomplete download. Expected ${stream.contentLength} bytes, got ${downloaded}`
-        );
-    }
-    metrics.setMeta("decompressedBytes", decompressed);
-    return decompressed;
-}
-
-function shouldExtractShards(contentLength: number | undefined): boolean {
-    if (process.platform === "win32") {
-        return false;
-    }
-    // Opt-in only: four shard processes re-parse the whole uncompressed tar.
-    // On the measured runners that lost to the single streaming extractor.
-    if (process.env["FAST_CACHE_PARALLEL_RESTORE"] !== "1") {
-        return false;
-    }
-    if (process.env["FAST_CACHE_FRAGMENT_READY"] !== "1") {
-        return false;
-    }
-    if (contentLength === undefined) {
-        return false;
-    }
-    const min = parseInt(process.env["FAST_CACHE_PARALLEL_RESTORE_MIN"] ?? String(4 * 1024 * 1024), 10);
-    const max = parseInt(process.env["FAST_CACHE_PARALLEL_RESTORE_MAX"] ?? String(512 * 1024 * 1024), 10);
-    return contentLength >= min && contentLength <= max;
-}
-
 /**
  * Restore the first matching cache entry.
  */
@@ -331,27 +242,6 @@ export async function restoreCache(
             throw new Error("Downloaded cache archive is empty");
         }
         const format = detectArchiveFormat(stream.first);
-
-        if (shouldExtractShards(stream.contentLength)) {
-            const temp = await mkdtemp(path.join(tmpdir(), "fast-cache-restore-"));
-            const tarPath = path.join(temp, "cache.tar");
-            try {
-                metrics.start("restore.decompress");
-                const decompressed = await decompressToFile(stream, format, tarPath);
-                metrics.end("restore.decompress", { meta: { bytes: decompressed, format } });
-                metrics.start("restore.shards");
-                const workers = Math.min(
-                    4,
-                    Math.max(1, parseInt(process.env["FAST_CACHE_SHARD_WORKERS"] ?? "4", 10))
-                );
-                const result = await extractTarShards(tarPath, workspace, allowedRoots, workers);
-                metrics.end("restore.shards", { meta: { workers: result.workers } });
-                core.info("Cache restored successfully");
-                return entry.cacheKey;
-            } finally {
-                await rm(temp, { recursive: true, force: true });
-            }
-        }
 
         metrics.start("restore.extract");
         const result = await feedCompressed(stream, format, extractor);

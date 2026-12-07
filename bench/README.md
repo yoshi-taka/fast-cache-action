@@ -48,8 +48,7 @@ bottleneck; decompression and local download are effectively free.
 
 Phase profile for save: compression is ~0.2 s; the wall time is dominated by
 the per-file metadata/read work, which is why the large-tree path shards that
-work across child processes. A direct no-queue walk and a worker read pool
-were both slower and remain opt-in experiments.
+work across child processes.
 
 ## GitHub-hosted macOS results
 
@@ -96,7 +95,7 @@ Use the `Benchmark` workflow (`workflow_dispatch`). Inputs:
 - `files`: fixture size (default 300000 Linux, 100000 macOS)
 - `runs`: measured runs (default 3)
 - `sync_read`: `auto` (Linux sync, macOS/Windows read-ahead), `0`, `1`
-- `sync_limit`: opt-in synchronous small-file extraction limit
+- `sync_limit`: small-file write-pool threshold override
 
 Artifacts contain the full `results.json`.
 

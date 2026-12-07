@@ -1,5 +1,5 @@
 /**
- * Worker-thread writer used by the opt-in parallel small-file extractor.
+ * Worker-thread writer used by the default small-file extraction path.
  *
  * The main thread still parses the tar stream, validates every path and
  * creates parent directories. Workers only perform the final

@@ -1,14 +1,6 @@
 import { modeFromArgv, runMain } from "./main";
 
 async function main(): Promise<void> {
-    const shardIndex = process.argv.indexOf("--extract-shard");
-    if (shardIndex >= 0) {
-        const [index, count, tar, dest, sidecar] = process.argv.slice(shardIndex + 1);
-        const roots = JSON.parse(process.env["FAST_CACHE_ALLOWED_ROOTS"] || "[]") as string[];
-        const { extractShard } = await import("./archive/shardExtract");
-        await extractShard(Number(index), Number(count), tar, dest, roots, sidecar);
-        return;
-    }
     const fragmentIndex = process.argv.indexOf("--write-fragment");
     if (fragmentIndex >= 0) {
         const output = process.argv[fragmentIndex + 1];
