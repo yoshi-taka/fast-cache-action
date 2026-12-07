@@ -69,20 +69,38 @@ function clampGzipLevel(level: number | undefined): number {
 /** Wait for drain without accumulating error listeners on the stream. */
 export function waitForDrain(stream: Transform): Promise<void> {
     return new Promise<void>((resolve, reject) => {
+        let settled = false;
         const cleanup = () => {
             stream.off("drain", onDrain);
             stream.off("error", onError);
         };
-        const onDrain = () => {
+        const finish = (error?: Error) => {
+            if (settled) {
+                return;
+            }
+            settled = true;
             cleanup();
-            resolve();
+            if (error) {
+                reject(error);
+            } else {
+                resolve();
+            }
         };
-        const onError = (error: Error) => {
-            cleanup();
-            reject(error);
-        };
+        const onDrain = () => finish();
+        const onError = (error: Error) => finish(error);
         stream.once("drain", onDrain);
         stream.once("error", onError);
+        // Bun can emit drain before the listener is attached. Check both now
+        // and after the current turn so the wait cannot miss it.
+        if (!stream.writableNeedDrain) {
+            finish();
+            return;
+        }
+        queueMicrotask(() => {
+            if (!stream.writableNeedDrain) {
+                finish();
+            }
+        });
     });
 }
 
