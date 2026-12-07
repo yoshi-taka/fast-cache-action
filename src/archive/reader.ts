@@ -211,10 +211,13 @@ export class TarExtractor {
         // On the GitHub Linux runner the pool competed with the parser and was
         // slower; macOS benefits. FAST_CACHE_WRITE_WORKERS overrides both.
         const defaultWriteWorkers = process.platform === "darwin" ? 4 : 0;
+        const writeWorkersEnv = process.env["FAST_CACHE_WRITE_WORKERS"];
         const writeWorkers = Math.max(
             0,
             parseInt(
-                process.env["FAST_CACHE_WRITE_WORKERS"] ?? String(defaultWriteWorkers),
+                writeWorkersEnv && writeWorkersEnv !== "auto"
+                    ? writeWorkersEnv
+                    : String(defaultWriteWorkers),
                 10
             )
         );
