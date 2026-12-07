@@ -49,6 +49,7 @@ import {
     type TarEntry
 } from "./tar";
 import { detectArchiveFormat } from "./compression";
+import { WritePool } from "./writePool";
 
 export interface TarExtractOptions {
     destination: string;
@@ -180,10 +181,8 @@ export class TarExtractor {
     private readonly symlinkParents = new Set<string>();
     private canonicalRootsPromise: Promise<string[]> | undefined;
     private canonicalRootsSyncCache: string[] | undefined;
-    private readonly syncLimit = Math.max(
-        0,
-        parseInt(process.env["FAST_CACHE_SYNC_EXTRACT_LIMIT"] ?? "0", 10)
-    );
+    private readonly syncLimit: number;
+    private readonly writePool: WritePool | undefined;
     private readonly pendingHardlinks: PendingHardlink[] = [];
     private readonly dirMeta: DirMeta[] = [];
 
@@ -209,6 +208,23 @@ export class TarExtractor {
         this.signal = options.signal;
         this.onEntry = options.onEntry;
         this.onWarning = options.onWarning;
+        const defaultWriteWorkers =
+            process.platform === "linux" || process.platform === "darwin" ? 4 : 0;
+        const writeWorkers = Math.max(
+            0,
+            parseInt(
+                process.env["FAST_CACHE_WRITE_WORKERS"] ?? String(defaultWriteWorkers),
+                10
+            )
+        );
+        this.writePool = writeWorkers > 0 ? new WritePool(writeWorkers) : undefined;
+        const limit = process.env["FAST_CACHE_SYNC_EXTRACT_LIMIT"];
+        this.syncLimit =
+            limit !== undefined
+                ? Math.max(0, parseInt(limit, 10))
+                : writeWorkers > 0
+                  ? 256 * 1024
+                  : 0;
     }
 
     private checkAllowed(target: string, entryName: string): void {
@@ -590,13 +606,61 @@ export class TarExtractor {
         }
     }
 
-    private endFileData(): void {
+    private endFileData(): Promise<void> | undefined {
         const job = this.currentFile;
         if (!job) {
             return;
         }
         this.currentFile = undefined;
         if (job.sync) {
+            if (job.written !== job.size) {
+                this.fail(
+                    new ArchiveError(
+                        `Truncated data for ${job.target}: expected ${job.size}, got ${job.written}`
+                    )
+                );
+                this.pendingFileDone();
+                return;
+            }
+            if (this.writePool?.available) {
+                job.done = true;
+                try {
+                    this.ensureDirSync(path.dirname(job.target));
+                    const data = new ArrayBuffer(job.written);
+                    const view = Buffer.from(data);
+                    let offset = 0;
+                    for (const chunk of job.chunks) {
+                        view.set(chunk, offset);
+                        offset += chunk.byteLength;
+                    }
+                    let settled = false;
+                    const done = (error?: Error) => {
+                        if (settled) {
+                            return;
+                        }
+                        settled = true;
+                        if (error) {
+                            this.fail(error);
+                        }
+                        this.pendingFileDone();
+                    };
+                    return this.writePool
+                        .enqueue(
+                            {
+                                path: job.target,
+                                data,
+                                mode: job.mode,
+                                mtime: job.mtime
+                            },
+                            done
+                        )
+                        .catch(done);
+                } catch (err) {
+                    this.fail(err as Error);
+                    this.pendingFileDone();
+                }
+                return;
+            }
             try {
                 this.finishSyncFile(job);
             } catch (err) {
@@ -896,7 +960,7 @@ export class TarExtractor {
             this.stats.files++;
             this.state = entry.size > 0 ? "data" : "padding";
             if (entry.size === 0) {
-                this.endFileData();
+                await this.endFileData();
             }
         } else {
             // Directory and link creation must be complete before a later
@@ -986,7 +1050,10 @@ export class TarExtractor {
                     if (this.remainingData === 0) {
                         this.state = this.remainingPadding > 0 ? "padding" : "header";
                         if (this.state === "header") {
-                            this.endFileData();
+                            const pending = this.endFileData();
+                            if (pending) {
+                                await pending;
+                            }
                         }
                     }
                     break;
@@ -998,7 +1065,10 @@ export class TarExtractor {
                     if (this.remainingPadding === 0) {
                         this.state = "header";
                         if (this.currentFile) {
-                            this.endFileData();
+                            const pending = this.endFileData();
+                            if (pending) {
+                                await pending;
+                            }
                         }
                     }
                     break;
@@ -1022,11 +1092,12 @@ export class TarExtractor {
         // A parse error or truncation may leave a partially fed entry. Close it
         // so file handles are released before the error is reported.
         if (this.currentFile) {
-            this.endFileData();
+            await this.endFileData();
         }
         while (this.pendingFiles > 0) {
             await new Promise<void>(resolve => this.drainWaiters.push(resolve));
         }
+        await this.writePool?.close();
     }
 
     async finish(): Promise<TarExtractStats> {
