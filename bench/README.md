@@ -31,25 +31,24 @@ unchanged.
 ## GitHub-hosted Linux x64 results
 
 Fixture: 300,000 files, 90.7 MiB, 15,000 package directories. Median of 3 runs
-on `ubuntu-latest` (commit `d74fed4`):
+on `ubuntu-latest` (commit `9cc722a`):
 
 | benchmark | wall ms | cpu ms | peak RSS MiB | archive MiB |
 |---|---:|---:|---:|---:|
-| save, ours (framed fragments) | 5,086 | 1,485* | 64 | 7.80 |
-| save through local v2 upload | 5,397 | 1,752* | 163 | 7.80 |
-| save, tar + zstdmt | 3,939 | — | 44 | 16.48 |
-| restore, ours (single stream) | 9,004 | 23,403 | 83 | — |
-| restore, frame-aware baseline | 10,402 | 23,310 | 80 | — |
-| restore, tar + unzstd | 9,535 | — | 7 | — |
-| download + restore, ours (local HTTP) | 10,668 | 23,417 | 103 | — |
+| save, ours (framed fragments) | 3,815 | 1,136* | 66 | 7.78 |
+| save through local v2 upload | 3,726 | 1,192* | 163 | 7.78 |
+| save, tar + zstdmt | 2,725 | — | 44 | 16.23 |
+| restore, ours (single stream) | 8,774 | 16,123 | 83 | — |
+| restore, frame-aware baseline | 9,131 | 16,328 | 81 | — |
+| restore, tar + unzstd | 8,289 | — | 7 | — |
+| download + restore, ours (local HTTP) | 9,730 | 16,515 | 104 | — |
 
 \* Parent-process CPU only; tar/read work runs in child processes.
 
-Run-to-run ranges across recent jobs: save 4.1–5.9 s vs tar 3.2–3.9 s;
-restore 9.0–12.2 s vs tar 9.5–11.7 s. Linux uses two small-file write
-workers; larger files use the async 64-handle path. At this scale the win over
-tar is extraction (small but repeatable in the latest job), archive size
-(7.8 vs 16.5 MiB) and download time.
+Recent jobs range from 8.8–9.5 s for ours versus 8.3–10.1 s for tar, so Linux
+extraction is at parity rather than a clear win. CPU dropped from ~23 s to
+~16 s after the framed-archive fast parser. The consistent wins are archive
+size (7.8 vs 16.2 MiB) and download time.
 
 Entry-aligned byte-range extraction and one-child-per-frame restore were both
 measured on this fixture and not adopted: 36.2 s and 12.75 s versus 9.8 s and
@@ -59,23 +58,22 @@ and four write workers were also measured and rejected; see the section below.
 ## GitHub-hosted macOS results
 
 Fixture: 100,000 files (smaller macOS runner disk), median of 3 runs (commit
-`d74fed4`):
+`9cc722a`):
 
 | benchmark | wall ms | cpu ms | peak RSS MiB | archive MiB |
 |---|---:|---:|---:|---:|
-| save, ours (`Bun.file` read-ahead) | 19,532 | 1,946 | 24 | 2.53 |
-| save through local v2 upload | 16,828 | 1,654 | 48 | 2.53 |
-| save, BSD tar + zstd | 21,984 | 10,900 | — | 6.14 |
-| restore, ours (single stream) | 14,646 | 20,330 | 46 | — |
-| restore, frame-aware (production) | 12,365 | 17,511 | 45 | — |
-| restore, BSD tar + unzstd | 17,333 | 13,630 | — | — |
-| download + restore, ours (local HTTP) | 12,439 | 19,113 | 51 | — |
+| save, ours (`Bun.file` read-ahead) | 16,092 | 1,877 | 25 | 2.53 |
+| save through local v2 upload | 11,589 | 1,321 | 49 | 2.53 |
+| save, BSD tar + zstd | 19,378 | 9,480 | — | 5.83 |
+| restore, ours (single stream) | 16,401 | 19,526 | 44 | — |
+| restore, frame-aware (production) | 13,145 | 20,163 | 46 | — |
+| restore, BSD tar + unzstd | 14,228 | 12,860 | — | — |
+| download + restore, ours (local HTTP) | 14,518 | 19,386 | 52 | — |
 
 The macOS runner is noticeably slower and more variable than Linux. Compare
 rows from the same run rather than mixing runs; a ±30% swing between jobs is
 normal on this fixture. Frame-aware restore is consistently ahead of one
-concatenated stream (12.4–13.9 s versus 14.0–15.8 s) and well ahead of BSD
-tar.
+concatenated stream and was 8–40% ahead of BSD tar across recent jobs.
 
 ## Rejected: syscall batching, io_uring and extra write workers
 
@@ -136,10 +134,10 @@ bun bench/io-sync.ts --files 300000 --workers 2 --phased --dir /tmp/io-tree
 
 ## Interpretation
 
-- **Extraction is slightly ahead of GNU tar on Linux in the latest job**
-  (9.0 s vs 9.5 s; previous jobs were within a few percent either way) and
-  ~1.4x faster than BSD tar on macOS, while the archive is ~2x smaller. On a
-  real network the smaller archive reduces download time and bytes transferred.
+- **Extraction is at parity with GNU tar on Linux** (8.8 vs 8.3 s in the
+  latest job; 9.0 vs 9.5 s in the previous one) and **8–40% faster than BSD
+  tar on macOS**, while the archive is ~2x smaller. On a real network the
+  smaller archive reduces download time and bytes transferred.
 - **Save is close to tar+zstdmt on Linux** (4.1–5.9 s vs 3.2–3.9 s) and faster
   than BSD tar on macOS. Above 64 top-level children, contiguous groups are
   written as independently compressed frames; below that the single-pass
@@ -152,10 +150,11 @@ bun bench/io-sync.ts --files 300000 --workers 2 --phased --dir /tmp/io-tree
   higher because read-ahead/queue pages are retained by the allocator.
 - Small files are written with one `writeFileSync` (`wx`, so symlinks are never
   followed) plus `chmod` only for special bits and `utimesSync`; this halved
-  the JS-to-native calls and moved Linux restore from 11.8 s to 9.0 s. Two
-  write workers help Linux; four oversubscribe it. macOS uses four. The
-  remaining cost is metadata syscalls plus main-thread parsing, not
-  decompression or download.
+  the JS-to-native calls and moved Linux restore from 11.8 s to 9.0 s. Framed
+  archives also skip the tar checksum loop and GNU-only metadata, cutting CPU
+  from ~23 s to ~16 s. Two write workers help Linux; four oversubscribe it.
+  macOS uses four. The remaining cost is metadata syscalls plus main-thread
+  parsing, not decompression or download.
 
 ## Reproducing on a runner
 
