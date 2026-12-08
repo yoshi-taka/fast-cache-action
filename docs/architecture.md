@@ -64,7 +64,7 @@ For small trees and gzip, a single streaming compressor is used instead.
 | Service | v2 Twirp (`GetCacheEntryDownloadURL`, `CreateCacheEntry`, `FinalizeCacheEntryUpload`) and v1 `_apis/artifactcache` on GHES |
 | Version hash | identical component order: paths, compression method, `windows-only`, salt `1.0` |
 | Compression | zstd (default when upstream would choose it) and gzip; archive format is sniffed on restore |
-| Archive format | POSIX ustar + PAX, GNU longname/longlink; reads upstream GNU tar `--posix` archives and writes archives GNU/BSD tar can read. Large zstd archives are concatenated frames plus a skippable index, which `unzstd`/`tar` ignore |
+| Archive format | POSIX ustar + PAX, GNU longname/longlink; reads upstream GNU tar `--posix` archives and writes archives GNU/BSD tar can read. Large zstd archives are concatenated frames with skippable frame headers and an end marker, which `unzstd`/`tar` ignore |
 | Restore lifecycle | primary key, ordered restore keys, exact-match output, lookup-only, fail-on-cache-miss |
 | Save lifecycle | post step skips an exact primary hit; reservation/finalize failures are non-fatal |
 | Cache mode | `ACTIONS_CACHE_MODE` read/write gating |
