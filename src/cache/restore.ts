@@ -244,6 +244,9 @@ export async function restoreCache(
         }
         const format = detectArchiveFormat(stream.first);
         const framed = isSkippableMagic(stream.first);
+        if (framed) {
+            extractor.setFastTar(true);
+        }
         // macOS pipelines better with one decompressor per frame; on Linux a
         // single concatenated stream is faster. Node needs frame-aware decoding
         // because its zstd decoder stops after the first frame.

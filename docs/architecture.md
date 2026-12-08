@@ -85,6 +85,14 @@ For small trees and gzip, a single streaming compressor is used instead.
   stores relative `../..` names; both are accepted on restore).
 - Sparse tar entries are rejected explicitly rather than silently corrupted.
 
+### Metadata policy
+
+File mtimes are restored because make/ninja, Cargo fingerprints, Python
+`.pyc` headers, TypeScript incremental builds and persistent bundler caches use
+them. A conditional fast mode may skip file mtime only for caches known to be
+content-addressed; it should not be the default. Directory and symlink mtimes
+are low-risk to skip, but their saving is small compared with open/write/close.
+
 ### Security
 
 - Entry targets are resolved with `path.resolve` and must be inside

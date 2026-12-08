@@ -64,6 +64,8 @@ export interface TarExtractOptions {
     deferDirectoryMetadata?: boolean;
     blockedSymlinks?: string[];
     onDeferredHardlink?: (target: string, linkTarget: string) => void;
+    /** Trusted archives written by this action: skip checksum and GNU-only metadata. */
+    fastTar?: boolean;
 }
 
 export interface TarExtractStats {
@@ -157,6 +159,7 @@ export class TarExtractor {
     private readonly onWarning?: (message: string) => void;
     private readonly deferDirectoryMetadata: boolean;
     private readonly blockedSymlinks: string[];
+    private fastTar: boolean;
     private readonly onDeferredHardlink?: (target: string, linkTarget: string) => void;
 
     private state: ParserState = "header";
@@ -222,6 +225,7 @@ export class TarExtractor {
         this.blockedSymlinks = (options.blockedSymlinks ?? []).map(name =>
             path.isAbsolute(name) ? path.normalize(name) : path.resolve(this.destination, name)
         );
+        this.fastTar = options.fastTar === true;
         this.onDeferredHardlink = options.onDeferredHardlink;
         // On the GitHub Linux runner the pool competed with the parser and was
         // slower; macOS benefits. FAST_CACHE_WRITE_WORKERS overrides both.
@@ -299,6 +303,10 @@ export class TarExtractor {
             }
         }
         return false;
+    }
+
+    setFastTar(value: boolean): void {
+        this.fastTar = value;
     }
 
     private canonicalRoots(): Promise<string[]> {
@@ -862,7 +870,7 @@ export class TarExtractor {
         this.stats.entries++;
         this.onEntry?.(entry);
 
-        if (entry.sparse) {
+        if (!this.fastTar && entry.sparse) {
             throw new ArchiveError(`Sparse tar entries are not supported: ${entry.name}`);
         }
         if (entry.type === "pax" || entry.type === "globalPax" || entry.type === "longname" || entry.type === "longlink") {
@@ -963,8 +971,20 @@ export class TarExtractor {
     }
 
     private async beginEntryFromHeader(block: Buffer): Promise<void> {
-        const parsed = parseHeader(block, this.parsedBytes - BLOCK_SIZE);
+        const parsed = parseHeader(block, this.parsedBytes - BLOCK_SIZE, !this.fastTar);
         let entry = parsed.entry;
+
+        if (this.fastTar) {
+            if (
+                entry.type === "globalPax" ||
+                entry.type === "longname" ||
+                entry.type === "longlink"
+            ) {
+                throw new ArchiveError(
+                    `Fast archive contains unsupported metadata entry: ${entry.type}`
+                );
+            }
+        }
 
         if (entry.type === "pax" || entry.type === "globalPax" || entry.type === "longname" || entry.type === "longlink") {
             this.beginMeta(entry);
@@ -984,7 +1004,7 @@ export class TarExtractor {
         this.pendingLongLink = undefined;
         this.pendingPax = undefined;
 
-        if (entry.type === "file" && entry.sparse) {
+        if (!this.fastTar && entry.type === "file" && entry.sparse) {
             throw new ArchiveError(`Sparse tar entries are not supported: ${entry.name}`);
         }
 

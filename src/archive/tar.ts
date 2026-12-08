@@ -85,22 +85,28 @@ export function parseNumeric(buf: Buffer, start: number, length: number): number
     return parseInt(text, 8);
 }
 
-export function parseHeader(block: Buffer, headerOffset = 0): ParsedHeader {
+export function parseHeader(
+    block: Buffer,
+    headerOffset = 0,
+    verifyChecksum = true
+): ParsedHeader {
     if (block.length < BLOCK_SIZE) {
         throw new ArchiveError("Tar header is shorter than 512 bytes");
     }
     const storedChecksum = parseNumeric(block, 148, 8);
-    let unsigned = 0;
-    let signed = 0;
-    for (let i = 0; i < BLOCK_SIZE; i++) {
-        const byte = i >= 148 && i < 156 ? 0x20 : block[i];
-        unsigned += byte;
-        signed += byte > 127 ? byte - 256 : byte;
-    }
-    if (storedChecksum !== unsigned && storedChecksum !== signed) {
-        throw new ArchiveError(
-            `Tar header checksum mismatch at offset ${headerOffset}: expected ${storedChecksum}, got ${unsigned}`
-        );
+    if (verifyChecksum) {
+        let unsigned = 0;
+        let signed = 0;
+        for (let i = 0; i < BLOCK_SIZE; i++) {
+            const byte = i >= 148 && i < 156 ? 0x20 : block[i];
+            unsigned += byte;
+            signed += byte > 127 ? byte - 256 : byte;
+        }
+        if (storedChecksum !== unsigned && storedChecksum !== signed) {
+            throw new ArchiveError(
+                `Tar header checksum mismatch at offset ${headerOffset}: expected ${storedChecksum}, got ${unsigned}`
+            );
+        }
     }
 
     const rawName = readString(block, 0, 100);
