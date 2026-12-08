@@ -116,6 +116,21 @@ Findings:
   compatibility break.
 - On the full archive, four write workers also lost: restore was 13.15 s versus
   11.76 s with two in a separate job.
+
+A binary pack format (magic + fixed records + raw data, no tar headers/PAX/
+padding) was built and measured on 300k files with four workers:
+
+| pack experiment | ours pack | tar |
+|---|---:|---:|
+| save | 2.28 s | 1.80 s |
+| restore | 6.79 s | 5.64 s |
+| archive | 6.38 MiB | 15.92 MiB |
+
+The pack parser itself is fast (`extractWriteMs` 4.2–4.8 s, `finishMs` ~1 s),
+but the write-worker/syscall floor and C tar's extraction still win. Pack was
+not adopted; save is closer and the archive is much smaller, but restore is
+the hot path. The experiment did uncover two real fixes that were merged:
+missing compressor drain handling and an unbounded WritePool capacity wakeup.
 - Phased batching inside the Bun write pool did not transfer from the C
   microbenchmark: opening a 128-job batch before writing was 13.31 s versus
   8.77 s for `writeFileSync`, so it was reverted.
