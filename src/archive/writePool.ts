@@ -3,7 +3,7 @@
  *
  * The main thread still parses the tar stream, validates every path and
  * creates parent directories. Workers only perform the final
- * open/write/fchmod/futimes/close sequence for small files. Jobs are batched so
+ * writeFileSync/fchmod/utimes sequence for small files. Jobs are batched so
  * 300k files do not mean 300k messages.
  */
 import { Worker } from "node:worker_threads";
