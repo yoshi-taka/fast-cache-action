@@ -171,7 +171,7 @@ export async function* compressIterable(
                 onUncompressed?.(chunk.byteLength);
                 const writeStart = performance.now();
                 if (!compressor.write(chunk)) {
-                    await new Promise<void>(resolve => compressor.once("drain", resolve));
+                    await waitForDrain(compressor);
                 }
                 compressWriteMs += performance.now() - writeStart;
             }
