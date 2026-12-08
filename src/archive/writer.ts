@@ -813,13 +813,6 @@ export function collectHardlinks(root: string, workspace: string): Map<string, s
 export interface FragmentSidecar {
     deferred: TarEntry[];
     stats: TarCreateStats;
-    dirs: DirMetadata[];
-}
-
-export interface DirMetadata {
-    name: string;
-    mode: number;
-    mtime: number;
 }
 
 function emptyStats(): TarCreateStats {
@@ -839,15 +832,14 @@ export function readFragmentSidecar(file: string): FragmentSidecar {
             | FragmentSidecar
             | TarEntry[];
         if (Array.isArray(value)) {
-            return { deferred: value, stats: emptyStats(), dirs: [] };
+            return { deferred: value, stats: emptyStats() };
         }
         return {
             deferred: value.deferred ?? [],
-            stats: value.stats ?? emptyStats(),
-            dirs: value.dirs ?? []
+            stats: value.stats ?? emptyStats()
         };
     } catch {
-        return { deferred: [], stats: emptyStats(), dirs: [] };
+        return { deferred: [], stats: emptyStats() };
     }
 }
 

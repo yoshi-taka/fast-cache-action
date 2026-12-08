@@ -7,8 +7,8 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createArchiveStream } from "../src/archive/writer";
-import { createFramedArchiveStream, parseFrameIndex } from "../src/archive/framed";
-import { tryExtractFramed } from "../src/archive/framedRestore";
+import { createFramedArchiveStream } from "../src/archive/framed";
+import { feedFramedStream } from "../src/archive/framedRestore";
 import { compressIterable, createDecompressor, waitForDrain } from "../src/archive/compression";
 import { TarExtractor } from "../src/archive/reader";
 import { resolvePaths } from "../src/archive/paths";
@@ -132,21 +132,18 @@ async function restoreOurs(workspace: string, archive: string, format: "zstd" | 
 }
 
 async function restoreFramed(workspace: string, archive: string): Promise<void> {
-    const data = await readFile(archive);
-    const index = parseFrameIndex(data);
-    if (!index) {
-        throw new Error("archive has no frame index");
-    }
     const destination = path.join(workspace, "out");
     await mkdir(destination, { recursive: true });
+    const extractor = new TarExtractor({
+        destination,
+        concurrency: parseInt(Bun.env["FAST_CACHE_EXTRACT_CONCURRENCY"] ?? "64", 10)
+    });
     metrics.start("restore.frames");
-    const result = await tryExtractFramed(data, index, destination, [destination]);
-    metrics.end("restore.frames", { meta: { workers: result?.workers ?? 0 } });
-    if (!result) {
-        throw new Error("framed restore failed");
-    }
-    metrics.setMeta("entries", index.stats.entries);
-    metrics.setMeta("files", index.stats.files);
+    await feedFramedStream(new Uint8Array(0), createReadStream(archive), extractor);
+    const stats = await extractor.finish();
+    metrics.end("restore.frames");
+    metrics.setMeta("entries", stats.entries);
+    metrics.setMeta("files", stats.files);
 }
 
 async function saveHttp(workspace: string): Promise<void> {

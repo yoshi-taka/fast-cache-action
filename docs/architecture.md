@@ -8,47 +8,24 @@ outputs, but replaces the archive pipeline with a streaming implementation.
 
 ### Restore
 
-Archives written by this version for a large tree carry a frame index. When the
-compressed archive is at most `FAST_CACHE_PARALLEL_RESTORE_MAX` (default
-64 MiB), it is downloaded once and each tar fragment is extracted by its own
-child process:
-
-```
-signed download URL
-        │  fetch() body (bounded, index parsed from footer)
-        ▼
-  frame index: fragment offsets, hardlinks, root metadata
-        │
-        ├─ child 0: zstd frame 0 ─► tar parser ─► subtree 0
-        ├─ child 1: zstd frame 1 ─► tar parser ─► subtree 1
-        ├─ child 2: zstd frame 2 ─► tar parser ─► subtree 2
-        └─ child 3: zstd frame 3 ─► tar parser ─► subtree 3
-        │
-  parent applies cross-fragment hardlinks and root metadata
-        ▼
-  workspace
-```
-
-Older archives, upstream archives, gzip, and archives above the threshold
-stream end-to-end instead:
+Restore streams end-to-end:
 
 ```
 fetch ─► magic sniff ─► libzstd/gzip ─► streaming tar parser ─► write pool
 ```
 
-The frame index is a zstd *skippable* frame at the end of the archive, with a
-fixed footer pointing at it. Every zstd frame is also preceded by a small
-skippable header carrying its byte length. Skippable frames are ignored by
-normal zstd decoders, so the same bytes remain a valid `cache.tzst` for GNU tar
-and upstream `actions/cache`. Our streaming fallback uses those headers to
-decompress one frame at a time; this matters on Node, whose zstd decoder stops
-after the first concatenated frame.
+For archives written by this version on a large tree, each tar fragment is a
+separate zstd frame preceded by a skippable byte-length header. Bun decodes the
+concatenated frames in one pass. On Node, whose zstd decoder stops after the
+first concatenated frame, restore splits the stream at those headers and uses
+one decompressor per frame. Skippable frames are ignored by normal zstd
+decoders, so the same bytes remain a valid `cache.tzst` for GNU tar and
+upstream `actions/cache`.
 
-An earlier experiment split a decompressed tar into entry-aligned byte ranges.
-It took 36.2 s versus 9.8 s for streaming on the 300k-file Linux fixture
-because it paid for a temporary tar and a full serial scan. The framed format
-avoids both: the index is produced at save time and each child sees a
-self-contained tar fragment.
+We also measured one child process per frame on the 300k-file Linux fixture:
+12.75 s versus 12.99 s for streaming, while tar took 11.13 s. It was not a
+win, so parallel restore is not part of the implementation. An earlier
+entry-aligned byte-range experiment was also removed (36.2 s versus 9.8 s).
 
 ### Save
 
@@ -62,7 +39,7 @@ glob resolution (Bun.Glob)
         ├─ child 1: walk/read/encode ─► zstd frame 1
         └─ child 2: walk/read/encode ─► zstd frame 2
         │
-  parent: marker, root frame, fragment frames, hardlink tail, skippable index
+  parent: marker, root frame, fragment frames, hardlink tail, end marker
         │
         ▼
   v2 Azure block upload (block list) or v1 PATCH chunks
@@ -103,9 +80,7 @@ For small trees and gzip, a single streaming compressor is used instead.
 - Hardlinks are tracked per `dev:ino`. In fragment mode, a link whose target is
   written by a later fragment is emitted after all fragments so tar never sees
   a forward reference; the extractor also defers unresolved links until the
-  target appears. Parallel restore creates those links in the parent and
-  re-applies the mtime of each link's parent directory, since adding an entry
-  would otherwise reset it.
+  target appears and applies directory metadata after linking.
 - Files outside `GITHUB_WORKSPACE` are stored as absolute names (upstream
   stores relative `../..` names; both are accepted on restore).
 - Sparse tar entries are rejected explicitly rather than silently corrupted.
@@ -139,12 +114,9 @@ For small trees and gzip, a single streaming compressor is used instead.
 - Frame mode keeps only compressed fragments under `TMPDIR` (not the
   uncompressed tar). Trees with very large files usually have few top-level
   children and stay on the single-pass path.
-- Restore of a frame-indexed archive at or below
-  `FAST_CACHE_PARALLEL_RESTORE_MAX` bytes (default 64 MiB) runs one child per
-  fragment; `FAST_CACHE_PARALLEL_RESTORE_WORKERS` overrides the count. Each
-  child uses the synchronous small-file path, so four children do not each
-  start a worker pool. Larger or older archives stream through the single
-  parser.
+- Restore is streaming on every platform. Frame-aware splitting is used only
+  when the runtime's zstd decoder cannot follow concatenated frames (Node);
+  it adds no extraction parallelism.
 - Streaming extraction: the parser validates entries and keeps 64 async file
   handles in flight. Files up to 256 KiB are handed to a write pool: 2 workers
   on Linux, 4 on macOS, 0 on Windows (batched, transferred ArrayBuffers).

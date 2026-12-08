@@ -1,12 +1,12 @@
 /**
- * Self-indexed archive frames.
+ * Self-describing archive frames.
  *
- * Large trees are written as one compressed frame per tar fragment, followed
- * by a skippable zstd frame carrying the frame offsets, hardlinks and root
- * metadata. Concatenated zstd frames decode as one stream, so GNU tar and
- * upstream actions/cache can still read the archive unchanged. This
- * implementation can later restore each frame in its own process without
- * decompressing the archive to a temporary tar first.
+ * Large trees are written as one compressed frame per tar fragment. Each frame
+ * is preceded by a skippable length header and the stream ends with a skippable
+ * end marker. Concatenated zstd frames decode as one stream, so GNU tar and
+ * upstream actions/cache can still read the archive unchanged. Frame-aware
+ * restore can split the stream without a full scan, which also keeps Node's
+ * single-frame zstd decoder correct.
  */
 import { createReadStream, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
@@ -23,39 +23,9 @@ import {
     planParallelFragments,
     readFragmentSidecar,
     toArchiveName,
-    type DirMetadata,
     type TarCreateOptions,
     type TarCreateStats
 } from "./writer";
-
-const FOOTER_MAGIC = Buffer.from("FCA-FRAME-INDEX\0", "latin1");
-const FOOTER_SIZE = FOOTER_MAGIC.length + 8 + 4 + 4;
-export const INDEX_FOOTER_MAGIC = FOOTER_MAGIC;
-export const INDEX_FOOTER_SIZE = FOOTER_SIZE;
-
-export interface FrameRecord {
-    offset: number;
-    length: number;
-    kind: "root" | "fragment" | "tail";
-}
-
-export interface RootMetadata {
-    name: string;
-    mode: number;
-    uid: number;
-    gid: number;
-    mtime: number;
-}
-
-export interface FrameIndex {
-    version: 1;
-    compression: "zstd";
-    frames: FrameRecord[];
-    root: RootMetadata;
-    hardlinks: TarEntry[];
-    dirs: DirMetadata[];
-    stats: TarCreateStats;
-}
 
 function emptyStats(): TarCreateStats {
     return {
@@ -90,85 +60,6 @@ export function isSkippableMagic(prefix: Uint8Array): boolean {
         prefix[2] === 0x4d &&
         prefix[3] === 0x18
     );
-}
-
-function buildIndexFrame(index: FrameIndex, offset: number): Buffer {
-    const json = Buffer.from(JSON.stringify(index), "utf8");
-    const payload = Buffer.allocUnsafe(json.byteLength + FOOTER_SIZE);
-    json.copy(payload, 0);
-    FOOTER_MAGIC.copy(payload, json.byteLength);
-    let cursor = json.byteLength + FOOTER_MAGIC.length;
-    payload.writeBigUInt64LE(BigInt(offset), cursor);
-    cursor += 8;
-    payload.writeUInt32LE(8 + payload.byteLength, cursor);
-    cursor += 4;
-    payload.writeUInt32LE(1, cursor);
-    return encodeSkippableFrame(payload);
-}
-
-/**
- * Locate the index from the end of an archive. Returns undefined for archives
- * written by older versions or upstream actions/cache.
- */
-export function parseFrameIndex(archive: Uint8Array): FrameIndex | undefined {
-    if (archive.byteLength < FOOTER_SIZE) {
-        return undefined;
-    }
-    const buffer = Buffer.from(archive.buffer, archive.byteOffset, archive.byteLength);
-    const footerStart = buffer.byteLength - FOOTER_SIZE;
-    if (!buffer.subarray(footerStart, footerStart + FOOTER_MAGIC.length).equals(FOOTER_MAGIC)) {
-        return undefined;
-    }
-    let cursor = footerStart + FOOTER_MAGIC.length;
-    const offset = Number(buffer.readBigUInt64LE(cursor));
-    cursor += 8;
-    const length = buffer.readUInt32LE(cursor);
-    cursor += 4;
-    const version = buffer.readUInt32LE(cursor);
-    if (
-        version !== 1 ||
-        offset < 0 ||
-        length < 8 + FOOTER_SIZE ||
-        offset + length > buffer.byteLength
-    ) {
-        return undefined;
-    }
-    if (buffer.readUInt32LE(offset) !== 0x184d2a50) {
-        return undefined;
-    }
-    if (buffer.readUInt32LE(offset + 4) !== length - 8) {
-        return undefined;
-    }
-    const jsonEnd = offset + length - FOOTER_SIZE;
-    let parsed: FrameIndex;
-    try {
-        parsed = JSON.parse(buffer.toString("utf8", offset + 8, jsonEnd)) as FrameIndex;
-    } catch {
-        return undefined;
-    }
-    if (
-        parsed.version !== 1 ||
-        parsed.compression !== "zstd" ||
-        !Array.isArray(parsed.frames) ||
-        !parsed.root
-    ) {
-        return undefined;
-    }
-    parsed.hardlinks = Array.isArray(parsed.hardlinks) ? parsed.hardlinks : [];
-    parsed.dirs = Array.isArray(parsed.dirs) ? parsed.dirs : [];
-    parsed.stats = parsed.stats ?? emptyStats();
-    for (const frame of parsed.frames) {
-        if (
-            !Number.isFinite(frame.offset) ||
-            !Number.isFinite(frame.length) ||
-            frame.offset < 0 ||
-            frame.length < 0 ||
-            frame.offset + frame.length > buffer.byteLength
-        ) {
-            return undefined;
-        }
-    }
-    return parsed;
 }
 
 async function compressChunks(
@@ -271,24 +162,17 @@ async function* generateFramedArchive(
         return { child, output, sidecar, exited, stderr };
     });
 
-    const frames: FrameRecord[] = [];
-    let written = 0;
     const totalStats = emptyStats();
     const hardlinks: TarEntry[] = [];
-    const dirs = new Map<string, DirMetadata>();
 
     try {
         const marker = encodeSkippableJson({ t: "FCA", v: 1 });
         yield marker;
-        written += marker.byteLength;
 
         const head = await compressChunks(encodedEntry(rootEntry), CompressionMethod.ZstdWithoutLong);
         const headHeader = encodeSkippableJson({ t: "f", k: "root", n: head.byteLength });
-        frames.push({ offset: written + headHeader.byteLength, length: head.byteLength, kind: "root" });
         yield headHeader;
-        written += headHeader.byteLength;
         yield head;
-        written += head.byteLength;
 
         for (const item of children) {
             const code = await item.exited;
@@ -300,20 +184,13 @@ async function* generateFramedArchive(
             const sidecar = readFragmentSidecar(item.sidecar);
             addStats(totalStats, sidecar.stats);
             hardlinks.push(...sidecar.deferred);
-            for (const dir of sidecar.dirs) {
-                dirs.set(dir.name, dir);
-            }
 
             const length = statSync(item.output).size;
             const header = encodeSkippableJson({ t: "f", k: "fragment", n: length });
-            frames.push({ offset: written + header.byteLength, length, kind: "fragment" });
             yield header;
-            written += header.byteLength;
             const stream = createReadStream(item.output);
             for await (const chunk of stream) {
-                const buffer = chunk as Buffer;
-                written += buffer.byteLength;
-                yield buffer;
+                yield chunk as Buffer;
             }
             rmSync(item.output, { force: true });
         }
@@ -327,11 +204,8 @@ async function* generateFramedArchive(
         tailChunks.push(TAR_END);
         const tail = await compressChunks(tailChunks, CompressionMethod.ZstdWithoutLong);
         const tailHeader = encodeSkippableJson({ t: "f", k: "tail", n: tail.byteLength });
-        frames.push({ offset: written + tailHeader.byteLength, length: tail.byteLength, kind: "tail" });
         yield tailHeader;
-        written += tailHeader.byteLength;
         yield tail;
-        written += tail.byteLength;
 
         totalStats.entries += hardlinks.length + 1;
         totalStats.directories += 1;
@@ -339,23 +213,8 @@ async function* generateFramedArchive(
         metrics.addBytes("archive.uncompressed", totalStats.uncompressedBytes);
         options.onFileBytes?.(totalStats.uncompressedBytes);
 
-        const index: FrameIndex = {
-            version: 1,
-            compression: "zstd",
-            frames,
-            root: {
-                name: rootEntry.name,
-                mode: rootEntry.mode,
-                uid: rootEntry.uid,
-                gid: rootEntry.gid,
-                mtime: rootEntry.mtime
-            },
-            hardlinks,
-            dirs: [...dirs.values()],
-            stats: totalStats
-        };
-        const indexFrame = buildIndexFrame(index, written);
-        yield indexFrame;
+        // Explicit end marker so frame-aware restore can finish cleanly.
+        yield encodeSkippableJson({ t: "end" });
 
         for (const entry of hardlinks) {
             options.onEntry?.(entry);
