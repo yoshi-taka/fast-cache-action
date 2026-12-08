@@ -31,6 +31,12 @@ export interface TarCreateOptions {
     emitEnd?: boolean;
     /** Global dev:ino -> archive name map for parallel fragments. */
     hardlinkMap?: Map<string, string>;
+    /**
+     * Fragment mode: receive hardlink entries instead of writing them inline.
+     * A fragment can contain a link before the file it points at, which GNU
+     * tar rejects; the parent emits these after every fragment.
+     */
+    onDeferredHardlink?: (entry: TarEntry) => void;
 }
 
 export interface TarCreateStats {
@@ -331,6 +337,23 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
             const inodeKey = `${stat.dev}:${stat.ino}`;
             const global = options.hardlinkMap;
             const existing = global ? global.get(inodeKey) : inodeToName.get(inodeKey);
+            if (existing !== undefined && existing !== name && options.onDeferredHardlink) {
+                options.onDeferredHardlink({
+                    name,
+                    mode: stat.mode & 0o7777,
+                    uid: stat.uid,
+                    gid: stat.gid,
+                    size: 0,
+                    mtime: mtimeOf(stat),
+                    type: "hardlink",
+                    linkname: existing,
+                    uname: "",
+                    gname: "",
+                    devmajor: 0,
+                    devminor: 0
+                });
+                continue;
+            }
             if (existing !== undefined && existing !== name) {
                 const entry: TarEntry = {
                     name,
@@ -848,13 +871,16 @@ export async function* createParallelTarStream(
     const prefix = script ? [script, "--write-fragment"] : ["--write-fragment"];
     const childrenProcs = groups.map((group, index) => {
         const output = path.join(tmp, `${index}.tar`);
+        const sidecar = path.join(tmp, `${index}.hardlinks.json`);
         const child = spawn(
             process.execPath,
             [...prefix, output, options.workspace, ...group],
             {
-                env: hardlinkFile
-                    ? { ...process.env, FAST_CACHE_HARDLINK_MAP: hardlinkFile }
-                    : process.env,
+                env: {
+                    ...process.env,
+                    FAST_CACHE_DEFERRED_HARDLINKS: sidecar,
+                    ...(hardlinkFile ? { FAST_CACHE_HARDLINK_MAP: hardlinkFile } : {})
+                },
                 stdio: ["ignore", "ignore", "pipe"]
             }
         );
@@ -864,7 +890,7 @@ export async function* createParallelTarStream(
             child.on("error", reject);
             child.on("exit", code => resolve(code ?? 1));
         });
-        return { child, output, exited, stderr };
+        return { child, output, sidecar, exited, stderr };
     });
 
     try {
@@ -904,16 +930,39 @@ export async function* createParallelTarStream(
             }
             rmSync(item.output, { force: true });
         }
+        // Hardlinks are emitted only now, so every link target has already
+        // appeared in the archive. GNU tar refuses forward references.
+        let deferredHardlinks = 0;
+        for (const item of childrenProcs) {
+            let entries: TarEntry[] = [];
+            try {
+                entries = JSON.parse(readFileSync(item.sidecar, "utf8")) as TarEntry[];
+            } catch {
+                // No sidecar means the fragment had no deferred links.
+            }
+            for (const entry of entries) {
+                const linkEncoded = encodeEntry(entry, {
+                    paxPrefix: path.basename(entry.name) || "entry"
+                });
+                for (const block of linkEncoded.preamble) {
+                    yield block;
+                }
+                yield linkEncoded.header;
+                deferredHardlinks++;
+                options.onEntry?.(entry);
+            }
+        }
         if (options.emitEnd !== false) {
             yield TAR_END;
         }
         metrics.setMeta("parallelFragments", groups.length);
+        metrics.setMeta("deferredHardlinks", deferredHardlinks);
         options.onStats?.({
             entries: 0,
             files: 0,
             directories: 0,
             symlinks: 0,
-            hardlinks: 0,
+            hardlinks: deferredHardlinks,
             uncompressedBytes: 0
         });
     } finally {

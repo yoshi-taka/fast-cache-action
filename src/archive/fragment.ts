@@ -5,9 +5,10 @@
  * disjoint set of top-level children. Each child writes a tar fragment with no
  * end-of-archive blocks; the parent concatenates them in order.
  */
-import { createWriteStream, readFileSync } from "node:fs";
+import { createWriteStream, readFileSync, writeFileSync } from "node:fs";
 
 import { batchChunks, createIterativeTarStream } from "./writer";
+import type { TarEntry } from "./tar";
 
 export async function writeFragment(
     output: string,
@@ -25,13 +26,15 @@ export async function writeFragment(
         }
     }
     const stream = createWriteStream(output, { highWaterMark: 1024 * 1024 });
+    const deferred: TarEntry[] = [];
     try {
         for await (const chunk of batchChunks(
             createIterativeTarStream({
                 workspace,
                 roots,
                 emitEnd: false,
-                hardlinkMap: hardlinkMap.size > 0 ? hardlinkMap : undefined
+                hardlinkMap: hardlinkMap.size > 0 ? hardlinkMap : undefined,
+                onDeferredHardlink: entry => deferred.push(entry)
             })
         )) {
             if (!stream.write(chunk)) {
@@ -45,5 +48,9 @@ export async function writeFragment(
         await new Promise<void>((resolve, reject) =>
             stream.end(error => (error ? reject(error) : resolve()))
         );
+    }
+    const sidecar = process.env["FAST_CACHE_DEFERRED_HARDLINKS"];
+    if (sidecar) {
+        writeFileSync(sidecar, JSON.stringify(deferred));
     }
 }

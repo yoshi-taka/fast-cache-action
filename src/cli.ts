@@ -1,14 +1,6 @@
 import { modeFromArgv, runMain } from "./main";
 
 async function main(): Promise<void> {
-    const rangeIndex = process.argv.indexOf("--extract-range");
-    if (rangeIndex >= 0) {
-        const [start, end, tar, dest, sidecar] = process.argv.slice(rangeIndex + 1);
-        const roots = JSON.parse(process.env["FAST_CACHE_ALLOWED_ROOTS"] || "[]") as string[];
-        const { extractRange } = await import("./archive/rangeExtract");
-        await extractRange(Number(start), Number(end), tar, dest, roots, sidecar);
-        return;
-    }
     const fragmentIndex = process.argv.indexOf("--write-fragment");
     if (fragmentIndex >= 0) {
         const output = process.argv[fragmentIndex + 1];

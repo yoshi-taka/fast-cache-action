@@ -8,7 +8,7 @@ outputs, but replaces the archive pipeline with a streaming implementation.
 
 ### Restore
 
-Small archives and non-Linux platforms stream end-to-end:
+Every platform streams end-to-end:
 
 ```
 Cache Service metadata (v1 HTTP / v2 Twirp)
@@ -29,29 +29,10 @@ Cache Service metadata (v1 HTTP / v2 Twirp)
   workspace, with modes/times/symlinks/hardlinks
 ```
 
-On Linux, archives of 4–512 MiB decompress to a temporary tar. The parent scans
-headers once to find logical entry boundaries (including preceding PAX blocks),
-directory metadata and symlink paths. Four child processes then parse and
-extract disjoint byte ranges:
-
-```
-fetch ─► zstd/gzip ─► temp tar
-                         │ scan headers (one pass)
-                         ├─ child 0: bytes [0, cut1)
-                         ├─ child 1: bytes [cut1, cut2)
-                         ├─ child 2: bytes [cut2, cut3)
-                         └─ child 3: bytes [cut3, end)
-                         │
-              cross-range hardlink sidecars
-              directory metadata applied last
-                         ▼
-                     workspace
-```
-
-A symlink scan blocks writes through symlinks created in another range. If a
-child fails, the parent kills the children and rewrites the temp tar
-sequentially, so a range bug cannot leave a partially restored tree.
-`FAST_CACHE_RANGE_RESTORE=0` disables the range path.
+We evaluated splitting a decompressed tar into entry-aligned byte ranges for
+parallel extraction on Linux. On the GitHub-hosted 300k-file fixture it took
+36.2 s versus 9.8 s for streaming, so the path was removed rather than shipped
+as an option.
 
 ### Save
 
@@ -101,8 +82,10 @@ finalize/commit.
 - mtimes (seconds), including symlink mtimes via `lutimes`.
 - Paths longer than 100 bytes use PAX `path`; long link targets use
   `linkpath`; large sizes/ids/times use PAX overrides.
-- Hardlinks are tracked per `dev:ino`; the extractor defers unresolved links
-  until the target appears.
+- Hardlinks are tracked per `dev:ino`. In fragment mode, a link whose target is
+  written by a later fragment is emitted after all fragments so tar never sees
+  a forward reference; the extractor also defers unresolved links until the
+  target appears.
 - Files outside `GITHUB_WORKSPACE` are stored as absolute names (upstream
   stores relative `../..` names; both are accepted on restore).
 - Sparse tar entries are rejected explicitly rather than silently corrupted.
@@ -131,7 +114,8 @@ finalize/commit.
   on macOS/Windows. Above the threshold, top-level children are split into
   contiguous groups; child processes write tar fragments (no end blocks) and
   the parent concatenates them in order. A pre-walk records `dev:ino` for
-  hardlinked files into a shared map so links can cross fragments.
+  hardlinked files into a shared map so links can cross fragments; deferred
+  links are appended after the fragments.
   `FAST_CACHE_PARALLEL_SAVE=0` disables fragment mode.
 - Fragment mode uses temporary tar fragments under `TMPDIR`; total temporary
   bytes are the uncompressed tar size. Trees with very large files usually
