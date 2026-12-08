@@ -148,6 +148,7 @@ function isUnderNormalized(target: string, root: string): boolean {
 
 export class TarExtractor {
     private readonly destination: string;
+    private readonly destinationPrefix: string;
     private readonly allowedRoots: string[];
     private readonly concurrency: number;
     private readonly maxBuffered: number;
@@ -210,6 +211,9 @@ export class TarExtractor {
 
     constructor(options: TarExtractOptions) {
         this.destination = path.resolve(options.destination);
+        this.destinationPrefix = this.destination.endsWith(path.sep)
+            ? this.destination
+            : `${this.destination}${path.sep}`;
         const roots = [this.destination, ...(options.allowedRoots ?? [])].map(normalizeAllowedRoot);
         this.allowedRoots = [...new Set(roots)];
         this.concurrency = Math.max(1, options.concurrency ?? 64);
@@ -263,9 +267,46 @@ export class TarExtractor {
         }
     }
 
+    /**
+     * Most entries in a cache are plain relative paths. Avoid path.resolve and
+     * the allowed-root loop for those; reject any name with dot segments,
+     * duplicate separators, or a leading slash.
+     */
+    private isSafeRelativeName(name: string): boolean {
+        if (
+            isWindows() ||
+            name.length === 0 ||
+            name[0] === "/" ||
+            name.includes("\0") ||
+            name === "." ||
+            name === ".." ||
+            name.startsWith("./") ||
+            name.startsWith("../") ||
+            name.includes("//") ||
+            name.includes("/./") ||
+            name.includes("/../") ||
+            name.endsWith("/.") ||
+            name.endsWith("/..")
+        ) {
+            return false;
+        }
+        return true;
+    }
+
     private resolveEntryTarget(entryName: string): string {
         if (!entryName) {
             throw new ArchiveError("Tar entry has an empty name");
+        }
+        if (this.isSafeRelativeName(entryName)) {
+            const target = this.destinationPrefix + entryName;
+            if (this.blockedSymlinks.length > 0) {
+                for (const blocked of this.blockedSymlinks) {
+                    if (target !== blocked && isUnderNormalized(target, blocked)) {
+                        throw new ArchiveError(`Tar entry is below an archive symlink: ${entryName}`);
+                    }
+                }
+            }
+            return target;
         }
         let normalized = entryName;
         if (isWindows()) {
@@ -352,26 +393,30 @@ export class TarExtractor {
         if (parent !== normalized) {
             this.ensureDirSync(parent);
         }
+        let created = false;
         try {
             mkdirSync(normalized);
+            created = true;
         } catch (err) {
             const code = (err as NodeJS.ErrnoException).code;
             if (code !== "EEXIST") {
                 throw err;
             }
         }
-        const stat = lstatSync(normalized);
-        if (stat.isSymbolicLink()) {
-            if (!this.isBoundaryOrAncestor(normalized)) {
-                const real = realpathSync(normalized);
-                if (!this.canonicalRootsSync().some(root => isUnderNormalized(real, root))) {
-                    throw new ArchiveError(
-                        `Directory symlink points outside allowed roots: ${normalized}`
-                    );
+        if (!created) {
+            const stat = lstatSync(normalized);
+            if (stat.isSymbolicLink()) {
+                if (!this.isBoundaryOrAncestor(normalized)) {
+                    const real = realpathSync(normalized);
+                    if (!this.canonicalRootsSync().some(root => isUnderNormalized(real, root))) {
+                        throw new ArchiveError(
+                            `Directory symlink points outside allowed roots: ${normalized}`
+                        );
+                    }
                 }
+            } else if (!stat.isDirectory()) {
+                throw new ArchiveError(`Expected a directory at ${normalized}`);
             }
-        } else if (!stat.isDirectory()) {
-            throw new ArchiveError(`Expected a directory at ${normalized}`);
         }
         this.dirSafe.add(normalized);
         this.lastDirSync = dir;
@@ -403,27 +448,31 @@ export class TarExtractor {
             if (parent !== normalized) {
                 await this.ensureDir(parent);
             }
+            let created = false;
             try {
                 await mkdir(normalized);
+                created = true;
             } catch (err) {
                 const code = (err as NodeJS.ErrnoException).code;
                 if (code !== "EEXIST") {
                     throw err;
                 }
             }
-            const stat = await lstat(normalized);
-            if (stat.isSymbolicLink()) {
-                if (!this.isBoundaryOrAncestor(normalized)) {
-                    const real = await realpath(normalized);
-                    const canonical = await this.canonicalRoots();
-                    if (!canonical.some(root => isUnderNormalized(real, root))) {
-                        throw new ArchiveError(
-                            `Directory symlink points outside allowed roots: ${normalized}`
-                        );
+            if (!created) {
+                const stat = await lstat(normalized);
+                if (stat.isSymbolicLink()) {
+                    if (!this.isBoundaryOrAncestor(normalized)) {
+                        const real = await realpath(normalized);
+                        const canonical = await this.canonicalRoots();
+                        if (!canonical.some(root => isUnderNormalized(real, root))) {
+                            throw new ArchiveError(
+                                `Directory symlink points outside allowed roots: ${normalized}`
+                            );
+                        }
                     }
+                } else if (!stat.isDirectory()) {
+                    throw new ArchiveError(`Expected a directory at ${normalized}`);
                 }
-            } else if (!stat.isDirectory()) {
-                throw new ArchiveError(`Expected a directory at ${normalized}`);
             }
             this.dirSafe.add(normalized);
             this.lastDir = dir;
