@@ -15,12 +15,12 @@ fetch ─► magic sniff ─► libzstd/gzip ─► streaming tar parser ─► 
 ```
 
 For archives written by this version on a large tree, each tar fragment is a
-separate zstd frame preceded by a skippable byte-length header. Bun decodes the
-concatenated frames in one pass. On Node, whose zstd decoder stops after the
-first concatenated frame, restore splits the stream at those headers and uses
-one decompressor per frame. Skippable frames are ignored by normal zstd
-decoders, so the same bytes remain a valid `cache.tzst` for GNU tar and
-upstream `actions/cache`.
+separate zstd frame preceded by a skippable byte-length header. Bun on Linux
+decodes the concatenated frames in one pass; macOS and Node split at those
+headers and use one decompressor per frame (Node's zstd decoder stops after the
+first concatenated frame, and macOS pipelines better this way). Skippable
+frames are ignored by normal zstd decoders, so the same bytes remain a valid
+`cache.tzst` for GNU tar and upstream `actions/cache`.
 
 We also measured one child process per frame on the 300k-file Linux fixture:
 12.75 s versus 12.99 s for streaming, while tar took 11.13 s. It was not a
@@ -114,9 +114,9 @@ For small trees and gzip, a single streaming compressor is used instead.
 - Frame mode keeps only compressed fragments under `TMPDIR` (not the
   uncompressed tar). Trees with very large files usually have few top-level
   children and stay on the single-pass path.
-- Restore is streaming on every platform. Frame-aware splitting is used only
-  when the runtime's zstd decoder cannot follow concatenated frames (Node);
-  it adds no extraction parallelism.
+- Restore is streaming on every platform. Frame-aware splitting is used on
+  macOS (better pipelining) and on Node (its zstd decoder cannot follow
+  concatenated frames); Linux uses one concatenated decoder.
 - Streaming extraction: the parser validates entries and keeps 64 async file
   handles in flight. Files up to 256 KiB are handed to a write pool: 2 workers
   on Linux, 4 on macOS, 0 on Windows (batched, transferred ArrayBuffers).

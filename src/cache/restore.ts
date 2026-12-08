@@ -244,7 +244,12 @@ export async function restoreCache(
         }
         const format = detectArchiveFormat(stream.first);
         const framed = isSkippableMagic(stream.first);
-        if (framed && typeof Bun === "undefined") {
+        // macOS pipelines better with one decompressor per frame; on Linux a
+        // single concatenated stream is faster. Node needs frame-aware decoding
+        // because its zstd decoder stops after the first frame.
+        const frameStream =
+            framed && (typeof Bun === "undefined" || process.platform === "darwin");
+        if (frameStream) {
             metrics.start("restore.extract");
             await feedFramedStream(stream.first, stream.rest, extractor);
             const stats = await extractor.finish();
