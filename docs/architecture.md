@@ -83,6 +83,10 @@ For small trees and gzip, a single streaming compressor is used instead.
   target appears and applies directory metadata after linking.
 - Files outside `GITHUB_WORKSPACE` are stored as absolute names (upstream
   stores relative `../..` names; both are accepted on restore).
+- Framed archives written by this action use a fast parser: the 512-byte
+  checksum loop and GNU-only `longname`/`globalPax`/sparse branches are
+  skipped, while PAX `path`/`linkpath` and the normal entry types are still
+  handled. Upstream archives use the full parser.
 - Sparse tar entries are rejected explicitly rather than silently corrupted.
 
 ### Metadata policy
