@@ -4,8 +4,8 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { CompressionMethod } from "../src/constants";
-import { createFramedArchiveStream, parseFrameIndex, isSkippableMagic } from "../src/archive/framed";
-import { feedFramedBuffer, feedFramedStream, tryExtractFramed } from "../src/archive/framedRestore";
+import { createFramedArchiveStream, isSkippableMagic } from "../src/archive/framed";
+import { feedFramedStream } from "../src/archive/framedRestore";
 import { createDecompressor, detectArchiveFormat } from "../src/archive/compression";
 import { TarExtractor } from "../src/archive/reader";
 import { cleanup, tempDir, treeManifest } from "./helpers";
@@ -107,22 +107,8 @@ test("framed archive decompresses to a valid tar and keeps hardlinks", async () 
     enableFragments();
     const archive = await framedArchive(workspace, tree);
 
-    const index = parseFrameIndex(archive);
-    expect(index).toBeDefined();
-    expect(index!.hardlinks.length).toBe(70);
-    expect(index!.stats.files).toBe(70);
-    expect(index!.stats.hardlinks).toBe(70);
     expect(isSkippableMagic(archive)).toBe(true);
     expect(detectArchiveFormat(archive)).toBe("zstd");
-    for (let i = 1; i < index!.frames.length; i++) {
-        expect(index!.frames[i].offset).toBeGreaterThan(index!.frames[i - 1].offset);
-        expect(index!.frames[i].offset).toBeGreaterThan(
-            index!.frames[i - 1].offset + index!.frames[i - 1].length
-        );
-    }
-    // The skippable index frame follows the last tar frame.
-    const last = index!.frames[index!.frames.length - 1];
-    expect(last.offset + last.length).toBeLessThan(archive.byteLength);
 
     const tar = await decompress(archive);
     const out = path.join(workspace, "out");
@@ -142,35 +128,12 @@ test("framed archive decompresses to a valid tar and keeps hardlinks", async () 
     );
 });
 
-test("restores frame fragments in parallel children", async () => {
-    const workspace = await tempDir();
-    dirs.push(workspace);
-    const tree = await makeLinkedTree(workspace);
-    enableFragments();
-    const archive = await framedArchive(workspace, tree);
-    const index = parseFrameIndex(archive)!;
-
-    const out = path.join(workspace, "parallel-out");
-    await mkdir(out);
-    const result = await tryExtractFramed(archive, index, out, [out]);
-    expect(result).toBeDefined();
-    expect(result!.workers).toBeGreaterThanOrEqual(2);
-
-    expect(await treeManifest(path.join(out, "tree"))).toEqual(
-        await treeManifest(tree)
-    );
-    const a = await stat(path.join(out, "tree", "pkg-00", "file.txt"));
-    const b = await stat(path.join(out, "tree", "pkg-35", "link.txt"));
-    expect(a.ino).toBe(b.ino);
-});
-
 test("frame-aware streaming works without concatenated-frame decoding", async () => {
     const workspace = await tempDir();
     dirs.push(workspace);
     const tree = await makeLinkedTree(workspace);
     enableFragments();
     const archive = await framedArchive(workspace, tree);
-    const index = parseFrameIndex(archive)!;
 
     const streamed = path.join(workspace, "stream-out");
     await mkdir(streamed);
@@ -198,20 +161,11 @@ test("frame-aware streaming works without concatenated-frame decoding", async ()
     expect(await treeManifest(path.join(split, "tree"))).toEqual(
         await treeManifest(tree)
     );
-
-    const buffered = path.join(workspace, "buffer-out");
-    await mkdir(buffered);
-    const bufferExtractor = new TarExtractor({ destination: buffered });
-    await feedFramedBuffer(archive, index, bufferExtractor);
-    await bufferExtractor.finish();
-    expect(await treeManifest(path.join(buffered, "tree"))).toEqual(
-        await treeManifest(tree)
-    );
 });
 
-test("plain archives have no frame index", async () => {
-    expect(parseFrameIndex(Buffer.from("not an archive"))).toBeUndefined();
-    expect(parseFrameIndex(Buffer.alloc(128))).toBeUndefined();
+test("skippable detection rejects ordinary data", async () => {
+    expect(isSkippableMagic(Buffer.from("not an archive"))).toBe(false);
+    expect(isSkippableMagic(Buffer.alloc(128))).toBe(false);
 });
 
 test("small trees stay on the single-stream path", async () => {

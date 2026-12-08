@@ -17,12 +17,8 @@ import {
 } from "../archive/compression";
 import { TarExtractor } from "../archive/reader";
 import { allowedRootsForPatterns, workspacePath } from "../archive/paths";
-import { parseFrameIndex, isSkippableMagic } from "../archive/framed";
-import {
-    feedFramedBuffer,
-    feedFramedStream,
-    tryExtractFramed
-} from "../archive/framedRestore";
+import { isSkippableMagic } from "../archive/framed";
+import { feedFramedStream } from "../archive/framedRestore";
 import { detectCompressionMethod } from "./version";
 import {
     getCacheMode,
@@ -141,24 +137,6 @@ async function feedCompressed(
     return { downloadMs, extractMs, decompressMs };
 }
 
-async function readAll(stream: DownloadStream): Promise<Uint8Array> {
-    const chunks: Uint8Array[] = [stream.first];
-    let total = stream.first.byteLength;
-    for await (const chunk of stream.rest) {
-        chunks.push(chunk);
-        total += chunk.byteLength;
-    }
-    if (stream.contentLength !== undefined && total !== stream.contentLength) {
-        throw new Error(
-            `Incomplete download. Expected ${stream.contentLength} bytes, got ${total}`
-        );
-    }
-    if (total === stream.first.byteLength) {
-        return stream.first;
-    }
-    return Buffer.concat(chunks, total);
-}
-
 function logRestoreFailure(error: unknown): void {
     const typed = error as { name?: string; message?: string; statusCode?: number };
     if (
@@ -266,55 +244,9 @@ export async function restoreCache(
         }
         const format = detectArchiveFormat(stream.first);
         const framed = isSkippableMagic(stream.first);
-        const bufferLimit = parseInt(
-            process.env["FAST_CACHE_PARALLEL_RESTORE_MAX"] ?? String(64 * 1024 * 1024),
-            10
-        );
-        if (framed) {
-            if (
-                stream.contentLength !== undefined &&
-                stream.contentLength <= bufferLimit
-            ) {
-                metrics.start("restore.buffer");
-                const buffered = await readAll(stream);
-                metrics.end("restore.buffer", { meta: { bytes: buffered.byteLength } });
-                const index = parseFrameIndex(buffered);
-                if (index) {
-                    metrics.start("restore.frames");
-                    const parallel = await tryExtractFramed(
-                        buffered,
-                        index,
-                        workspace,
-                        allowedRoots
-                    );
-                    if (parallel) {
-                        metrics.end("restore.frames", { meta: { workers: parallel.workers } });
-                        metrics.setMeta("entries", index.stats.entries);
-                        metrics.setMeta("files", index.stats.files);
-                        metrics.setMeta("directories", index.stats.directories);
-                        metrics.setMeta("symlinks", index.stats.symlinks);
-                        metrics.setMeta("hardlinks", index.stats.hardlinks);
-                        metrics.setMeta("restoreFrames", index.frames.length);
-                        core.info("Cache restored successfully");
-                        return entry.cacheKey;
-                    }
-                    metrics.end("restore.frames", { meta: { workers: 0 } });
-                    core.debug("Framed restore unavailable; using sequential frames");
-                }
-                metrics.start("restore.extract");
-                if (index) {
-                    await feedFramedBuffer(buffered, index, extractor);
-                } else {
-                    await feedFramedStream(
-                        buffered,
-                        (async function* (): AsyncGenerator<Uint8Array> {})(),
-                        extractor
-                    );
-                }
-            } else {
-                metrics.start("restore.extract");
-                await feedFramedStream(stream.first, stream.rest, extractor);
-            }
+        if (framed && typeof Bun === "undefined") {
+            metrics.start("restore.extract");
+            await feedFramedStream(stream.first, stream.rest, extractor);
             const stats = await extractor.finish();
             metrics.end("restore.extract", { meta: { format, framed: true } });
             metrics.setMeta("entries", stats.entries);

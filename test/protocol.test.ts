@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import { saveCache } from "../src/cache/save";
 import { restoreCache } from "../src/cache/restore";
-import { parseFrameIndex } from "../src/archive/framed";
+import { isSkippableMagic } from "../src/archive/framed";
 import { cleanup, makeSampleTree, tempDir, treeManifest } from "./helpers";
 
 interface Entry {
@@ -299,15 +299,13 @@ test("v2 framed archive round-trips through parallel restore", async () => {
     const saved = {
         ready: process.env["FAST_CACHE_FRAGMENT_READY"],
         script: process.env["FAST_CACHE_FRAGMENT_SCRIPT"],
-        workers: process.env["FAST_CACHE_PARALLEL_WORKERS"],
-        restoreWorkers: process.env["FAST_CACHE_PARALLEL_RESTORE_WORKERS"]
+        workers: process.env["FAST_CACHE_PARALLEL_WORKERS"]
     };
     process.env["FAST_CACHE_FRAGMENT_READY"] = "1";
     process.env["FAST_CACHE_FRAGMENT_SCRIPT"] = fileURLToPath(
         new URL("../src/cli.ts", import.meta.url)
     );
     process.env["FAST_CACHE_PARALLEL_WORKERS"] = "2";
-    process.env["FAST_CACHE_PARALLEL_RESTORE_WORKERS"] = "2";
     const saveRoot = await tempDir();
     const restoreRoot = await tempDir();
     try {
@@ -342,7 +340,7 @@ test("v2 framed archive round-trips through parallel restore", async () => {
         process.env["GITHUB_WORKSPACE"] = saveRoot;
         await saveCache(["tree"], "framed-key");
         const archive = entries.get("framed-key")!.data;
-        expect(parseFrameIndex(archive)).toBeDefined();
+        expect(isSkippableMagic(archive)).toBe(true);
 
         process.env["GITHUB_WORKSPACE"] = restoreRoot;
         expect(await restoreCache(["tree"], "framed-key")).toBe("framed-key");
@@ -353,8 +351,7 @@ test("v2 framed archive round-trips through parallel restore", async () => {
         for (const [key, value] of Object.entries({
             FAST_CACHE_FRAGMENT_READY: saved.ready,
             FAST_CACHE_FRAGMENT_SCRIPT: saved.script,
-            FAST_CACHE_PARALLEL_WORKERS: saved.workers,
-            FAST_CACHE_PARALLEL_RESTORE_WORKERS: saved.restoreWorkers
+            FAST_CACHE_PARALLEL_WORKERS: saved.workers
         })) {
             if (value === undefined) {
                 delete process.env[key];
