@@ -17,10 +17,15 @@ CPU time, peak RSS, archive size and phase metrics:
 - upload: `uploadRequestMs`, `uploadBytes`
 - restore: `restore.connect`, `restore.extract`, `readWaitMs`,
   `decompressWaitMs`, `extractWriteMs`, `finishMs`
+- framed restore: `restore.buffer`, `restore.frames`
 - download: `download.connect`, `download.stream`, `downloadWaitMs`
 
 Restore is measured from a local archive and through a local HTTP server, so
 network wait, decompression wait and extractor write time are separate.
+`save-ours` writes the production frame-indexed archive on large trees;
+`restore-ours` decodes it as one concatenated stream and `restore-framed` uses
+the per-frame headers and one child per fragment. The framed archive keeps the
+skippable index that makes upstream `unzstd`/tar output unchanged.
 
 ## GitHub-hosted Linux x64 results
 

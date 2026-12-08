@@ -8,31 +8,47 @@ outputs, but replaces the archive pipeline with a streaming implementation.
 
 ### Restore
 
-Every platform streams end-to-end:
+Archives written by this version for a large tree carry a frame index. When the
+compressed archive is at most `FAST_CACHE_PARALLEL_RESTORE_MAX` (default
+64 MiB), it is downloaded once and each tar fragment is extracted by its own
+child process:
 
 ```
-Cache Service metadata (v1 HTTP / v2 Twirp)
+signed download URL
+        │  fetch() body (bounded, index parsed from footer)
+        ▼
+  frame index: fragment offsets, hardlinks, root metadata
         │
-        ▼
-  signed download URL
-        │  fetch() body
-        ▼
-  magic sniff (zstd / gzip / tar)
+        ├─ child 0: zstd frame 0 ─► tar parser ─► subtree 0
+        ├─ child 1: zstd frame 1 ─► tar parser ─► subtree 1
+        ├─ child 2: zstd frame 2 ─► tar parser ─► subtree 2
+        └─ child 3: zstd frame 3 ─► tar parser ─► subtree 3
         │
+  parent applies cross-fragment hardlinks and root metadata
         ▼
-  libzstd or gzip transform
-        │  128 KiB chunks
-        ▼
-  streaming tar parser ──► small-file write pool
-        │
-        ▼
-  workspace, with modes/times/symlinks/hardlinks
+  workspace
 ```
 
-We evaluated splitting a decompressed tar into entry-aligned byte ranges for
-parallel extraction on Linux. On the GitHub-hosted 300k-file fixture it took
-36.2 s versus 9.8 s for streaming, so the path was removed rather than shipped
-as an option.
+Older archives, upstream archives, gzip, and archives above the threshold
+stream end-to-end instead:
+
+```
+fetch ─► magic sniff ─► libzstd/gzip ─► streaming tar parser ─► write pool
+```
+
+The frame index is a zstd *skippable* frame at the end of the archive, with a
+fixed footer pointing at it. Every zstd frame is also preceded by a small
+skippable header carrying its byte length. Skippable frames are ignored by
+normal zstd decoders, so the same bytes remain a valid `cache.tzst` for GNU tar
+and upstream `actions/cache`. Our streaming fallback uses those headers to
+decompress one frame at a time; this matters on Node, whose zstd decoder stops
+after the first concatenated frame.
+
+An earlier experiment split a decompressed tar into entry-aligned byte ranges.
+It took 36.2 s versus 9.8 s for streaming on the 300k-file Linux fixture
+because it paid for a temporary tar and a full serial scan. The framed format
+avoids both: the index is produced at save time and each child sees a
+self-contained tar fragment.
 
 ### Save
 
@@ -40,13 +56,13 @@ as an option.
 glob resolution (Bun.Glob)
         │
         ▼
-  filesystem producer ──► bounded read-ahead queue
-        │                 (sync metadata, async/Bun.file or sync reads)
-        ▼
-  tar encoder (PAX for long paths, hardlink tracking)
-        │  256 KiB batches
-        ▼
-  streaming zstd/gzip
+  top-level children split into contiguous groups
+        │
+        ├─ child 0: walk/read/encode ─► zstd frame 0
+        ├─ child 1: walk/read/encode ─► zstd frame 1
+        └─ child 2: walk/read/encode ─► zstd frame 2
+        │
+  parent: marker, root frame, fragment frames, hardlink tail, skippable index
         │
         ▼
   v2 Azure block upload (block list) or v1 PATCH chunks
@@ -55,9 +71,11 @@ glob resolution (Bun.Glob)
   FinalizeCacheEntryUpload (v2) / commit (v1)
 ```
 
-Compression and upload overlap. v2 uploads blocks while the tar is still being
-generated; v1 uses ranged PATCH requests. The archive size is not needed until
-finalize/commit.
+Each frame is preceded by a skippable byte-length header so restore can split
+the stream without scanning a decompressed tar. Compression and upload
+overlap. v2 uploads blocks while frames are still being generated; v1 uses
+ranged PATCH requests. The archive size is not needed until finalize/commit.
+For small trees and gzip, a single streaming compressor is used instead.
 
 ## Compatibility
 
@@ -69,7 +87,7 @@ finalize/commit.
 | Service | v2 Twirp (`GetCacheEntryDownloadURL`, `CreateCacheEntry`, `FinalizeCacheEntryUpload`) and v1 `_apis/artifactcache` on GHES |
 | Version hash | identical component order: paths, compression method, `windows-only`, salt `1.0` |
 | Compression | zstd (default when upstream would choose it) and gzip; archive format is sniffed on restore |
-| Archive format | POSIX ustar + PAX, GNU longname/longlink; reads upstream GNU tar `--posix` archives and writes archives GNU/BSD tar can read |
+| Archive format | POSIX ustar + PAX, GNU longname/longlink; reads upstream GNU tar `--posix` archives and writes archives GNU/BSD tar can read. Large zstd archives are concatenated frames plus a skippable index, which `unzstd`/`tar` ignore |
 | Restore lifecycle | primary key, ordered restore keys, exact-match output, lookup-only, fail-on-cache-miss |
 | Save lifecycle | post step skips an exact primary hit; reservation/finalize failures are non-fatal |
 | Cache mode | `ACTIONS_CACHE_MODE` read/write gating |
@@ -85,7 +103,9 @@ finalize/commit.
 - Hardlinks are tracked per `dev:ino`. In fragment mode, a link whose target is
   written by a later fragment is emitted after all fragments so tar never sees
   a forward reference; the extractor also defers unresolved links until the
-  target appears.
+  target appears. Parallel restore creates those links in the parent and
+  re-applies the mtime of each link's parent directory, since adding an entry
+  would otherwise reset it.
 - Files outside `GITHUB_WORKSPACE` are stored as absolute names (upstream
   stores relative `../..` names; both are accepted on restore).
 - Sparse tar entries are rejected explicitly rather than silently corrupted.
@@ -112,19 +132,24 @@ finalize/commit.
   `FAST_CACHE_PARALLEL_MIN_CHILDREN` (default 64) top-level entries, it uses
   one pass with synchronous small-file reads on Linux and `Bun.file` read-ahead
   on macOS/Windows. Above the threshold, top-level children are split into
-  contiguous groups; child processes write tar fragments (no end blocks) and
-  the parent concatenates them in order. A pre-walk records `dev:ino` for
-  hardlinked files into a shared map so links can cross fragments; deferred
-  links are appended after the fragments.
-  `FAST_CACHE_PARALLEL_SAVE=0` disables fragment mode.
-- Fragment mode uses temporary tar fragments under `TMPDIR`; total temporary
-  bytes are the uncompressed tar size. Trees with very large files usually
-  have few top-level children and stay on the single-pass path.
-- Extract: the parser validates entries and keeps 64 async file handles in
-  flight. Files up to 256 KiB are handed to a write pool: 2 workers on Linux,
-  4 on macOS, 0 on Windows (batched, transferred ArrayBuffers). Larger files
-  use async handles and are flushed every 4 MiB. A global 128 MiB budget
-  applies backpressure to the decompressor. `FAST_CACHE_WRITE_WORKERS`
+  contiguous groups; child processes write independently compressed zstd
+  frames. A pre-walk records `dev:ino` for hardlinked files into a shared map
+  so links can cross fragments; deferred links are appended after the
+  fragments. `FAST_CACHE_PARALLEL_SAVE=0` disables fragment mode.
+- Frame mode keeps only compressed fragments under `TMPDIR` (not the
+  uncompressed tar). Trees with very large files usually have few top-level
+  children and stay on the single-pass path.
+- Restore of a frame-indexed archive at or below
+  `FAST_CACHE_PARALLEL_RESTORE_MAX` bytes (default 64 MiB) runs one child per
+  fragment; `FAST_CACHE_PARALLEL_RESTORE_WORKERS` overrides the count. Each
+  child uses the synchronous small-file path, so four children do not each
+  start a worker pool. Larger or older archives stream through the single
+  parser.
+- Streaming extraction: the parser validates entries and keeps 64 async file
+  handles in flight. Files up to 256 KiB are handed to a write pool: 2 workers
+  on Linux, 4 on macOS, 0 on Windows (batched, transferred ArrayBuffers).
+  Larger files use async handles and are flushed every 4 MiB. A global 128 MiB
+  budget applies backpressure to the decompressor. `FAST_CACHE_WRITE_WORKERS`
   overrides the count.
 - zstd uses Bun's libzstd binding (`node:zlib` streaming), with worker threads
   requested via `ZSTD_c_nbWorkers`.

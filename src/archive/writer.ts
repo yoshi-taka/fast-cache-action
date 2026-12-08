@@ -11,6 +11,7 @@
  * temporary tar, no child process.
  */
 import { createReadStream, lstatSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import type { Stats } from "node:fs";
 import { spawn } from "node:child_process";
 import { cpus, tmpdir } from "node:os";
 import { readFile } from "node:fs/promises";
@@ -118,7 +119,7 @@ class AsyncQueue<T> {
     }
 }
 
-function toArchiveName(absolute: string, workspace: string): string {
+export function toArchiveName(absolute: string, workspace: string): string {
     const relative = path.relative(workspace, absolute);
     let name = relative === "" ? "." : relative;
     if (name.startsWith(`..${path.sep}`) || name === "..") {
@@ -130,7 +131,7 @@ function toArchiveName(absolute: string, workspace: string): string {
     return name.split(path.sep).join("/");
 }
 
-function mtimeOf(stat: { mtimeMs: number }): number {
+export function mtimeOf(stat: { mtimeMs: number }): number {
     return Math.floor(stat.mtimeMs / 1000);
 }
 
@@ -775,7 +776,7 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
  */
 
 /** Pre-walk only hardlinked files. Used to keep hardlinks intact across fragments. */
-function collectHardlinks(root: string, workspace: string): Map<string, string> {
+export function collectHardlinks(root: string, workspace: string): Map<string, string> {
     const map = new Map<string, string>();
     const stack = [root];
     while (stack.length > 0) {
@@ -809,33 +810,88 @@ function collectHardlinks(root: string, workspace: string): Map<string, string> 
     return map;
 }
 
-export async function* createParallelTarStream(
-    options: TarCreateOptions
-): AsyncGenerator<Uint8Array> {
+export interface FragmentSidecar {
+    deferred: TarEntry[];
+    stats: TarCreateStats;
+    dirs: DirMetadata[];
+}
+
+export interface DirMetadata {
+    name: string;
+    mode: number;
+    mtime: number;
+}
+
+function emptyStats(): TarCreateStats {
+    return {
+        entries: 0,
+        files: 0,
+        directories: 0,
+        symlinks: 0,
+        hardlinks: 0,
+        uncompressedBytes: 0
+    };
+}
+
+export function readFragmentSidecar(file: string): FragmentSidecar {
+    try {
+        const value = JSON.parse(readFileSync(file, "utf8")) as
+            | FragmentSidecar
+            | TarEntry[];
+        if (Array.isArray(value)) {
+            return { deferred: value, stats: emptyStats(), dirs: [] };
+        }
+        return {
+            deferred: value.deferred ?? [],
+            stats: value.stats ?? emptyStats(),
+            dirs: value.dirs ?? []
+        };
+    } catch {
+        return { deferred: [], stats: emptyStats(), dirs: [] };
+    }
+}
+
+export function addStats(total: TarCreateStats, part: TarCreateStats): void {
+    total.entries += part.entries;
+    total.files += part.files;
+    total.directories += part.directories;
+    total.symlinks += part.symlinks;
+    total.hardlinks += part.hardlinks;
+    total.uncompressedBytes += part.uncompressedBytes;
+}
+
+export interface ParallelPlan {
+    root: string;
+    rootStat: Stats;
+    children: string[];
+    groups: string[][];
+    hardlinks: Map<string, string>;
+}
+
+/** Decide whether the tree is large enough for parallel fragments. */
+export function planParallelFragments(options: TarCreateOptions): ParallelPlan | null {
     const root = options.roots[0];
-    const ready = process.env["FAST_CACHE_FRAGMENT_READY"] === "1";
-    if (!ready) {
-        yield* createIterativeTarStream(options);
-        return;
+    if (process.env["FAST_CACHE_FRAGMENT_READY"] !== "1") {
+        return null;
+    }
+    if (process.env["FAST_CACHE_PARALLEL_SAVE"] === "0") {
+        return null;
     }
     if (
         !root ||
         (process.platform !== "linux" && process.platform !== "darwin") ||
         options.roots.length !== 1
     ) {
-        yield* createIterativeTarStream(options);
-        return;
+        return null;
     }
-    let stat;
+    let stat: Stats;
     try {
         stat = lstatSync(root);
     } catch {
-        yield* createIterativeTarStream(options);
-        return;
+        return null;
     }
     if (!stat.isDirectory()) {
-        yield* createIterativeTarStream(options);
-        return;
+        return null;
     }
     const children = readdirSync(root).sort();
     const minChildren = Math.max(2, parseInt(process.env["FAST_CACHE_PARALLEL_MIN_CHILDREN"] ?? "64", 10));
@@ -846,12 +902,33 @@ export async function* createParallelTarStream(
         children.length
     );
     if (children.length < minChildren || workers < 2) {
+        return null;
+    }
+    const groupSize = Math.ceil(children.length / workers);
+    const groups: string[][] = [];
+    for (let i = 0; i < children.length; i += groupSize) {
+        groups.push(children.slice(i, i + groupSize).map(child => path.join(root, child)));
+    }
+    return {
+        root,
+        rootStat: stat,
+        children,
+        groups,
+        hardlinks: collectHardlinks(root, options.workspace)
+    };
+}
+
+export async function* createParallelTarStream(
+    options: TarCreateOptions
+): AsyncGenerator<Uint8Array> {
+    const plan = planParallelFragments(options);
+    if (!plan) {
         yield* createIterativeTarStream(options);
         return;
     }
+    const { root, rootStat: stat, groups, hardlinks } = plan;
 
     const tmp = mkdtempSync(path.join(tmpdir(), "fast-cache-frag-"));
-    const hardlinks = collectHardlinks(root, options.workspace);
     let hardlinkFile = "";
     if (hardlinks.size > 0) {
         hardlinkFile = path.join(tmp, "hardlinks.tsv");
@@ -860,11 +937,6 @@ export async function* createParallelTarStream(
             lines.push(inode, name);
         }
         writeFileSync(hardlinkFile, `${lines.join("\0")}\0`);
-    }
-    const groupSize = Math.ceil(children.length / workers);
-    const groups: string[][] = [];
-    for (let i = 0; i < children.length; i += groupSize) {
-        groups.push(children.slice(i, i + groupSize).map(child => path.join(root, child)));
     }
 
     const script = process.env["FAST_CACHE_FRAGMENT_SCRIPT"] || "";
@@ -933,14 +1005,11 @@ export async function* createParallelTarStream(
         // Hardlinks are emitted only now, so every link target has already
         // appeared in the archive. GNU tar refuses forward references.
         let deferredHardlinks = 0;
+        const totalStats = emptyStats();
         for (const item of childrenProcs) {
-            let entries: TarEntry[] = [];
-            try {
-                entries = JSON.parse(readFileSync(item.sidecar, "utf8")) as TarEntry[];
-            } catch {
-                // No sidecar means the fragment had no deferred links.
-            }
-            for (const entry of entries) {
+            const sidecar = readFragmentSidecar(item.sidecar);
+            addStats(totalStats, sidecar.stats);
+            for (const entry of sidecar.deferred) {
                 const linkEncoded = encodeEntry(entry, {
                     paxPrefix: path.basename(entry.name) || "entry"
                 });
@@ -952,19 +1021,15 @@ export async function* createParallelTarStream(
                 options.onEntry?.(entry);
             }
         }
+        totalStats.entries += deferredHardlinks + 1;
+        totalStats.hardlinks += deferredHardlinks;
+        totalStats.directories += 1;
         if (options.emitEnd !== false) {
             yield TAR_END;
         }
         metrics.setMeta("parallelFragments", groups.length);
         metrics.setMeta("deferredHardlinks", deferredHardlinks);
-        options.onStats?.({
-            entries: 0,
-            files: 0,
-            directories: 0,
-            symlinks: 0,
-            hardlinks: deferredHardlinks,
-            uncompressedBytes: 0
-        });
+        options.onStats?.(totalStats);
     } finally {
         for (const item of childrenProcs) {
             if (item.child.exitCode === null) {

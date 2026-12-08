@@ -7,6 +7,8 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createArchiveStream } from "../src/archive/writer";
+import { createFramedArchiveStream, parseFrameIndex } from "../src/archive/framed";
+import { tryExtractFramed } from "../src/archive/framedRestore";
 import { compressIterable, createDecompressor, waitForDrain } from "../src/archive/compression";
 import { TarExtractor } from "../src/archive/reader";
 import { resolvePaths } from "../src/archive/paths";
@@ -47,13 +49,19 @@ async function writeAll(iterable: AsyncIterable<Uint8Array>, file: string): Prom
 async function saveOurs(workspace: string, archive: string, method: CompressionMethod): Promise<void> {
     const roots = (await resolvePaths(["tree"], workspace)).roots;
     metrics.start("save.pack");
-    const source = createArchiveStream({ workspace, roots });
-    const compressed = compressIterable(source, method, bytes => metrics.addBytes("archive.uncompressed", bytes));
+    const options = { workspace, roots };
+    const framed = createFramedArchiveStream(options, method);
+    const source = framed ?? compressIterable(
+        createArchiveStream(options),
+        method,
+        bytes => metrics.addBytes("archive.uncompressed", bytes)
+    );
     metrics.start("save.write");
     try {
-        const size = await writeAll(compressed, archive);
+        const size = await writeAll(source, archive);
         metrics.end("save.write", { bytes: size });
         metrics.setMeta("archiveBytes", size);
+        metrics.setMeta("framedArchive", !!framed);
     } finally {
         metrics.end("save.pack");
     }
@@ -121,6 +129,24 @@ async function restoreOurs(workspace: string, archive: string, format: "zstd" | 
     metrics.setMeta("files", stats.files);
     metrics.setMeta("bufferPeak", stats.maxBufferedBytes);
     metrics.setMeta("maxActiveFiles", stats.maxActiveFiles);
+}
+
+async function restoreFramed(workspace: string, archive: string): Promise<void> {
+    const data = await readFile(archive);
+    const index = parseFrameIndex(data);
+    if (!index) {
+        throw new Error("archive has no frame index");
+    }
+    const destination = path.join(workspace, "out");
+    await mkdir(destination, { recursive: true });
+    metrics.start("restore.frames");
+    const result = await tryExtractFramed(data, index, destination, [destination]);
+    metrics.end("restore.frames", { meta: { workers: result?.workers ?? 0 } });
+    if (!result) {
+        throw new Error("framed restore failed");
+    }
+    metrics.setMeta("entries", index.stats.entries);
+    metrics.setMeta("files", index.stats.files);
 }
 
 async function saveHttp(workspace: string): Promise<void> {
@@ -227,6 +253,9 @@ try {
             break;
         case "restore-ours":
             await restoreOurs(workspace, archive, method === CompressionMethod.Gzip ? "gzip" : "zstd");
+            break;
+        case "restore-framed":
+            await restoreFramed(workspace, archive);
             break;
         case "download-ours":
             await downloadOurs(workspace, archive, method === CompressionMethod.Gzip ? "gzip" : "zstd");

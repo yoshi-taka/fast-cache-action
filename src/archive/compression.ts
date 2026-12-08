@@ -19,6 +19,17 @@ export function detectArchiveFormat(prefix: Uint8Array): ArchiveFormat {
         if (prefix[0] === 0x28 && prefix[1] === 0xb5 && prefix[2] === 0x2f && prefix[3] === 0xfd) {
             return "zstd";
         }
+        // A zstd skippable frame (used by our frame marker) still belongs to a
+        // zstd stream; libzstd ignores it.
+        if (
+            prefix[0] >= 0x50 &&
+            prefix[0] <= 0x5f &&
+            prefix[1] === 0x2a &&
+            prefix[2] === 0x4d &&
+            prefix[3] === 0x18
+        ) {
+            return "zstd";
+        }
         if (prefix[0] === 0x1f && prefix[1] === 0x8b) {
             return "gzip";
         }
@@ -45,8 +56,12 @@ export function createCompressor(
         return createGzip({ level: clampGzipLevel(level) });
     }
     // Upstream uses zstdmt (multi-threaded) with level 3. node:zlib maps to the
-    // same libzstd, and Bun enables workers when requested.
-    const workers = Math.max(0, Math.min(8, cpus().length - 1));
+    // same libzstd, and Bun enables workers when requested. Fragment workers
+    // set FAST_CACHE_ZSTD_WORKERS=0 so N children do not each spawn N threads.
+    const workersEnv = process.env["FAST_CACHE_ZSTD_WORKERS"];
+    const workers = workersEnv !== undefined
+        ? Math.max(0, parseInt(workersEnv, 10) || 0)
+        : Math.max(0, Math.min(8, cpus().length - 1));
     const opts: Record<string, unknown> = { level: level ?? 3 };
     if (workers > 0) {
         opts.params = { [zlibConstants.ZSTD_c_nbWorkers]: workers };

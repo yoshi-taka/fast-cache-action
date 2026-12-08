@@ -1,6 +1,15 @@
 import { modeFromArgv, runMain } from "./main";
 
 async function main(): Promise<void> {
+    const frameIndex = process.argv.indexOf("--extract-frame");
+    if (frameIndex >= 0) {
+        const file = process.argv[frameIndex + 1];
+        const destination = process.argv[frameIndex + 2];
+        const roots = JSON.parse(process.env["FAST_CACHE_ALLOWED_ROOTS"] || "[]") as string[];
+        const { extractFrame } = await import("./archive/framedRestore");
+        await extractFrame(file, destination, roots);
+        return;
+    }
     const fragmentIndex = process.argv.indexOf("--write-fragment");
     if (fragmentIndex >= 0) {
         const output = process.argv[fragmentIndex + 1];
