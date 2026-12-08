@@ -120,9 +120,11 @@ For small trees and gzip, a single streaming compressor is used instead.
 - Streaming extraction: the parser validates entries and keeps 64 async file
   handles in flight. Files up to 256 KiB are handed to a write pool: 2 workers
   on Linux, 4 on macOS, 0 on Windows (batched, transferred ArrayBuffers).
-  Larger files use async handles and are flushed every 4 MiB. A global 128 MiB
-  budget applies backpressure to the decompressor. `FAST_CACHE_WRITE_WORKERS`
-  overrides the count.
+  Workers use one `writeFileSync` with `wx` (never follows a symlink), then
+  `chmod` only for special bits and `utimesSync`. Larger files use async
+  handles and are flushed every 4 MiB. A global 128 MiB budget applies
+  backpressure to the decompressor. `FAST_CACHE_WRITE_WORKERS` overrides the
+  count.
 - zstd uses Bun's libzstd binding (`node:zlib` streaming), with worker threads
   requested via `ZSTD_c_nbWorkers`.
 - A full GC every 10,000 extracted files keeps RSS bounded on million-file
