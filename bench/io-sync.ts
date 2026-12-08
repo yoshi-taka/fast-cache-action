@@ -9,17 +9,29 @@ import { Worker } from "node:worker_threads";
 const WORKER_CODE = `
 const { parentPort } = require("node:worker_threads");
 const fs = require("node:fs");
-parentPort.on("message", ({ paths, dataSize, mtime }) => {
+parentPort.on("message", ({ paths, dataSize, mtime, skipMtime, phased }) => {
     const data = Buffer.alloc(dataSize, 0x78);
     const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL |
         (fs.constants.O_NOFOLLOW || 0);
-    for (const target of paths) {
-        const fd = fs.openSync(target, flags, 0o644);
-        try {
-            fs.writeSync(fd, data, 0, data.length);
-            fs.futimesSync(fd, mtime, mtime);
-        } finally {
-            fs.closeSync(fd);
+    if (phased) {
+        const batch = 256;
+        for (let i = 0; i < paths.length; i += batch) {
+            const fds = [];
+            const end = Math.min(i + batch, paths.length);
+            for (let j = i; j < end; j++) fds.push(fs.openSync(paths[j], flags, 0o644));
+            for (const fd of fds) fs.writeSync(fd, data, 0, data.length);
+            if (!skipMtime) for (const fd of fds) fs.futimesSync(fd, mtime, mtime);
+            for (const fd of fds) fs.closeSync(fd);
+        }
+    } else {
+        for (const target of paths) {
+            const fd = fs.openSync(target, flags, 0o644);
+            try {
+                fs.writeSync(fd, data, 0, data.length);
+                if (!skipMtime) fs.futimesSync(fd, mtime, mtime);
+            } finally {
+                fs.closeSync(fd);
+            }
         }
     }
     parentPort.postMessage({ ok: true });
@@ -36,6 +48,8 @@ const files = parseInt(arg("files", "300000"), 10);
 const dirs = parseInt(arg("dirs", "15000"), 10);
 const workers = Math.max(1, parseInt(arg("workers", "2"), 10));
 const dataSize = parseInt(arg("data-size", "300"), 10);
+const skipMtime = process.argv.includes("--skip-mtime");
+const phased = process.argv.includes("--phased");
 const mtime = 1704164645;
 
 const pkgCount = 256;
@@ -66,7 +80,7 @@ await Promise.all(
         return new Promise<void>((resolve, reject) => {
             worker.once("message", () => resolve());
             worker.once("error", reject);
-            worker.postMessage({ paths: slice, dataSize, mtime });
+            worker.postMessage({ paths: slice, dataSize, mtime, skipMtime, phased });
         });
     })
 );
@@ -74,7 +88,7 @@ const elapsed = performance.now() - started;
 await Promise.all(pool.map(worker => worker.terminate()));
 console.log(
     JSON.stringify({
-        mode: "bun-sync",
+        mode: `bun-sync${skipMtime ? "-nomtime" : ""}${phased ? "-phased" : ""}`,
         workers,
         files,
         dirs: totalModules,
