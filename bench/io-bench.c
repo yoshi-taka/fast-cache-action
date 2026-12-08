@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -46,6 +47,7 @@ struct worker {
     int start;
     int count;
     int data_size;
+    int skip_mtime;
     struct open_how how;
 };
 
@@ -65,7 +67,7 @@ static void *sync_worker(void *opaque) {
         if (written != w->data_size) {
             die("write");
         }
-        if (futimens(fd, file_times) != 0) {
+        if (!w->skip_mtime && futimens(fd, file_times) != 0) {
             die("futimens");
         }
         if (close(fd) != 0) {
@@ -158,7 +160,7 @@ static void *uring_worker(void *opaque) {
         }
 
         for (int j = 0; j < count; j++) {
-            if (futimens(fds[j], file_times) != 0) {
+            if (!w->skip_mtime && futimens(fds[j], file_times) != 0) {
                 die("futimens");
             }
             struct io_uring_sqe *sqe = io_uring_get_sqe(&ring);
@@ -193,6 +195,94 @@ static void *uring_worker(void *opaque) {
     return NULL;
 }
 
+static void *sync_phased_worker(void *opaque) {
+    struct worker *w = opaque;
+    char *data = malloc((size_t)w->data_size);
+    int *fds = calloc(BATCH, sizeof(int));
+    if (!data || !fds) {
+        die("malloc phased");
+    }
+    memset(data, 'x', (size_t)w->data_size);
+    for (int start = w->start; start < w->start + w->count; start += BATCH) {
+        int count = w->start + w->count - start;
+        if (count > BATCH) {
+            count = BATCH;
+        }
+        for (int j = 0; j < count; j++) {
+            fds[j] = openat(w->rootfd, w->paths[start + j], w->how.flags, w->how.mode);
+            if (fds[j] < 0) {
+                die("openat phased");
+            }
+        }
+        for (int j = 0; j < count; j++) {
+            if (write(fds[j], data, (size_t)w->data_size) != w->data_size) {
+                die("write phased");
+            }
+        }
+        if (!w->skip_mtime) {
+            for (int j = 0; j < count; j++) {
+                if (futimens(fds[j], file_times) != 0) {
+                    die("futimens phased");
+                }
+            }
+        }
+        for (int j = 0; j < count; j++) {
+            if (close(fds[j]) != 0) {
+                die("close phased");
+            }
+        }
+    }
+    free(data);
+    free(fds);
+    return NULL;
+}
+
+static void *sync_close_range_worker(void *opaque) {
+    struct worker *w = opaque;
+    char *data = malloc((size_t)w->data_size);
+    int *fds = calloc(BATCH, sizeof(int));
+    if (!data || !fds) {
+        die("malloc close_range");
+    }
+    memset(data, 'x', (size_t)w->data_size);
+    for (int start = w->start; start < w->start + w->count; start += BATCH) {
+        int count = w->start + w->count - start;
+        if (count > BATCH) {
+            count = BATCH;
+        }
+        for (int j = 0; j < count; j++) {
+            fds[j] = openat(w->rootfd, w->paths[start + j], w->how.flags, w->how.mode);
+            if (fds[j] < 0) {
+                die("openat close_range");
+            }
+        }
+        for (int j = 0; j < count; j++) {
+            if (write(fds[j], data, (size_t)w->data_size) != w->data_size) {
+                die("write close_range");
+            }
+        }
+        for (int j = 0; j < count; j++) {
+            if (futimens(fds[j], file_times) != 0) {
+                die("futimens close_range");
+            }
+        }
+        if (fds[count - 1] == fds[0] + count - 1) {
+            if (syscall(SYS_close_range, fds[0], fds[count - 1], 0) != 0) {
+                die("close_range");
+            }
+        } else {
+            for (int j = 0; j < count; j++) {
+                if (close(fds[j]) != 0) {
+                    die("close fallback");
+                }
+            }
+        }
+    }
+    free(data);
+    free(fds);
+    return NULL;
+}
+
 int main(int argc, char **argv) {
     const char *mode = "sync";
     const char *root = "/tmp/io-bench-tree";
@@ -217,6 +307,19 @@ int main(int argc, char **argv) {
     }
     if (threads < 1) {
         threads = 1;
+    }
+    int skip_mtime =
+        strcmp(mode, "sync-nomtime") == 0 || strcmp(mode, "uring-nomtime") == 0;
+    int phased = strcmp(mode, "sync-phased") == 0;
+    int close_range = strcmp(mode, "sync-close-range") == 0;
+    int uring = strcmp(mode, "uring") == 0 || strcmp(mode, "uring-nomtime") == 0;
+    if (!(strcmp(mode, "sync") == 0 || skip_mtime || phased || close_range || uring)) {
+        fprintf(stderr, "unknown mode: %s\n", mode);
+        return 2;
+    }
+    if (close_range && threads != 1) {
+        fprintf(stderr, "close-range mode requires --threads 1 (fds are process-wide)\n");
+        return 2;
     }
 
     int modules_per_pkg = (dirs + PKG_COUNT - 1) / PKG_COUNT;
@@ -284,6 +387,7 @@ int main(int argc, char **argv) {
             .start = offset,
             .count = count,
             .data_size = data_size,
+            .skip_mtime = skip_mtime,
             .how = how,
         };
         offset += count;
@@ -291,10 +395,13 @@ int main(int argc, char **argv) {
 
     double started = now_ms();
     for (int t = 0; t < threads; t++) {
-        void *(*fn)(void *) = strcmp(mode, "uring") == 0 ? uring_worker : sync_worker;
-        if (strcmp(mode, "sync") != 0 && strcmp(mode, "uring") != 0) {
-            fprintf(stderr, "unknown mode: %s\n", mode);
-            return 2;
+        void *(*fn)(void *) = sync_worker;
+        if (uring) {
+            fn = uring_worker;
+        } else if (close_range) {
+            fn = sync_close_range_worker;
+        } else if (phased) {
+            fn = sync_phased_worker;
         }
         int ret = pthread_create(&ids[t], NULL, fn, &workers[t]);
         if (ret != 0) {
