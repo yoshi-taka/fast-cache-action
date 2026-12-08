@@ -130,9 +130,9 @@ export function normalizeAllowedRoot(root: string): string {
     return resolved;
 }
 
-export function isUnderRoot(target: string, root: string): boolean {
-    let normalizedTarget = path.resolve(target);
-    let normalizedRoot = path.resolve(root);
+function isUnderNormalized(target: string, root: string): boolean {
+    let normalizedTarget = target;
+    let normalizedRoot = root;
     if (isWindows()) {
         normalizedTarget = normalizedTarget.toLowerCase();
         normalizedRoot = normalizedRoot.toLowerCase();
@@ -140,7 +140,9 @@ export function isUnderRoot(target: string, root: string): boolean {
     if (normalizedTarget === normalizedRoot) {
         return true;
     }
-    const withSep = normalizedRoot.endsWith(path.sep) ? normalizedRoot : `${normalizedRoot}${path.sep}`;
+    const withSep = normalizedRoot.endsWith(path.sep)
+        ? normalizedRoot
+        : `${normalizedRoot}${path.sep}`;
     return normalizedTarget.startsWith(withSep);
 }
 
@@ -183,6 +185,8 @@ export class TarExtractor {
     private firstError: Error | undefined;
 
     private readonly dirSafe = new Set<string>();
+    private lastDir = "";
+    private lastDirSync = "";
     private readonly dirPromises = new Map<string, Promise<void>>();
     private readonly symlinkParents = new Set<string>();
     private canonicalRootsPromise: Promise<string[]> | undefined;
@@ -243,18 +247,18 @@ export class TarExtractor {
                   : 0;
     }
 
-    private checkAllowed(target: string, entryName: string): void {
+    private checkAllowedResolved(target: string, entryName: string): void {
         if (target.includes("\0")) {
             throw new ArchiveError(`Tar entry contains a NUL byte: ${JSON.stringify(entryName)}`);
         }
         if (isWindows()) {
             if (/^[a-zA-Z]:/.test(entryName) || entryName.startsWith("//") || entryName.startsWith("\\\\")) {
-                if (!this.allowedRoots.some(root => isUnderRoot(target, root))) {
+                if (!this.allowedRoots.some(root => isUnderNormalized(target, root))) {
                     throw new ArchiveError(`Tar entry escapes allowed roots: ${entryName}`);
                 }
             }
         }
-        if (!this.allowedRoots.some(root => isUnderRoot(target, root))) {
+        if (!this.allowedRoots.some(root => isUnderNormalized(target, root))) {
             throw new ArchiveError(`Tar entry escapes allowed roots: ${entryName}`);
         }
     }
@@ -270,9 +274,9 @@ export class TarExtractor {
         const target = path.isAbsolute(normalized)
             ? path.normalize(normalized)
             : path.resolve(this.destination, normalized);
-        this.checkAllowed(target, entryName);
+        this.checkAllowedResolved(target, entryName);
         for (const blocked of this.blockedSymlinks) {
-            if (target !== blocked && isUnderRoot(target, blocked)) {
+            if (target !== blocked && isUnderNormalized(target, blocked)) {
                 throw new ArchiveError(`Tar entry is below an archive symlink: ${entryName}`);
             }
         }
@@ -286,11 +290,11 @@ export class TarExtractor {
      * boundary must not be symlinks that escape it.
      */
     private isBoundaryOrAncestor(dir: string): boolean {
-        if (isUnderRoot(this.destination, dir)) {
+        if (isUnderNormalized(this.destination, dir)) {
             return true;
         }
         for (const root of this.allowedRoots) {
-            if (isUnderRoot(root, dir)) {
+            if (isUnderNormalized(root, dir)) {
                 return true;
             }
         }
@@ -328,12 +332,17 @@ export class TarExtractor {
     }
 
     private ensureDirSync(dir: string): void {
+        if (dir === this.lastDirSync) {
+            return;
+        }
         const normalized = path.resolve(dir);
         if (this.dirSafe.has(normalized)) {
+            this.lastDirSync = dir;
             return;
         }
         if (normalized === path.parse(normalized).root) {
             this.dirSafe.add(normalized);
+            this.lastDirSync = dir;
             return;
         }
         if (this.symlinkParents.has(normalized)) {
@@ -355,7 +364,7 @@ export class TarExtractor {
         if (stat.isSymbolicLink()) {
             if (!this.isBoundaryOrAncestor(normalized)) {
                 const real = realpathSync(normalized);
-                if (!this.canonicalRootsSync().some(root => isUnderRoot(real, root))) {
+                if (!this.canonicalRootsSync().some(root => isUnderNormalized(real, root))) {
                     throw new ArchiveError(
                         `Directory symlink points outside allowed roots: ${normalized}`
                     );
@@ -365,15 +374,21 @@ export class TarExtractor {
             throw new ArchiveError(`Expected a directory at ${normalized}`);
         }
         this.dirSafe.add(normalized);
+        this.lastDirSync = dir;
     }
 
     private async ensureDir(dir: string): Promise<void> {
+        if (dir === this.lastDir) {
+            return;
+        }
         const normalized = path.resolve(dir);
         if (this.dirSafe.has(normalized)) {
+            this.lastDir = dir;
             return;
         }
         if (normalized === path.parse(normalized).root) {
             this.dirSafe.add(normalized);
+            this.lastDir = dir;
             return;
         }
         if (this.symlinkParents.has(normalized)) {
@@ -401,7 +416,7 @@ export class TarExtractor {
                 if (!this.isBoundaryOrAncestor(normalized)) {
                     const real = await realpath(normalized);
                     const canonical = await this.canonicalRoots();
-                    if (!canonical.some(root => isUnderRoot(real, root))) {
+                    if (!canonical.some(root => isUnderNormalized(real, root))) {
                         throw new ArchiveError(
                             `Directory symlink points outside allowed roots: ${normalized}`
                         );
@@ -411,6 +426,7 @@ export class TarExtractor {
                 throw new ArchiveError(`Expected a directory at ${normalized}`);
             }
             this.dirSafe.add(normalized);
+            this.lastDir = dir;
         })();
         this.dirPromises.set(normalized, promise);
         try {
