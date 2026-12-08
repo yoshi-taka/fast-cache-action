@@ -294,18 +294,20 @@ test("cache-mode none disables both directions", async () => {
     await cleanup(root);
 });
 
-test("v2 framed archive round-trips through parallel restore", async () => {
+test("v2 framed archive round-trips through frame-aware restore", async () => {
     process.env["ACTIONS_CACHE_SERVICE_V2"] = "1";
     const saved = {
         ready: process.env["FAST_CACHE_FRAGMENT_READY"],
         script: process.env["FAST_CACHE_FRAGMENT_SCRIPT"],
-        workers: process.env["FAST_CACHE_PARALLEL_WORKERS"]
+        workers: process.env["FAST_CACHE_PARALLEL_WORKERS"],
+        compression: process.env["FAST_CACHE_COMPRESSION"]
     };
     process.env["FAST_CACHE_FRAGMENT_READY"] = "1";
     process.env["FAST_CACHE_FRAGMENT_SCRIPT"] = fileURLToPath(
         new URL("../src/cli.ts", import.meta.url)
     );
     process.env["FAST_CACHE_PARALLEL_WORKERS"] = "2";
+    process.env["FAST_CACHE_COMPRESSION"] = "zstd";
     const saveRoot = await tempDir();
     const restoreRoot = await tempDir();
     try {
@@ -351,7 +353,8 @@ test("v2 framed archive round-trips through parallel restore", async () => {
         for (const [key, value] of Object.entries({
             FAST_CACHE_FRAGMENT_READY: saved.ready,
             FAST_CACHE_FRAGMENT_SCRIPT: saved.script,
-            FAST_CACHE_PARALLEL_WORKERS: saved.workers
+            FAST_CACHE_PARALLEL_WORKERS: saved.workers,
+            FAST_CACHE_COMPRESSION: saved.compression
         })) {
             if (value === undefined) {
                 delete process.env[key];
