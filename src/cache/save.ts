@@ -8,6 +8,7 @@ import { CacheFileSizeLimit, CompressionMethod } from "../constants";
 import { ValidationError } from "../errors";
 import * as metrics from "../metrics";
 import { createArchiveStream, type TarCreateStats } from "../archive/writer";
+import { createFramedArchiveStream } from "../archive/framed";
 import { resolvePaths, workspacePath } from "../archive/paths";
 import { compressIterable } from "../archive/compression";
 import {
@@ -170,20 +171,28 @@ async function streamArchive(
     onStats: (stats: TarCreateStats) => void,
     options: CacheOptions
 ): Promise<{ size: number }> {
-    const source = createArchiveStream({
+    const archiveOptions = {
         workspace,
         roots,
-        onEntry: core.isDebug() ? entry => core.debug(`Packing ${entry.name}`) : undefined,
-        onFileBytes: bytes => metrics.addBytes("archive.read", bytes),
+        onEntry: core.isDebug() ? (entry: { name: string }) => core.debug(`Packing ${entry.name}`) : undefined,
+        onFileBytes: (bytes: number) => metrics.addBytes("archive.read", bytes),
         onStats
-    });
-    const compressed = compressIterable(source, method, bytes =>
-        metrics.addBytes("archive.uncompressed", bytes)
-    );
+    };
+    const framed = createFramedArchiveStream(archiveOptions, method);
+    let source: AsyncIterable<Uint8Array>;
+    if (framed) {
+        source = framed;
+    } else {
+        source = compressIterable(
+            createArchiveStream(archiveOptions),
+            method,
+            bytes => metrics.addBytes("archive.uncompressed", bytes)
+        );
+    }
     metrics.start("save.upload");
     let uploaded = 0;
     try {
-        for await (const chunk of compressed) {
+        for await (const chunk of source) {
             uploaded += chunk.byteLength;
             if (uploaded > CacheFileSizeLimit) {
                 throw new Error(

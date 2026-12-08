@@ -1,9 +1,11 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
-import { mkdir } from "node:fs/promises";
+import { link, mkdir, utimes, writeFile } from "node:fs/promises";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { saveCache } from "../src/cache/save";
 import { restoreCache } from "../src/cache/restore";
+import { parseFrameIndex } from "../src/archive/framed";
 import { cleanup, makeSampleTree, tempDir, treeManifest } from "./helpers";
 
 interface Entry {
@@ -290,4 +292,77 @@ test("cache-mode none disables both directions", async () => {
     expect(await saveCache(["tree"], "mode-key")).toBe(-1);
     expect(await restoreCache(["tree"], "mode-key")).toBeUndefined();
     await cleanup(root);
+});
+
+test("v2 framed archive round-trips through parallel restore", async () => {
+    process.env["ACTIONS_CACHE_SERVICE_V2"] = "1";
+    const saved = {
+        ready: process.env["FAST_CACHE_FRAGMENT_READY"],
+        script: process.env["FAST_CACHE_FRAGMENT_SCRIPT"],
+        workers: process.env["FAST_CACHE_PARALLEL_WORKERS"],
+        restoreWorkers: process.env["FAST_CACHE_PARALLEL_RESTORE_WORKERS"]
+    };
+    process.env["FAST_CACHE_FRAGMENT_READY"] = "1";
+    process.env["FAST_CACHE_FRAGMENT_SCRIPT"] = fileURLToPath(
+        new URL("../src/cli.ts", import.meta.url)
+    );
+    process.env["FAST_CACHE_PARALLEL_WORKERS"] = "2";
+    process.env["FAST_CACHE_PARALLEL_RESTORE_WORKERS"] = "2";
+    const saveRoot = await tempDir();
+    const restoreRoot = await tempDir();
+    try {
+        const tree = path.join(saveRoot, "tree");
+        await mkdir(tree);
+        const count = 70;
+        const directories: string[] = [tree];
+        for (let i = 0; i < count; i++) {
+            const dir = path.join(tree, `pkg-${String(i).padStart(2, "0")}`);
+            await mkdir(dir);
+            directories.push(dir);
+            await writeFile(path.join(dir, "file.txt"), `payload ${i}\n`);
+        }
+        for (let i = 0; i < count; i++) {
+            const dir = path.join(tree, `pkg-${String(i).padStart(2, "0")}`);
+            await link(
+                path.join(tree, `pkg-${String((i + 35) % count).padStart(2, "0")}`, "file.txt"),
+                path.join(dir, "link.txt")
+            );
+        }
+        const mtime = new Date("2024-01-02T03:04:05Z");
+        for (const dir of directories) {
+            await utimes(dir, mtime, mtime);
+        }
+        for (let i = 0; i < count; i++) {
+            await utimes(
+                path.join(tree, `pkg-${String(i).padStart(2, "0")}`, "file.txt"),
+                mtime,
+                mtime
+            );
+        }
+        process.env["GITHUB_WORKSPACE"] = saveRoot;
+        await saveCache(["tree"], "framed-key");
+        const archive = entries.get("framed-key")!.data;
+        expect(parseFrameIndex(archive)).toBeDefined();
+
+        process.env["GITHUB_WORKSPACE"] = restoreRoot;
+        expect(await restoreCache(["tree"], "framed-key")).toBe("framed-key");
+        expect(await treeManifest(path.join(restoreRoot, "tree"))).toEqual(
+            await treeManifest(tree)
+        );
+    } finally {
+        for (const [key, value] of Object.entries({
+            FAST_CACHE_FRAGMENT_READY: saved.ready,
+            FAST_CACHE_FRAGMENT_SCRIPT: saved.script,
+            FAST_CACHE_PARALLEL_WORKERS: saved.workers,
+            FAST_CACHE_PARALLEL_RESTORE_WORKERS: saved.restoreWorkers
+        })) {
+            if (value === undefined) {
+                delete process.env[key];
+            } else {
+                process.env[key] = value;
+            }
+        }
+        await cleanup(saveRoot);
+        await cleanup(restoreRoot);
+    }
 });

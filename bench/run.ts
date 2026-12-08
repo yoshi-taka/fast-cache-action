@@ -257,6 +257,30 @@ async function main(): Promise<void> {
         applyWorkerMetrics(restoreOurs, restoreMetrics, await readFile(restoreMetrics, "utf8"));
         results.push(await collect("restore-ours", restoreOurs));
 
+        if (method === "zstd") {
+            const outFramed = path.join(workdir, `extract-framed-${run}`);
+            await rm(outFramed, { recursive: true, force: true });
+            await mkdir(outFramed, { recursive: true });
+            const framedMetrics = path.join(workdir, `framed-${run}.jsonl`);
+            await writeFile(framedMetrics, "");
+            const framed = await runCommand(
+                "restore-framed",
+                [
+                    process.execPath,
+                    "bench/worker.ts",
+                    "--mode",
+                    "restore-framed",
+                    "--workspace",
+                    outFramed,
+                    "--archive",
+                    oursArchive
+                ],
+                { env: { FAST_CACHE_METRICS_FILE: framedMetrics }, run }
+            );
+            applyWorkerMetrics(framed, framedMetrics, await readFile(framedMetrics, "utf8"));
+            results.push(await collect("restore-framed", framed));
+        }
+
         const outRef = path.join(workdir, `extract-tar-${run}`);
         await rm(outRef, { recursive: true, force: true });
         await mkdir(outRef, { recursive: true });
