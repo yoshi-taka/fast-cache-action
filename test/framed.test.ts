@@ -54,6 +54,7 @@ async function makeLinkedTree(workspace: string): Promise<string> {
         );
         await link(target, path.join(dir, "link.txt"));
     }
+    await writeFile(path.join(tree, "pkg-00", `${"long-".repeat(30)}.txt`), "long path\n");
     // Pin times so a millisecond rounding difference at a second boundary
     // cannot make the source and restored manifests disagree.
     const mtime = new Date("2024-01-02T03:04:05Z");
@@ -63,6 +64,7 @@ async function makeLinkedTree(workspace: string): Promise<string> {
     for (let i = 0; i < count; i++) {
         await utimes(path.join(tree, `pkg-${String(i).padStart(2, "0")}`, "file.txt"), mtime, mtime);
     }
+    await utimes(path.join(tree, "pkg-00", `${"long-".repeat(30)}.txt`), mtime, mtime);
     return tree;
 }
 
@@ -159,6 +161,27 @@ test("frame-aware streaming works without concatenated-frame decoding", async ()
     await feedFramedStream(new Uint8Array(0), tinyChunks(), splitExtractor);
     await splitExtractor.finish();
     expect(await treeManifest(path.join(split, "tree"))).toEqual(
+        await treeManifest(tree)
+    );
+});
+
+test("fast tar mode reads our PAX paths", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const tree = await makeLinkedTree(workspace);
+    enableFragments();
+    const archive = await framedArchive(workspace, tree);
+
+    const out = path.join(workspace, "fast-out");
+    await mkdir(out);
+    const extractor = new TarExtractor({ destination: out, fastTar: true });
+    await feedFramedStream(
+        archive,
+        (async function* (): AsyncGenerator<Uint8Array> {})(),
+        extractor
+    );
+    await extractor.finish();
+    expect(await treeManifest(path.join(out, "tree"))).toEqual(
         await treeManifest(tree)
     );
 });
