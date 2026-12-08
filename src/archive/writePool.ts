@@ -14,50 +14,25 @@ const fs = require("node:fs");
 
 function writeOne(job) {
     const target = job.path;
-    const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL |
-        (fs.constants.O_NOFOLLOW || 0);
-    let fd;
-    let needsChmod = false;
+    const data = Buffer.from(job.data);
     try {
-        try {
-            fd = fs.openSync(target, flags, job.mode);
-        } catch (error) {
-            if (error.code !== "EEXIST" && error.code !== "ELOOP") {
-                throw error;
-            }
-            const existing = fs.lstatSync(target);
-            if (existing.isDirectory() && !existing.isSymbolicLink()) {
-                throw error;
-            }
-            if (existing.isSymbolicLink()) {
-                fs.unlinkSync(target);
-                fd = fs.openSync(target, flags, job.mode);
-            } else {
-                fd = fs.openSync(
-                    target,
-                    fs.constants.O_WRONLY | fs.constants.O_TRUNC |
-                        (fs.constants.O_NOFOLLOW || 0),
-                    job.mode
-                );
-                needsChmod = true;
-            }
+        fs.writeFileSync(target, data, { mode: job.mode, flag: "wx" });
+    } catch (error) {
+        if (error.code !== "EEXIST" && error.code !== "ELOOP") {
+            throw error;
         }
-        if ((job.mode & 0o7000) !== 0) {
-            needsChmod = true;
+        const existing = fs.lstatSync(target);
+        if (existing.isDirectory() && !existing.isSymbolicLink()) {
+            throw error;
         }
-        const buffer = Buffer.from(job.data);
-        if (buffer.length > 0) {
-            fs.writeSync(fd, buffer, 0, buffer.length);
-        }
-        if (needsChmod) {
-            fs.fchmodSync(fd, job.mode);
-        }
-        fs.futimesSync(fd, job.mtime, job.mtime);
-    } finally {
-        if (fd !== undefined) {
-            fs.closeSync(fd);
-        }
+        // Do not follow an existing symlink or keep an unrelated hardlink.
+        fs.unlinkSync(target);
+        fs.writeFileSync(target, data, { mode: job.mode, flag: "wx" });
     }
+    if ((job.mode & 0o7000) !== 0) {
+        fs.chmodSync(target, job.mode);
+    }
+    fs.utimesSync(target, job.mtime, job.mtime);
 }
 
 parentPort.on("message", ({ id, jobs }) => {
