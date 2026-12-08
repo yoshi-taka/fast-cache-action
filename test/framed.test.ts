@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { CompressionMethod } from "../src/constants";
 import { createFramedArchiveStream, parseFrameIndex, isSkippableMagic } from "../src/archive/framed";
 import { feedFramedBuffer, feedFramedStream, tryExtractFramed } from "../src/archive/framedRestore";
-import { createDecompressor } from "../src/archive/compression";
+import { createDecompressor, detectArchiveFormat } from "../src/archive/compression";
 import { TarExtractor } from "../src/archive/reader";
 import { cleanup, tempDir, treeManifest } from "./helpers";
 
@@ -113,6 +113,7 @@ test("framed archive decompresses to a valid tar and keeps hardlinks", async () 
     expect(index!.stats.files).toBe(70);
     expect(index!.stats.hardlinks).toBe(70);
     expect(isSkippableMagic(archive)).toBe(true);
+    expect(detectArchiveFormat(archive)).toBe("zstd");
     for (let i = 1; i < index!.frames.length; i++) {
         expect(index!.frames[i].offset).toBeGreaterThan(index!.frames[i - 1].offset);
         expect(index!.frames[i].offset).toBeGreaterThan(
@@ -181,6 +182,20 @@ test("frame-aware streaming works without concatenated-frame decoding", async ()
     );
     await streamExtractor.finish();
     expect(await treeManifest(path.join(streamed, "tree"))).toEqual(
+        await treeManifest(tree)
+    );
+
+    const split = path.join(workspace, "split-out");
+    await mkdir(split);
+    const splitExtractor = new TarExtractor({ destination: split });
+    async function* tinyChunks(): AsyncGenerator<Uint8Array> {
+        for (let offset = 0; offset < archive.byteLength; offset += 7) {
+            yield archive.subarray(offset, offset + 7);
+        }
+    }
+    await feedFramedStream(new Uint8Array(0), tinyChunks(), splitExtractor);
+    await splitExtractor.finish();
+    expect(await treeManifest(path.join(split, "tree"))).toEqual(
         await treeManifest(tree)
     );
 
