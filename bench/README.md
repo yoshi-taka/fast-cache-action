@@ -76,6 +76,35 @@ normal on this fixture. Frame-aware and single-stream restore tie in this job
 (14.0 s each); two earlier jobs favored frame-aware (12.8–13.9 s versus
 14.8–15.8 s). Both paths are well ahead of BSD tar's 21.1 s.
 
+## Rejected: io_uring and extra write workers
+
+The hosted `ubuntu-latest` VM reports kernel 7.0, `kernel.io_uring_disabled=0`,
+no seccomp, and both `io_uring_setup` and `openat2` succeed. We measured 300k
+files of 300 bytes (15k directories) with `bench/io-bench.c` and
+`bench/io-sync.ts`:
+
+| method | median ms |
+|---|---:|
+| Bun sync, 2 workers (current Linux default) | 6,140 |
+| Bun sync, 4 workers | 4,730 |
+| C sync, 1 / 2 / 4 threads | 9,400 / 5,130 / 3,460 |
+| C io_uring open/write/close, 1 / 2 / 4 threads | 7,630 / 6,020 / 3,680 |
+
+io_uring is 19% faster than sync with one thread, but loses at two and four
+threads. `futimens` cannot be batched through io_uring, so one metadata syscall
+per file remains, and ring contention cancels the rest. On the full archive,
+four write workers also lost: restore was 13.15 s versus 11.76 s with two in a
+separate job. Linux therefore keeps two workers and no io_uring path.
+
+Reproduce on Linux (needs `liburing-dev` and `gcc`):
+
+```sh
+gcc -O2 -pthread -o /tmp/io-bench bench/io-bench.c -luring
+bun bench/io-sync.ts --files 300000 --workers 2 --dir /tmp/io-tree
+/tmp/io-bench --mode sync  --threads 2 --files 300000 --dir /tmp/io-tree
+/tmp/io-bench --mode uring --threads 2 --files 300000 --dir /tmp/io-tree
+```
+
 ## Interpretation
 
 - **Extraction is at parity with GNU tar on Linux and ~1.5x faster than BSD tar
