@@ -116,6 +116,9 @@ Findings:
   compatibility break.
 - On the full archive, four write workers also lost: restore was 13.15 s versus
   11.76 s with two in a separate job.
+- Phased batching inside the Bun write pool did not transfer from the C
+  microbenchmark: opening a 128-job batch before writing was 13.31 s versus
+  8.77 s for `writeFileSync`, so it was reverted.
 
 Linux therefore keeps two workers, four syscalls per file, and no io_uring
 path. The remaining gap is main-thread parsing/validation and JS overhead, not
