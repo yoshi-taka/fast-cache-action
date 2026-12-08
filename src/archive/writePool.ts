@@ -141,10 +141,9 @@ export class WritePool {
     }
 
     private wakeCapacity(): void {
-        if (this.pending < this.maxPending) {
-            for (const waiter of this.capacityWaiters.splice(0)) {
-                waiter();
-            }
+        const room = this.maxPending - this.pending;
+        for (let i = 0; i < room && this.capacityWaiters.length > 0; i++) {
+            this.capacityWaiters.shift()!();
         }
     }
 
