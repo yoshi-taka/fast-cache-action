@@ -2,22 +2,21 @@
  * Worker-thread writer used by the default small-file extraction path.
  *
  * The main thread still parses the tar stream, validates every path and
- * creates parent directories. Workers open a batch, write the whole batch,
- * apply fchmod/futimes, then close it, so directory and inode work is grouped.
- * Jobs are batched so 300k files do not mean 300k messages.
+ * creates parent directories. Workers only perform the final
+ * writeFileSync/fchmod/utimes sequence for small files. Jobs are batched so
+ * 300k files do not mean 300k messages.
  */
 import { Worker } from "node:worker_threads";
 
 const WORKER_CODE = `
 const { parentPort } = require("node:worker_threads");
 const fs = require("node:fs");
-const OPEN_FLAGS = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL |
-    (fs.constants.O_NOFOLLOW || 0);
 
-function openOne(job) {
+function writeOne(job) {
     const target = job.path;
+    const data = Buffer.from(job.data);
     try {
-        return fs.openSync(target, OPEN_FLAGS, job.mode);
+        fs.writeFileSync(target, data, { mode: job.mode, flag: "wx" });
     } catch (error) {
         if (error.code !== "EEXIST" && error.code !== "ELOOP") {
             throw error;
@@ -26,60 +25,24 @@ function openOne(job) {
         if (existing.isDirectory() && !existing.isSymbolicLink()) {
             throw error;
         }
+        // Do not follow an existing symlink or keep an unrelated hardlink.
         fs.unlinkSync(target);
-        return fs.openSync(target, OPEN_FLAGS, job.mode);
+        fs.writeFileSync(target, data, { mode: job.mode, flag: "wx" });
     }
+    if ((job.mode & 0o7000) !== 0) {
+        fs.chmodSync(target, job.mode);
+    }
+    fs.utimesSync(target, job.mtime, job.mtime);
 }
 
 parentPort.on("message", ({ id, jobs }) => {
-    const results = new Array(jobs.length);
-    const opened = [];
-    // Open the whole batch first so directory/inode work is grouped.
-    for (let i = 0; i < jobs.length; i++) {
+    const results = [];
+    for (const job of jobs) {
         try {
-            const fd = openOne(jobs[i]);
-            opened.push({ i, fd, job: jobs[i], written: false });
+            writeOne(job);
+            results.push({ ok: true });
         } catch (error) {
-            results[i] = { ok: false, error: String(error && error.message ? error.message : error) };
-        }
-    }
-    for (const item of opened) {
-        try {
-            const data = Buffer.from(item.job.data);
-            let offset = 0;
-            while (offset < data.length) {
-                const written = fs.writeSync(item.fd, data, offset, data.length - offset);
-                if (written <= 0) {
-                    throw new Error("write returned 0");
-                }
-                offset += written;
-            }
-            item.written = true;
-        } catch (error) {
-            results[item.i] = { ok: false, error: String(error && error.message ? error.message : error) };
-        }
-    }
-    for (const item of opened) {
-        if (!item.written) {
-            continue;
-        }
-        try {
-            if ((item.job.mode & 0o7000) !== 0) {
-                fs.fchmodSync(item.fd, item.job.mode);
-            }
-            fs.futimesSync(item.fd, item.job.mtime, item.job.mtime);
-            results[item.i] = { ok: true };
-        } catch (error) {
-            results[item.i] = { ok: false, error: String(error && error.message ? error.message : error) };
-        }
-    }
-    for (const item of opened) {
-        try {
-            fs.closeSync(item.fd);
-        } catch (error) {
-            if (!results[item.i]) {
-                results[item.i] = { ok: false, error: String(error && error.message ? error.message : error) };
-            }
+            results.push({ ok: false, error: String(error && error.message ? error.message : error) });
         }
     }
     parentPort.postMessage({ id, results });
@@ -115,7 +78,7 @@ export class WritePool {
     private closed = false;
 
     constructor(size: number, options: { batchSize?: number; maxPending?: number } = {}) {
-        this.batchSize = Math.max(1, options.batchSize ?? 128);
+        this.batchSize = Math.max(1, options.batchSize ?? 32);
         this.maxPending = Math.max(1, options.maxPending ?? 256);
         for (let i = 0; i < Math.max(1, size); i++) {
             try {
