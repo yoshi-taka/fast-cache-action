@@ -39,6 +39,10 @@ on:
         description: "Tune Linux dirty writeback for a disposable runner (1 = yes)"
         required: false
         default: "0"
+      nodiscard:
+        description: "Remount / without discard on a disposable runner (1 = yes)"
+        required: false
+        default: "0"
   push:
     branches: [bun-rewrite]
     paths: [bench/*.ts, src/archive/**, src/cache/**]
@@ -73,6 +77,26 @@ jobs:
         run: brew install zstd
       - run: bun install --frozen-lockfile
       - run: bun run build:native
+      - name: Tune Linux runner
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          TUNE_DIRTY: ${{ github.event.inputs.tune_dirty || '0' }}
+          NODISCARD: ${{ github.event.inputs.nodiscard || '0' }}
+        run: |
+          set -x
+          findmnt -no TARGET,OPTIONS /
+          if [ "$NODISCARD" = "1" ]; then
+            sudo mount -o remount,nodiscard / || true
+          fi
+          if [ "$TUNE_DIRTY" = "1" ]; then
+            echo 268435456 | sudo tee /proc/sys/vm/dirty_bytes >/dev/null
+            echo 67108864 | sudo tee /proc/sys/vm/dirty_background_bytes >/dev/null
+            echo 100 | sudo tee /proc/sys/vm/dirty_expire_centisecs >/dev/null
+            echo 100 | sudo tee /proc/sys/vm/dirty_writeback_centisecs >/dev/null
+          fi
+          findmnt -no TARGET,OPTIONS /
+          cat /proc/sys/vm/dirty_bytes /proc/sys/vm/dirty_background_bytes 2>/dev/null || true
       - name: Run benchmark
         env:
           FAST_CACHE_SYNC_EXTRACT_LIMIT: ${{ github.event.inputs.sync_limit || '0' }}
