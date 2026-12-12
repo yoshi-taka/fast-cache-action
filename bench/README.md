@@ -111,6 +111,12 @@ Findings:
   compatibility break.
 - On the full archive, four write workers also lost: restore was 13.15 s versus
   11.76 s with two in a separate job.
+- A same-VM A/B on 300k files measured warm baseline restore at 3.93–4.09 s.
+  Raising dirty writeback to 256 MB/64 MB with 1 s expiry made it 6.05–6.21 s
+  (worse), and `mount -o remount,nodiscard /` left restore at 3.95–3.99 s.
+  The first baseline run was 7.36 s while the page cache was cold. No sysctl or
+  mount tuning is applied by the action; earlier cross-job "wins" were machine
+  variance.
 
 A binary pack format (magic + fixed records + raw data, no tar headers/PAX/
 padding) was built and measured on 300k files with four workers:
@@ -177,6 +183,8 @@ Use the `Benchmark` workflow (`workflow_dispatch`). Inputs:
 - `runs`: measured runs (default 3)
 - `sync_read`: `auto` (Linux sync, macOS/Windows read-ahead), `0`, `1`
 - `sync_limit`: small-file write-pool threshold override
+- `tune_dirty`: `1` raises dirty writeback for the experiment (shown to be slower)
+- `nodiscard`: `1` remounts `/` without discard (does not affect writes)
 
 Artifacts contain the full `results.json`.
 
