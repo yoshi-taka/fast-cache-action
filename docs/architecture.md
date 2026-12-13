@@ -39,7 +39,7 @@ glob resolution (Bun.Glob)
         ├─ child 1: walk/read/encode ─► zstd frame 1
         └─ child 2: walk/read/encode ─► zstd frame 2
         │
-  parent: marker, root frame, fragment frames, hardlink tail, end marker
+  parent: marker, root frame, fragment frames, links frame, tail, end marker
         │
         ▼
   v2 Azure block upload (block list) or v1 PATCH chunks
@@ -49,10 +49,24 @@ glob resolution (Bun.Glob)
 ```
 
 Each frame is preceded by a skippable byte-length header so restore can split
-the stream without scanning a decompressed tar. Compression and upload
-overlap. v2 uploads blocks while frames are still being generated; v1 uses
-ranged PATCH requests. The archive size is not needed until finalize/commit.
-For small trees and gzip, a single streaming compressor is used instead.
+the stream without scanning a decompressed tar. On Linux the leaf walk fills a
+256 KiB slab: zero padding is shared, a ustar header is encoded in place with
+`encodeHeaderInto`, and small files are read directly into the slab with
+`open`/`readSync` (`O_NOFOLLOW`). Entries that need PAX records use the general
+encoder.
+
+Multiply-linked files are not resolved by a pre-walk. Each fragment records
+their paths in a sidecar, and the parent emits one links frame, before the
+tail, that contains every shared inode's data once; the tail carries the
+end-of-archive blocks. The links frame also re-emits affected parent directory
+headers so directory mtimes match GNU tar.
+
+Compression and upload overlap. The v2 reservation starts before fragment
+planning and is awaited only when the first frame is ready, so the upload URL
+and connection can be prepared while children pack. v2 uploads blocks while
+frames are still being generated; v1 uses ranged PATCH requests. The archive
+size is not needed until finalize/commit. For small trees and gzip, a single
+streaming compressor is used instead.
 
 ## Compatibility
 
@@ -77,10 +91,10 @@ For small trees and gzip, a single streaming compressor is used instead.
 - mtimes (seconds), including symlink mtimes via `lutimes`.
 - Paths longer than 100 bytes use PAX `path`; long link targets use
   `linkpath`; large sizes/ids/times use PAX overrides.
-- Hardlinks are tracked per `dev:ino`. In fragment mode, a link whose target is
-  written by a later fragment is emitted after all fragments so tar never sees
-  a forward reference; the extractor also defers unresolved links until the
-  target appears and applies directory metadata after linking.
+- Hardlinks are tracked per `dev:ino` within a fragment. In fragment mode,
+  multiply-linked files are emitted once in a links frame after all fragments,
+  so tar never sees a forward reference; the extractor also defers unresolved
+  links until the target appears and applies directory metadata after linking.
 - Files outside `GITHUB_WORKSPACE` are stored as absolute names (upstream
   stores relative `../..` names; both are accepted on restore).
 - Framed archives written by this action use a fast parser: the 512-byte
@@ -99,9 +113,11 @@ are low-risk to skip, but their saving is small compared with open/write/close.
 
 ### Security
 
-- Entry targets are resolved with `path.resolve` and must be inside
-  `GITHUB_WORKSPACE` or a literal prefix of the action's `path` inputs.
-  This still allows caches such as `~/.cargo` or `/opt/toolcache`.
+- Entry targets must be inside `GITHUB_WORKSPACE` or a literal prefix of the
+  action's `path` inputs. Canonical POSIX descendants are joined directly;
+  absolute, `..`, repeated-slash and other non-canonical names still go through
+  `path.resolve` and the full check. This still allows caches such as
+  `~/.cargo` or `/opt/toolcache`.
 - Archive-created symlinks are recorded; any later entry whose parent is one
   of those symlinks is rejected, blocking the classic
   `symlink -> /etc; symlink/passwd` escape.
@@ -120,23 +136,42 @@ are low-risk to skip, but their saving is small compared with open/write/close.
   one pass with synchronous small-file reads on Linux and `Bun.file` read-ahead
   on macOS/Windows. Above the threshold, top-level children are split into
   contiguous groups; child processes write independently compressed zstd
-  frames. A pre-walk records `dev:ino` for hardlinked files into a shared map
-  so links can cross fragments; deferred links are appended after the
-  fragments. `FAST_CACHE_PARALLEL_SAVE=0` disables fragment mode.
+  frames and report multiply-linked paths in a sidecar. The parent emits one
+  links frame for those inodes before the tail. `FAST_CACHE_PARALLEL_SAVE=0`
+  disables fragment mode.
 - Frame mode keeps only compressed fragments under `TMPDIR` (not the
   uncompressed tar). Trees with very large files usually have few top-level
   children and stay on the single-pass path.
 - Restore is streaming on every platform. Frame-aware splitting is used on
   macOS (better pipelining) and on Node (its zstd decoder cannot follow
-  concatenated frames); Linux uses one concatenated decoder.
+  concatenated frames); Linux uses one concatenated decoder. The zstd decoder
+  emits 128 KiB chunks.
 - Streaming extraction: the parser validates entries and keeps 64 async file
-  handles in flight. Files up to 256 KiB are handed to a write pool: 2 workers
-  on Linux, 4 on macOS, 0 on Windows (batched, transferred ArrayBuffers).
-  Workers use one `writeFileSync` with `wx` (never follows a symlink), then
-  `chmod` only for special bits and `utimesSync`. Larger files use async
-  handles and are flushed every 4 MiB. A global 128 MiB budget applies
-  backpressure to the decompressor. `FAST_CACHE_WRITE_WORKERS` overrides the
-  count.
+  handles in flight. Files up to 256 KiB are eligible for a write pool: on
+  Linux x64 under Bun, 4 workers for a known framed archive of at least 4 MiB
+  when at least 4 CPUs are available, otherwise 3; 2 on other Linux, 4 on
+  macOS, 0 on Windows. An explicit `FAST_CACHE_WRITE_WORKERS` wins.
+  Framed archives start the pool on the first eligible file. Other archives
+  write up to 64 small files inline, switching earlier if more than 64 KiB
+  follows the current padded entry in the input chunk. This avoids worker
+  startup on short restores without pre-scanning the archive. A small entry
+  that is fully contained in the current chunk and has no PAX records can
+  bypass the general entry/job path. Only a full queue suspends the parser;
+  jobs are packed, metadata and payload together, into one transferable
+  buffer per batch (at most 1 MiB; on Linux the batch boundary moves so two
+  workers do not create files in the same directory at once). On Linux x64 the
+  worker makes one native FFI call for the whole batch. The adopted lean pool
+  caps pending jobs at 1024 and payload at 64 MiB; the per-batch payload
+  remains capped at 1 MiB. Failures are reported by batch index.
+  Directory modes and times are finalized synchronously, children first.
+  Workers create files exclusively (`wx`). On Linux x64 Bun they use a small C
+  writer compiled in memory by Bun's bundled TCC: exclusive open, write loop,
+  `fchmod` only for special bits, `futimens` and close, with the JS
+  `writeFileSync` path as fallback. On macOS workers keep the descriptor open
+  for `futimesSync`; other platforms use `writeFileSync` by path and
+  `utimesSync`. Larger files use async handles and are flushed every 4 MiB. A
+  global 128 MiB budget applies backpressure to the decompressor.
+  `FAST_CACHE_WRITE_WORKERS` overrides the count.
 - zstd uses Bun's libzstd binding (`node:zlib` streaming), with worker threads
   requested via `ZSTD_c_nbWorkers`.
 - A full GC every 10,000 extracted files keeps RSS bounded on million-file
@@ -182,8 +217,9 @@ faster. AOT is not enabled for the pinned 1.4.5 artifacts.
 - Sparse-file tar entries are not reconstructed.
 - Linux, macOS and Windows are validated against the real cache service in
   both directions (upstream save → this restore, this save → upstream restore).
-- On Linux, save is still limited by the JavaScript per-file read loop when
-  the page cache is warm. Extraction uses parallel workers and a smaller
-  archive, but raw syscall throughput is close to GNU tar on ext4/overlayfs.
+- On Linux, save still walks in JavaScript; the slab loop removes per-entry
+  allocations, but syscall throughput remains the limit when the page cache is
+  warm. Extraction uses parallel workers and a smaller archive, but raw
+  syscall throughput is close to GNU tar on ext4/overlayfs.
 - The archive size is smaller than upstream because upstream emits a PAX header
   per entry; this is valid but not byte-identical.

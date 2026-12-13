@@ -48,6 +48,7 @@ export interface ParsedHeader {
 const ZERO_BLOCK = Buffer.alloc(BLOCK_SIZE);
 
 function readString(buf: Buffer, start: number, length: number): string {
+    if (buf[start] === 0) return "";
     let end = start;
     const limit = start + length;
     while (end < limit && buf[end] !== 0) {
@@ -74,15 +75,18 @@ export function parseNumeric(buf: Buffer, start: number, length: number): number
     while (end > start && (buf[end - 1] === 0 || buf[end - 1] === 0x20)) {
         end--;
     }
-    if (end === start) {
-        return 0;
+    let value = 0;
+    for (let i = start; i < end; i++) {
+        const digit = buf[i] - 0x30;
+        if (digit < 0 || digit > 7) {
+            // Keep parseInt's handling of signs and nonstandard trailing bytes.
+            const parsed = parseInt(buf.toString("ascii", start, end), 8);
+            return Number.isNaN(parsed) ? 0 : parsed;
+        }
+        // Size and mtime may exceed 32 bits.
+        value = value * 8 + digit;
     }
-    const text = buf.toString("ascii", start, end);
-    if (!/^[0-7]+$/.test(text)) {
-        const parsed = parseInt(text, 8);
-        return Number.isNaN(parsed) ? 0 : parsed;
-    }
-    return parseInt(text, 8);
+    return value;
 }
 
 export function parseHeader(
@@ -93,8 +97,8 @@ export function parseHeader(
     if (block.length < BLOCK_SIZE) {
         throw new ArchiveError("Tar header is shorter than 512 bytes");
     }
-    const storedChecksum = parseNumeric(block, 148, 8);
     if (verifyChecksum) {
+        const storedChecksum = parseNumeric(block, 148, 8);
         let unsigned = 0;
         let signed = 0;
         for (let i = 0; i < BLOCK_SIZE; i++) {
@@ -272,7 +276,26 @@ function writeString(buf: Buffer, offset: number, length: number, value: string)
 }
 
 function writeOctal(buf: Buffer, offset: number, length: number, value: number): void {
-    const safe = Math.max(0, Math.min(value, 8 ** (length - 1) - 1));
+    const max = 8 ** (length - 1) - 1;
+    // Clamp without allocating: NaN stays NaN, infinities collapse to the
+    // range ends, matching Math.max(0, Math.min(value, max)).
+    let safe = value;
+    if (safe < 0) {
+        safe = 0;
+    } else if (safe > max) {
+        safe = max;
+    }
+    if (Number.isSafeInteger(safe)) {
+        // Write octal digits directly, least significant first.
+        let remaining = safe;
+        for (let i = offset + length - 2; i >= offset; i--) {
+            buf[i] = 0x30 + (remaining % 8);
+            remaining = Math.floor(remaining / 8);
+        }
+        buf[offset + length - 1] = 0;
+        return;
+    }
+    // Non-integers keep the historical Number#toString(8) representation.
     const text = safe.toString(8).padStart(length - 1, "0");
     buf.write(text, offset, length - 1, "ascii");
     buf[offset + length - 1] = 0;
@@ -280,16 +303,26 @@ function writeOctal(buf: Buffer, offset: number, length: number, value: number):
 
 function checksum(block: Buffer): number {
     let sum = 0;
-    for (let i = 0; i < BLOCK_SIZE; i++) {
-        sum += i >= 148 && i < 156 ? 0x20 : block[i];
+    // The checksum field (148..155) counts as eight spaces. Both ranges are
+    // multiples of four, so unroll to cut loop overhead.
+    for (let i = 0; i < 148; i += 4) {
+        sum += block[i] + block[i + 1] + block[i + 2] + block[i + 3];
+    }
+    sum += 8 * 0x20;
+    for (let i = 156; i < BLOCK_SIZE; i += 4) {
+        sum += block[i] + block[i + 1] + block[i + 2] + block[i + 3];
     }
     return sum;
 }
 
 function finalizeChecksum(block: Buffer): void {
-    const sum = checksum(block);
-    const text = sum.toString(8).padStart(6, "0");
-    block.write(text, 148, 6, "ascii");
+    let sum = checksum(block);
+    // Six octal digits, no intermediate string. The maximum sum (512 * 255)
+    // fits comfortably in six digits.
+    for (let i = 153; i >= 148; i--) {
+        block[i] = 0x30 + (sum % 8);
+        sum = Math.floor(sum / 8);
+    }
     block[154] = 0;
     block[155] = 0x20;
 }
@@ -299,51 +332,62 @@ export interface EncodeOptions {
     paxPrefix?: string;
 }
 
-/** Encode a single ustar header, without PAX extensions. */
-export function encodeHeader(entry: TarEntry): Buffer {
-    const block = Buffer.alloc(BLOCK_SIZE);
+/**
+ * Encode a ustar header into an existing block.
+ *
+ * `block` must be a zeroed 512-byte buffer owned by the caller. Reusing one
+ * buffer per archive avoids an allocation per entry on large saves.
+ */
+export function encodeHeaderInto(entry: TarEntry, block: Buffer): void {
     writeString(block, 0, 100, entry.name);
     writeOctal(block, 100, 8, entry.mode & 0o7777);
     writeOctal(block, 108, 8, entry.uid);
     writeOctal(block, 116, 8, entry.gid);
     writeOctal(block, 124, 12, entry.size);
     writeOctal(block, 136, 12, Math.max(0, Math.floor(entry.mtime)));
-    block[156] = typeFlag(entry.type).charCodeAt(0);
+    block[156] = typeFlag(entry.type);
     writeString(block, 157, 100, entry.linkname);
-    writeString(block, 257, 6, "ustar");
-    writeString(block, 263, 2, "00");
+    block.write("ustar", 257, 6, "ascii");
+    block[263] = 0x30;
+    block[264] = 0x30;
     writeString(block, 265, 32, entry.uname);
     writeString(block, 297, 32, entry.gname);
     writeOctal(block, 329, 8, entry.devmajor);
     writeOctal(block, 337, 8, entry.devminor);
     finalizeChecksum(block);
+}
+
+/** Encode a single ustar header, without PAX extensions. */
+export function encodeHeader(entry: TarEntry): Buffer {
+    const block = Buffer.alloc(BLOCK_SIZE);
+    encodeHeaderInto(entry, block);
     return block;
 }
 
-function typeFlag(type: TarEntryType): string {
+function typeFlag(type: TarEntryType): number {
     switch (type) {
         case "file":
-            return "0";
+            return 0x30;
         case "hardlink":
-            return "1";
+            return 0x31;
         case "symlink":
-            return "2";
+            return 0x32;
         case "char":
-            return "3";
+            return 0x33;
         case "block":
-            return "4";
+            return 0x34;
         case "dir":
-            return "5";
+            return 0x35;
         case "fifo":
-            return "6";
+            return 0x36;
         case "pax":
-            return "x";
+            return 0x78;
         case "globalPax":
-            return "g";
+            return 0x67;
         case "longname":
-            return "L";
+            return 0x4c;
         case "longlink":
-            return "K";
+            return 0x4b;
     }
 }
 
@@ -366,11 +410,15 @@ export interface EncodedEntry {
     header: Buffer;
 }
 
-/**
- * Encode an entry, adding a PAX extended header when a field does not fit in
- * the ustar header. GNU tar and bsdtar both read this form.
- */
+export function needsPax(entry: TarEntry): boolean {
+    return Buffer.byteLength(entry.name) > 100 || Buffer.byteLength(entry.linkname) > 100 ||
+        entry.size > 0o77777777777 || entry.mtime < 0 || entry.mtime > 0o77777777777 ||
+        entry.uid > 0o7777777 || entry.gid > 0o7777777;
+}
+
+/** Encode an entry, adding a PAX extended header for overflowing fields. */
 export function encodeEntry(entry: TarEntry, options: EncodeOptions = {}): EncodedEntry {
+    if (!needsPax(entry)) return { preamble: [], header: encodeHeader(entry) };
     const records: Buffer[] = [];
     if (Buffer.byteLength(entry.name) > 100) {
         records.push(paxRecord("path", entry.name));

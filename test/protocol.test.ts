@@ -1,12 +1,13 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
-import { link, mkdir, utimes, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, readdir, utimes, writeFile } from "node:fs/promises";
+import { cpus } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { saveCache } from "../src/cache/save";
 import { restoreCache } from "../src/cache/restore";
 import { isSkippableMagic } from "../src/archive/framed";
-import { cleanup, makeSampleTree, tempDir, treeManifest } from "./helpers";
+import { captureEnv, cleanup, makeSampleTree, tempDir, treeManifest } from "./helpers";
 
 interface Entry {
     key: string;
@@ -22,6 +23,8 @@ const reservations = new Map<number, { key: string; parts: Map<number, Buffer> }
 let nextId = 1;
 let nextCacheId = 1;
 let downloads = 0;
+let failReservations = false;
+let beforeReservationFails: (() => Promise<void>) | undefined;
 
 const server = Bun.serve({
     port: 0,
@@ -30,6 +33,10 @@ const server = Bun.serve({
         const base = `http://127.0.0.1:${server.port}`;
 
         if (url.pathname === `/twirp/github.actions.results.api.v1.CacheService/CreateCacheEntry`) {
+            if (failReservations) {
+                await beforeReservationFails?.();
+                return Response.json({ ok: false, message: "cache already exists" });
+            }
             const body = (await request.json()) as { key: string; version: string };
             const id = String(nextId++);
             pendingUploads.set(body.key, id);
@@ -181,6 +188,8 @@ beforeEach(() => {
     blocks.clear();
     reservations.clear();
     downloads = 0;
+    failReservations = false;
+    beforeReservationFails = undefined;
     process.env["GITHUB_REF"] = "refs/heads/main";
     process.env["GITHUB_SERVER_URL"] = "https://github.com";
     process.env["ACTIONS_RUNTIME_TOKEN"] = "test-token";
@@ -213,6 +222,30 @@ test("v2 save and restore round-trip", async () => {
     expect(downloads).toBe(1);
     await cleanup(saveRoot);
     await cleanup(restoreRoot);
+});
+
+test("v2 save works when fetch.preconnect is unavailable", async () => {
+    process.env["ACTIONS_CACHE_SERVICE_V2"] = "1";
+    const originalFetch = globalThis.fetch;
+    // The real fetch.preconnect is not writable, so forward through a wrapper
+    // whose optional warm-up throws, as an invalid upload URL would.
+    const brokenFetch = ((input: string | URL | Request, init?: RequestInit) =>
+        originalFetch(input, init)) as typeof fetch;
+    Object.defineProperty(brokenFetch, "preconnect", {
+        value: () => {
+            throw new Error("preconnect unavailable");
+        }
+    });
+    globalThis.fetch = brokenFetch;
+    const root = await workspaceWithTree();
+    process.env["GITHUB_WORKSPACE"] = root;
+    try {
+        expect(await saveCache(["tree"], "preconnect-key")).toBe(42);
+        expect(entries.has("preconnect-key")).toBe(true);
+    } finally {
+        globalThis.fetch = originalFetch;
+        await cleanup(root);
+    }
 });
 
 test("v2 restore-key match and lookup-only", async () => {
@@ -366,3 +399,128 @@ test("v2 framed archive round-trips through frame-aware restore", async () => {
         await cleanup(restoreRoot);
     }
 });
+
+function processAlive(pid: number): boolean {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+async function workerPids(pidFile: string): Promise<number[]> {
+    try {
+        const text = await readFile(pidFile, "utf8");
+        return [...new Set(text.split("\n").filter(Boolean).map(Number))];
+    } catch {
+        return [];
+    }
+}
+
+// Mirrors planParallelFragments: the framed save (and its workers) only exists
+// when the platform, CPU count, parallel-save switch and child threshold allow.
+const fragmentPlannerUnavailable =
+    (process.platform !== "linux" && process.platform !== "darwin") ||
+    cpus().length < 3 ||
+    process.env["FAST_CACHE_PARALLEL_SAVE"] === "0" ||
+    Math.max(2, parseInt(process.env["FAST_CACHE_PARALLEL_MIN_CHILDREN"] ?? "64", 10)) > 70;
+
+test.skipIf(fragmentPlannerUnavailable)(
+    "v2 reservation failure stops fragment workers and cleans up",
+    async () => {
+        process.env["ACTIONS_CACHE_SERVICE_V2"] = "1";
+        const restoreEnv = captureEnv([
+            "FAST_CACHE_FRAGMENT_READY",
+            "FAST_CACHE_FRAGMENT_SCRIPT",
+            "FAST_CACHE_PARALLEL_WORKERS",
+            "FAST_CACHE_COMPRESSION",
+            "TMPDIR"
+        ]);
+
+        const root = await tempDir();
+        // Isolate the frame scratch directory so leftovers are unambiguous even
+        // when other test files run fragments concurrently.
+        const frameTmp = await tempDir("fast-cache-frame-check-");
+        const pidFile = path.join(root, "worker-pids");
+        const unhandled: unknown[] = [];
+        const onUnhandled = (reason: unknown) => unhandled.push(reason);
+        let pids: number[] = [];
+        try {
+            const tree = path.join(root, "tree");
+            await mkdir(tree);
+            for (let i = 0; i < 70; i++) {
+                const dir = path.join(tree, `pkg-${String(i).padStart(2, "0")}`);
+                await mkdir(dir);
+                await writeFile(path.join(dir, "file.txt"), `payload ${i}\n`);
+            }
+
+            // Stand-in fragment worker: record the pid and stay alive, so the
+            // test can prove the workers existed before the reservation failed.
+            const workerScript = path.join(root, "worker.ts");
+            await writeFile(
+                workerScript,
+                `import { appendFileSync } from "node:fs";\n` +
+                    `appendFileSync(${JSON.stringify(pidFile)}, process.pid + "\\n");\n` +
+                    `setInterval(() => {}, 1 << 30);\n`
+            );
+            process.env["FAST_CACHE_FRAGMENT_READY"] = "1";
+            process.env["FAST_CACHE_FRAGMENT_SCRIPT"] = workerScript;
+            process.env["FAST_CACHE_PARALLEL_WORKERS"] = "2";
+            process.env["FAST_CACHE_COMPRESSION"] = "zstd";
+            process.env["GITHUB_WORKSPACE"] = root;
+            process.env["TMPDIR"] = frameTmp;
+            failReservations = true;
+            beforeReservationFails = async () => {
+                const deadline = Date.now() + 5000;
+                while (Date.now() < deadline) {
+                    if ((await workerPids(pidFile)).length >= 2) {
+                        return;
+                    }
+                    await new Promise(resolve => setTimeout(resolve, 10));
+                }
+                throw new Error("fragment workers did not start");
+            };
+
+            process.on("unhandledRejection", onUnhandled);
+            try {
+                await expect(saveCache(["tree"], "reserve-fail")).rejects.toThrow(
+                    /Unable to reserve/
+                );
+                // Give late rejections a chance to surface while still observed.
+                await new Promise(resolve => setTimeout(resolve, 50));
+                expect(unhandled).toEqual([]);
+            } finally {
+                process.off("unhandledRejection", onUnhandled);
+            }
+
+            pids = await workerPids(pidFile);
+            expect(pids.length).toBeGreaterThanOrEqual(2);
+            const deadline = Date.now() + 2000;
+            while (pids.some(processAlive) && Date.now() < deadline) {
+                await new Promise(resolve => setTimeout(resolve, 10));
+            }
+
+            // A failed reservation must close the generator, which kills the
+            // workers and removes the scratch directory.
+            expect(pids.filter(processAlive)).toEqual([]);
+            expect(await readdir(frameTmp)).toEqual([]);
+            expect(uploads.size).toBe(0);
+            expect(entries.size).toBe(0);
+        } finally {
+            failReservations = false;
+            beforeReservationFails = undefined;
+            for (const pid of (await workerPids(pidFile)).filter(processAlive)) {
+                try {
+                    process.kill(pid, "SIGKILL");
+                } catch {
+                    // already gone
+                }
+            }
+            restoreEnv();
+            await cleanup(root);
+            await cleanup(frameTmp);
+        }
+    },
+    15000
+);

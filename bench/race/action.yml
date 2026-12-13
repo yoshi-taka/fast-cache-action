@@ -1,0 +1,5 @@
+name: Linux cache service benchmark
+description: Time the official and local save-only and restore-only Node entry points
+runs:
+  using: node24
+  main: race.cjs

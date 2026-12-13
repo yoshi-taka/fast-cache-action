@@ -8,7 +8,8 @@
  * restore can split the stream without a full scan, which also keeps Node's
  * single-frame zstd decoder correct.
  */
-import { createReadStream, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, createWriteStream, mkdtempSync, rmSync, statSync } from "node:fs";
+import { pipeline } from "node:stream/promises";
 import { spawn } from "node:child_process";
 import * as path from "node:path";
 import { tmpdir } from "node:os";
@@ -19,6 +20,7 @@ import { compressIterable } from "./compression";
 import { encodeEntry, TAR_END, type TarEntry } from "./tar";
 import {
     addStats,
+    linkedFileStream,
     mtimeOf,
     planParallelFragments,
     readFragmentSidecar,
@@ -124,16 +126,6 @@ async function* generateFramedArchive(
 ): AsyncGenerator<Uint8Array> {
     const rootEntry = rootEntryFor(options, plan);
     const tmp = mkdtempSync(path.join(tmpdir(), "fast-cache-frame-"));
-    let hardlinkFile = "";
-    if (plan.hardlinks.size > 0) {
-        hardlinkFile = path.join(tmp, "hardlinks.tsv");
-        const lines: string[] = [];
-        for (const [inode, name] of plan.hardlinks) {
-            lines.push(inode, name);
-        }
-        writeFileSync(hardlinkFile, `${lines.join("\0")}\0`);
-    }
-
     const script = process.env["FAST_CACHE_FRAGMENT_SCRIPT"] || "";
     const prefix = script ? [script, "--write-fragment"] : ["--write-fragment"];
     const children = plan.groups.map((group, index) => {
@@ -147,8 +139,7 @@ async function* generateFramedArchive(
                     ...process.env,
                     FAST_CACHE_FRAGMENT_COMPRESSION: "zstd",
                     FAST_CACHE_ZSTD_WORKERS: "0",
-                    FAST_CACHE_DEFERRED_HARDLINKS: sidecar,
-                    ...(hardlinkFile ? { FAST_CACHE_HARDLINK_MAP: hardlinkFile } : {})
+                    FAST_CACHE_DEFERRED_HARDLINKS: sidecar
                 },
                 stdio: ["ignore", "ignore", "pipe"]
             }
@@ -159,11 +150,14 @@ async function* generateFramedArchive(
             child.on("error", reject);
             child.on("exit", code => resolve(code ?? 1));
         });
+        // A spawn error on a child we have not awaited yet must not surface as
+        // an unhandled rejection; awaiting `exited` later still sees it.
+        exited.catch(() => undefined);
         return { child, output, sidecar, exited, stderr };
     });
 
     const totalStats = emptyStats();
-    const hardlinks: TarEntry[] = [];
+    const linkedPaths: string[] = [];
 
     try {
         const marker = encodeSkippableJson({ t: "FCA", v: 1 });
@@ -183,7 +177,7 @@ async function* generateFramedArchive(
             }
             const sidecar = readFragmentSidecar(item.sidecar);
             addStats(totalStats, sidecar.stats);
-            hardlinks.push(...sidecar.deferred);
+            for (const file of sidecar.linkedPaths) linkedPaths.push(file);
 
             const length = statSync(item.output).size;
             const header = encodeSkippableJson({ t: "f", k: "fragment", n: length });
@@ -195,32 +189,30 @@ async function* generateFramedArchive(
             rmSync(item.output, { force: true });
         }
 
-        // The tail is a normal frame so upstream tar sees the deferred links
-        // and the end-of-archive blocks after decompression.
-        const tailChunks: Uint8Array[] = [];
-        for (const entry of hardlinks) {
-            tailChunks.push(...encodedEntry(entry));
+        // Only multiply-linked files require global inode tracking. Spool one
+        // complete frame (not individual compressor chunks) for their data.
+        if (linkedPaths.length) {
+            const linked = linkedFileStream(options, linkedPaths, totalStats);
+            const output = path.join(tmp, "linked.zst");
+            await pipeline(compressIterable(linked, CompressionMethod.ZstdWithoutLong), createWriteStream(output));
+            yield encodeSkippableJson({ t: "f", k: "links", n: statSync(output).size });
+            yield* createReadStream(output);
         }
-        tailChunks.push(TAR_END);
-        const tail = await compressChunks(tailChunks, CompressionMethod.ZstdWithoutLong);
+        const tail = await compressChunks([TAR_END], CompressionMethod.ZstdWithoutLong);
         const tailHeader = encodeSkippableJson({ t: "f", k: "tail", n: tail.byteLength });
         yield tailHeader;
         yield tail;
 
-        totalStats.entries += hardlinks.length + 1;
+        totalStats.entries++;
         totalStats.directories += 1;
-        totalStats.hardlinks += hardlinks.length;
         metrics.addBytes("archive.uncompressed", totalStats.uncompressedBytes);
         options.onFileBytes?.(totalStats.uncompressedBytes);
 
         // Explicit end marker so frame-aware restore can finish cleanly.
         yield encodeSkippableJson({ t: "end" });
 
-        for (const entry of hardlinks) {
-            options.onEntry?.(entry);
-        }
         metrics.setMeta("parallelFragments", plan.groups.length);
-        metrics.setMeta("deferredHardlinks", hardlinks.length);
+        metrics.setMeta("deferredHardlinks", totalStats.hardlinks);
         metrics.setMeta("framedArchive", true);
         options.onStats?.(totalStats);
     } finally {

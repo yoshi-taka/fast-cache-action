@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { link, mkdir, readFile, stat, utimes, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, readFile, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -8,6 +8,8 @@ import { createFramedArchiveStream, isSkippableMagic } from "../src/archive/fram
 import { feedFramedStream } from "../src/archive/framedRestore";
 import { createDecompressor, detectArchiveFormat } from "../src/archive/compression";
 import { TarExtractor } from "../src/archive/reader";
+import { isZeroBlock, parseHeader, type TarEntry } from "../src/archive/tar";
+import { linkedFileStream, type TarCreateStats } from "../src/archive/writer";
 import { cleanup, tempDir, treeManifest } from "./helpers";
 
 const dirs: string[] = [];
@@ -76,10 +78,15 @@ function enableFragments(): void {
     process.env["FAST_CACHE_PARALLEL_WORKERS"] = "2";
 }
 
-async function framedArchive(workspace: string, tree: string): Promise<Buffer> {
+async function framedArchive(
+    workspace: string,
+    tree: string,
+    onEntry?: (entry: TarEntry) => void,
+    onStats?: (stats: TarCreateStats) => void
+): Promise<Buffer> {
     const chunks: Buffer[] = [];
     const stream = createFramedArchiveStream(
-        { workspace, roots: [tree] },
+        { workspace, roots: [tree], onEntry, onStats },
         CompressionMethod.ZstdWithoutLong
     );
     expect(stream).toBeDefined();
@@ -128,6 +135,124 @@ test("framed archive decompresses to a valid tar and keeps hardlinks", async () 
     expect(await readFile(path.join(out, "tree", "pkg-00", "link.txt"), "utf8")).toBe(
         "payload 35\n"
     );
+});
+
+test("deferred hardlinks re-announce their parent directory first", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const tree = await makeLinkedTree(workspace);
+    enableFragments();
+    // onEntry only sees the trailer: fragments are child processes and the
+    // root header is written directly.
+    const entries: TarEntry[] = [];
+    await framedArchive(workspace, tree, entry => entries.push(entry));
+
+    const seen = new Set<string>();
+    let currentDir = "";
+    let hardlinks = 0;
+    for (const entry of entries) {
+        if (entry.type === "dir") {
+            currentDir = entry.name.replace(/\/$/, "");
+            continue;
+        }
+        // A tar reader may finalize a directory as soon as the stream leaves
+        // it, so each trailer group must be preceded by its parent header.
+        expect(path.posix.dirname(entry.name)).toBe(currentDir);
+        if (entry.type === "hardlink") {
+            expect(seen.has(entry.linkname)).toBe(true);
+            hardlinks++;
+        }
+        seen.add(entry.name);
+    }
+    expect(hardlinks).toBeGreaterThan(0);
+});
+
+function tallyEntries(tar: Buffer): Record<string, number> {
+    const counts: Record<string, number> = {};
+    let offset = 0;
+    while (offset + 512 <= tar.byteLength) {
+        const block = tar.subarray(offset, offset + 512);
+        if (isZeroBlock(block)) {
+            break;
+        }
+        const { entry } = parseHeader(block, offset);
+        counts[entry.type] = (counts[entry.type] ?? 0) + 1;
+        offset += 512 + Math.ceil(entry.size / 512) * 512;
+    }
+    return counts;
+}
+
+test("re-emitted parent headers are real directories and do not inflate file counts", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const tree = await makeLinkedTree(workspace);
+    enableFragments();
+    const entries: TarEntry[] = [];
+    let stats: TarCreateStats | undefined;
+    const archive = await framedArchive(
+        workspace,
+        tree,
+        entry => entries.push(entry),
+        value => {
+            stats = value;
+        }
+    );
+    expect(stats).toBeDefined();
+
+    for (const entry of entries.filter(value => value.type === "dir")) {
+        // Only planner descendants, and only real directories: never the
+        // target of a symlink.
+        expect(entry.name === "tree/" || entry.name.startsWith("tree/")).toBe(true);
+        expect((await lstat(path.join(workspace, entry.name))).isDirectory()).toBe(true);
+    }
+
+    const counts = tallyEntries(await decompress(archive));
+    expect(counts["dir"] ?? 0).toBe(stats!.directories);
+    expect(counts["file"] ?? 0).toBe(stats!.files);
+    expect(counts["hardlink"] ?? 0).toBe(stats!.hardlinks);
+    expect(counts["symlink"] ?? 0).toBe(stats!.symlinks);
+    expect(
+        (counts["dir"] ?? 0) +
+            (counts["file"] ?? 0) +
+            (counts["hardlink"] ?? 0) +
+            (counts["symlink"] ?? 0)
+    ).toBe(stats!.entries);
+});
+
+test("parent re-emission refuses a symlinked parent", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const tree = path.join(workspace, "tree");
+    const outside = path.join(workspace, "outside");
+    await mkdir(tree);
+    await mkdir(outside);
+    await writeFile(path.join(outside, "file.txt"), "payload\n");
+    await symlink(outside, path.join(tree, "link"));
+
+    const entries: TarEntry[] = [];
+    const stats: TarCreateStats = {
+        entries: 0,
+        files: 0,
+        directories: 0,
+        symlinks: 0,
+        hardlinks: 0,
+        uncompressedBytes: 0
+    };
+    const stream = linkedFileStream(
+        { workspace, onEntry: entry => entries.push(entry) },
+        [path.join(tree, "link", "file.txt")],
+        stats
+    );
+    for await (const _chunk of stream) {
+        // Drain the archive.
+    }
+
+    expect(entries.filter(entry => entry.type === "dir")).toEqual([]);
+    expect(entries.filter(entry => entry.type === "file").map(entry => entry.name)).toEqual([
+        "tree/link/file.txt"
+    ]);
+    expect(stats.files).toBe(1);
+    expect(stats.directories).toBe(0);
 });
 
 test("frame-aware streaming works without concatenated-frame decoding", async () => {

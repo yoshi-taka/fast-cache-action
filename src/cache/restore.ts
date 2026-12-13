@@ -247,6 +247,8 @@ export async function restoreCache(
         if (framed) {
             extractor.setFastTar(true);
         }
+        // The HTTP content length is free; no extra filesystem stats.
+        extractor.setArchiveBytes(stream.contentLength);
         // macOS pipelines better with one decompressor per frame; on Linux a
         // single concatenated stream is faster. Node needs frame-aware decoding
         // because its zstd decoder stops after the first frame.

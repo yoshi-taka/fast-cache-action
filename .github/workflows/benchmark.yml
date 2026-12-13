@@ -12,9 +12,9 @@ on:
         required: false
         default: "3"
       sync_limit:
-        description: "Optional sync extraction limit in bytes (0 = async only)"
+        description: "Small-file threshold in bytes (auto: production default, 0: async only)"
         required: false
-        default: "0"
+        default: "auto"
       sync_read:
         description: "Use synchronous file reads during save (auto, 0, 1)"
         required: false
@@ -99,13 +99,16 @@ jobs:
           cat /proc/sys/vm/dirty_bytes /proc/sys/vm/dirty_background_bytes 2>/dev/null || true
       - name: Run benchmark
         env:
-          FAST_CACHE_SYNC_EXTRACT_LIMIT: ${{ github.event.inputs.sync_limit || '0' }}
+          FAST_CACHE_SYNC_EXTRACT_LIMIT: ${{ github.event.inputs.sync_limit || 'auto' }}
           FAST_CACHE_SYNC_READ: ${{ github.event.inputs.sync_read || 'auto' }}
           FAST_CACHE_WRITE_WORKERS: ${{ github.event.inputs.write_workers || 'auto' }}
           FAST_CACHE_GC_EVERY: ${{ github.event.inputs.gc_every || '10000' }}
           FAST_CACHE_EXTRACT_CONCURRENCY: ${{ github.event.inputs.extract_concurrency || '64' }}
           FAST_CACHE_PARALLEL_SAVE: ${{ github.event.inputs.parallel_save || 'auto' }}
         run: |
+          if [ "$FAST_CACHE_SYNC_EXTRACT_LIMIT" = auto ]; then
+            unset FAST_CACHE_SYNC_EXTRACT_LIMIT
+          fi
           bun run bench -- \
             --workdir "$RUNNER_TEMP/fast-cache-bench" \
             --files "${{ github.event.inputs.files || matrix.files }}" \

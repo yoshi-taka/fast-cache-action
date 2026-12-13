@@ -4,13 +4,17 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { CompressionMethod } from "../src/constants";
-import { createParallelTarStream } from "../src/archive/writer";
-import { isZeroBlock, parseHeader } from "../src/archive/tar";
+import { createIterativeTarStream, createParallelTarStream } from "../src/archive/writer";
+import { isZeroBlock, parseHeader, parseNumeric } from "../src/archive/tar";
+import { TarExtractor } from "../src/archive/reader";
+import { WritePool } from "../src/archive/writePool";
 import {
     archiveToBuffer,
+    captureEnv,
     cleanup,
     extractBuffer,
     makeSampleTree,
+    rawTar,
     tempDir,
     treeManifest
 } from "./helpers";
@@ -75,6 +79,104 @@ test("extracts a zero-byte file", async () => {
     await extractBuffer(out, archive);
     const info = await stat(path.join(out, "tree", "zero"));
     expect(info.size).toBe(0);
+});
+
+test("tar numbers retain wide octal sizes and GNU encodings", () => {
+    expect(parseNumeric(Buffer.from("77777777777\0"), 0, 12)).toBe(2 ** 33 - 1);
+    expect(parseNumeric(Buffer.from(" -17\0 "), 0, 6)).toBe(-15);
+    expect(parseNumeric(Buffer.from([0x80, 1, 2]), 0, 3)).toBe(258);
+});
+
+test("iterative save and framed writes preserve PAX names and payloads across slab boundaries", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const tree = path.join(workspace, "tree");
+    await mkdir(tree);
+    const out = path.join(workspace, "out");
+    await mkdir(out);
+    const sizes = [0, 511, 512, 513, 262143, 262144, 262145, 7];
+    for (const [i, size] of sizes.entries()) {
+        const name = `${i}-${i % 2 ? "文".repeat(40) : "short"}`;
+        await Bun.write(path.join(tree, name), Buffer.alloc(size, i + 1));
+    }
+    const extractor = new TarExtractor({ destination: out, fastTar: true });
+    for await (const chunk of createIterativeTarStream({ workspace, roots: [tree] })) {
+        await extractor.write(chunk);
+    }
+    expect((await extractor.finish()).files).toBe(sizes.length);
+    expect(await treeManifest(path.join(out, "tree"))).toEqual(await treeManifest(tree));
+});
+
+test("split tar preserves file contents and unrelated hardlinks across worker startup and queue pressure", async () => {
+    const destination = await tempDir();
+    dirs.push(destination);
+    const restore = captureEnv(["FAST_CACHE_WRITE_WORKERS", "FAST_CACHE_SYNC_EXTRACT_LIMIT"]);
+    try {
+        process.env.FAST_CACHE_WRITE_WORKERS = "1";
+        process.env.FAST_CACHE_SYNC_EXTRACT_LIMIT = "4096";
+        const original = path.join(destination, "original");
+        await Bun.write(original, "keep");
+        await link(original, path.join(destination, "f0"));
+        await link(original, path.join(destination, "f350"));
+        const files = Array.from({ length: 400 }, (_, i) => ({
+            name: `f${i}`,
+            data: i % 3 === 1 ? "" : `body-${i}`
+        }));
+        const tar = rawTar(files);
+        const extractor = new TarExtractor({ destination });
+        for (let offset = 0; offset < tar.length; offset += 8191) {
+            await extractor.write(tar.subarray(offset, offset + 8191));
+        }
+        expect((await extractor.finish()).files).toBe(files.length);
+        expect(await readFile(original, "utf8")).toBe("keep");
+        for (const file of files) {
+            expect(await readFile(path.join(destination, file.name), "utf8")).toBe(file.data);
+        }
+    } finally {
+        restore();
+    }
+});
+
+test("a failed write in a worker batch fails extraction and drains other writes", async () => {
+    const destination = await tempDir();
+    dirs.push(destination);
+    await mkdir(path.join(destination, "f12"));
+    const restore = captureEnv(["FAST_CACHE_WRITE_WORKERS", "FAST_CACHE_SYNC_EXTRACT_LIMIT"]);
+    try {
+        process.env.FAST_CACHE_WRITE_WORKERS = "1";
+        process.env.FAST_CACHE_SYNC_EXTRACT_LIMIT = "4096";
+        const extractor = new TarExtractor({ destination, fastTar: true });
+        const tar = rawTar(Array.from({ length: 32 }, (_, i) => ({ name: `f${i}`, data: "ok" })));
+        await extractor.write(tar);
+        await expect(extractor.finish()).rejects.toThrow(/f12/);
+        expect(await readFile(path.join(destination, "f31"), "utf8")).toBe("ok");
+    } finally {
+        restore();
+    }
+});
+
+test("losing the last worker settles in-flight, queued and blocked writes", async () => {
+    const destination = await tempDir();
+    dirs.push(destination);
+    const pool = new WritePool(1, { maxPending: 2 });
+    const failed: number[] = [];
+    try {
+        const submitted = [0, 1, 2].map(i => pool.enqueue({
+            path: path.join(destination, `f${i}`),
+            chunks: [],
+            size: 0,
+            mode: 0o644,
+            mtime: 1
+        }, error => {
+            if (error) failed.push(i);
+        }));
+        // Inject failure before the event loop can deliver the first reply.
+        pool["workers"][0].worker.emit("error", new Error("worker startup failed"));
+        await Promise.all(submitted);
+        expect(failed.sort()).toEqual([0, 1, 2]);
+    } finally {
+        await pool.close();
+    }
 });
 
 test("streams a file larger than the read-ahead threshold", async () => {
@@ -151,35 +253,34 @@ test("parallel fragments emit hardlinks after their targets", async () => {
 
     const tar = Buffer.concat(chunks);
     const seen = new Set<string>();
+    const linkParents = new Set<string>();
     let offset = 0;
     let hardlinks = 0;
-    let firstHardlinkOffset = -1;
-    let lastContentOffset = -1;
+    let crossGroup = 0;
     while (offset + 512 <= tar.byteLength) {
         const block = tar.subarray(offset, offset + 512);
         if (isZeroBlock(block)) {
             break;
         }
-        const headerOffset = offset;
         const { entry } = parseHeader(block, offset);
         offset += 512;
         if (entry.type === "file") {
             seen.add(entry.name);
-            lastContentOffset = headerOffset;
         } else if (entry.type === "hardlink") {
+            // Every link follows its own target, not merely some earlier file.
             expect(seen.has(entry.linkname)).toBe(true);
             seen.add(entry.name);
-            if (firstHardlinkOffset < 0) {
-                firstHardlinkOffset = headerOffset;
+            linkParents.add(path.posix.dirname(entry.name));
+            if (path.posix.dirname(entry.linkname) !== path.posix.dirname(entry.name)) {
+                crossGroup++;
             }
             hardlinks++;
-        } else {
-            lastContentOffset = headerOffset;
         }
         offset += Math.ceil(entry.size / 512) * 512;
     }
     expect(hardlinks).toBe(count);
-    // Fragment mode defers every link to a trailer; the canonical file must
-    // therefore be behind the first link, never ahead of it.
-    expect(firstHardlinkOffset).toBeGreaterThan(lastContentOffset);
+    // The trailer interleaves parent headers with link groups; links must span
+    // groups and include targets from a different directory.
+    expect(linkParents.size).toBeGreaterThan(1);
+    expect(crossGroup).toBeGreaterThan(0);
 });

@@ -28,6 +28,20 @@ test("rejects relative path traversal", async () => {
     await expect(Bun.file(path.join(workspace, "escaped.txt")).exists()).resolves.toBe(false);
 });
 
+test("framed small files still validate parents, blocked links and traversal after worker startup", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const out = path.join(workspace, "out");
+    await mkdir(out);
+    await symlink(workspace, path.join(out, "outside"));
+    for (const name of ["safe/../../escape", "blocked/file", "outside/escape"]) {
+        const extractor = new TarExtractor({ destination: out, fastTar: true, blockedSymlinks: ["blocked"] });
+        const tar = rawTar([{ name: "first", data: "ok" }, { name, data: "bad" }]);
+        await expect(extractor.write(tar)).rejects.toThrow(/symlink|escapes allowed roots/);
+    }
+    expect(await Bun.file(path.join(workspace, "escape")).exists()).toBe(false);
+});
+
 test("rejects absolute paths outside allowed roots", async () => {
     const workspace = await tempDir();
     dirs.push(workspace);

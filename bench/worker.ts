@@ -2,12 +2,12 @@
  * Benchmark worker. Each mode runs in its own process so peak RSS is isolated.
  */
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, stat } from "node:fs/promises";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createArchiveStream } from "../src/archive/writer";
-import { createFramedArchiveStream } from "../src/archive/framed";
+import { createFramedArchiveStream, isSkippableMagic } from "../src/archive/framed";
 import { feedFramedStream } from "../src/archive/framedRestore";
 import { compressIterable, createDecompressor, waitForDrain } from "../src/archive/compression";
 import { TarExtractor } from "../src/archive/reader";
@@ -71,6 +71,7 @@ async function restoreOurs(workspace: string, archive: string, format: "zstd" | 
     const destination = path.join(workspace, "out");
     await mkdir(destination, { recursive: true });
     const extractor = new TarExtractor({ destination, concurrency: parseInt(Bun.env["FAST_CACHE_EXTRACT_CONCURRENCY"] ?? "64", 10) });
+    extractor.setArchiveBytes((await stat(archive)).size);
     metrics.start("restore.stream");
     const source = createReadStream(archive, { highWaterMark: 1024 * 1024 });
     const decompressor = createDecompressor(format);
@@ -104,11 +105,16 @@ async function restoreOurs(workspace: string, archive: string, format: "zstd" | 
         consumer.catch(err => decompressor.destroy(err as Error));
         try {
             const iterator = source[Symbol.asyncIterator]();
+            let first = true;
             while (true) {
                 const waitStart = performance.now();
                 const next = await iterator.next();
                 readWaitMs += performance.now() - waitStart;
                 if (next.done) break;
+                if (first) {
+                    extractor.setFastTar(isSkippableMagic(next.value));
+                    first = false;
+                }
                 if (!decompressor.write(next.value)) {
                     await waitForDrain(decompressor);
                 }
@@ -136,8 +142,10 @@ async function restoreFramed(workspace: string, archive: string): Promise<void> 
     await mkdir(destination, { recursive: true });
     const extractor = new TarExtractor({
         destination,
+        fastTar: true,
         concurrency: parseInt(Bun.env["FAST_CACHE_EXTRACT_CONCURRENCY"] ?? "64", 10)
     });
+    extractor.setArchiveBytes((await stat(archive)).size);
     metrics.start("restore.frames");
     await feedFramedStream(new Uint8Array(0), createReadStream(archive), extractor);
     const stats = await extractor.finish();
@@ -193,6 +201,8 @@ async function downloadOurs(workspace: string, archive: string, format: "zstd" |
     const extractor = new TarExtractor({ destination, concurrency: parseInt(Bun.env["FAST_CACHE_EXTRACT_CONCURRENCY"] ?? "64", 10) });
     metrics.start("download.connect");
     const stream = await openDownload(`http://127.0.0.1:${server.port}/cache`);
+    extractor.setFastTar(isSkippableMagic(stream.first));
+    extractor.setArchiveBytes(stream.contentLength);
     metrics.end("download.connect");
     const decompressor = createDecompressor(format)!;
     let downloadWaitMs = 0;

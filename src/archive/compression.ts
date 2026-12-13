@@ -40,7 +40,8 @@ export function detectArchiveFormat(prefix: Uint8Array): ArchiveFormat {
 export function createDecompressor(format: ArchiveFormat): Transform | undefined {
     switch (format) {
         case "zstd":
-            return createZstdDecompress();
+            // One zstd block instead of eight 16 KiB delivery callbacks.
+            return createZstdDecompress({ chunkSize: 128 * 1024 });
         case "gzip":
             return createGunzip();
         case "tar":

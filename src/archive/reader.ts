@@ -10,6 +10,7 @@
  *    Archive-created symlinks cannot be used as parents for later entries.
  */
 import {
+    chmodSync,
     closeSync,
     constants as fsConstants,
     fchmodSync,
@@ -20,11 +21,11 @@ import {
     readlinkSync,
     realpathSync,
     unlinkSync,
+    utimesSync,
     writeSync,
     writevSync
 } from "node:fs";
 import {
-    chmod,
     link,
     lstat,
     lutimes,
@@ -34,9 +35,9 @@ import {
     rmdir,
     symlink,
     unlink,
-    utimes,
     type FileHandle
 } from "node:fs/promises";
+import { availableParallelism } from "node:os";
 import * as path from "node:path";
 
 import { ArchiveError } from "../errors";
@@ -45,6 +46,7 @@ import {
     BLOCK_SIZE,
     isZeroBlock,
     parseHeader,
+    parseNumeric,
     parsePax,
     type TarEntry
 } from "./tar";
@@ -118,6 +120,14 @@ interface PendingHardlink {
 }
 
 const MAX_META_SIZE = 16 * 1024 * 1024;
+const READY = Promise.resolve();
+const INLINE_FILES = 64;
+// Startup proxy for large framed downloads: below this, extra workers cost more
+// than they save. The compressed size is already known from the download.
+const LARGE_FRAMED_BYTES = 4 * 1024 * 1024;
+// Only canonical POSIX descendants can bypass path.resolve. Other names,
+// including trailing slashes and relative traversal, use the full checks.
+const NON_CANONICAL = /(?:^|\/)\.{1,2}(?:\/|$)|^\/|\/\/|\/$|\0/;
 const NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
 
 function isWindows(): boolean {
@@ -195,7 +205,14 @@ export class TarExtractor {
     private canonicalRootsPromise: Promise<string[]> | undefined;
     private canonicalRootsSyncCache: string[] | undefined;
     private readonly syncLimit: number;
-    private readonly writePool: WritePool | undefined;
+    private readonly writeWorkers: number;
+    private readonly writeWorkersAuto: boolean;
+    // Wide batching and the exact-parent shortcut are production defaults only
+    // for the adaptive 4-worker large framed Linux x64 Bun case.
+    private wide = false;
+    private archiveBytes: number | undefined;
+    private smallFiles = 0;
+    private writePool?: WritePool;
     private readonly pendingHardlinks: PendingHardlink[] = [];
     private readonly dirMeta: DirMeta[] = [];
 
@@ -227,11 +244,12 @@ export class TarExtractor {
         );
         this.fastTar = options.fastTar === true;
         this.onDeferredHardlink = options.onDeferredHardlink;
-        // On the GitHub Linux runner the pool competed with the parser and was
-        // slower; macOS benefits. FAST_CACHE_WRITE_WORKERS overrides both.
+        // Leave CPU for parsing and decompression on smaller Linux runners.
         const defaultWriteWorkers =
-            process.platform === "darwin" ? 4 : process.platform === "linux" ? 2 : 0;
+            process.platform === "darwin" ? 4 : process.platform === "linux"
+                ? (process.arch === "x64" && typeof Bun !== "undefined" ? 3 : 2) : 0;
         const writeWorkersEnv = process.env["FAST_CACHE_WRITE_WORKERS"];
+        this.writeWorkersAuto = writeWorkersEnv === undefined || writeWorkersEnv === "auto";
         const writeWorkers = Math.max(
             0,
             parseInt(
@@ -241,7 +259,7 @@ export class TarExtractor {
                 10
             )
         );
-        this.writePool = writeWorkers > 0 ? new WritePool(writeWorkers) : undefined;
+        this.writeWorkers = writeWorkers;
         const limit = process.env["FAST_CACHE_SYNC_EXTRACT_LIMIT"];
         this.syncLimit =
             limit !== undefined
@@ -271,14 +289,16 @@ export class TarExtractor {
         if (!entryName) {
             throw new ArchiveError("Tar entry has an empty name");
         }
-        let normalized = entryName;
-        if (isWindows()) {
-            normalized = normalized.replace(/\//g, "\\");
+        let target: string;
+        if (path.sep === "/" && this.destination !== "/" && !NON_CANONICAL.test(entryName)) {
+            target = `${this.destination}/${entryName}`;
+        } else {
+            const normalized = isWindows() ? entryName.replace(/\//g, "\\") : entryName;
+            target = path.isAbsolute(normalized)
+                ? path.normalize(normalized)
+                : path.resolve(this.destination, normalized);
+            this.checkAllowedResolved(target, entryName);
         }
-        const target = path.isAbsolute(normalized)
-            ? path.normalize(normalized)
-            : path.resolve(this.destination, normalized);
-        this.checkAllowedResolved(target, entryName);
         for (const blocked of this.blockedSymlinks) {
             if (target !== blocked && isUnderNormalized(target, blocked)) {
                 throw new ArchiveError(`Tar entry is below an archive symlink: ${entryName}`);
@@ -307,6 +327,42 @@ export class TarExtractor {
 
     setFastTar(value: boolean): void {
         this.fastTar = value;
+        this.refreshWide();
+    }
+
+    /** Compressed archive size, when already known. Used only for worker tuning. */
+    setArchiveBytes(bytes: number | undefined): void {
+        this.archiveBytes = bytes;
+        this.refreshWide();
+    }
+
+    /**
+     * The adaptive fourth writer applies only to a large framed archive on a
+     * Linux x64 Bun host with at least four CPUs. An explicit
+     * FAST_CACHE_WRITE_WORKERS value always wins.
+     */
+    private adaptiveLargeFramed(): boolean {
+        return (
+            this.writeWorkersAuto &&
+            this.fastTar &&
+            this.archiveBytes !== undefined &&
+            this.archiveBytes >= LARGE_FRAMED_BYTES &&
+            process.platform === "linux" &&
+            process.arch === "x64" &&
+            typeof Bun !== "undefined" &&
+            availableParallelism() >= 4
+        );
+    }
+
+    private refreshWide(): void {
+        this.wide = this.adaptiveLargeFramed();
+    }
+
+    private workerCount(): number {
+        if (!this.adaptiveLargeFramed()) {
+            return this.writeWorkers;
+        }
+        return Math.max(this.writeWorkers, 4);
     }
 
     private canonicalRoots(): Promise<string[]> {
@@ -339,6 +395,36 @@ export class TarExtractor {
         return this.canonicalRootsSyncCache;
     }
 
+    /**
+     * Hot-path parent creation for wide Linux restores. On POSIX `target` is
+     * already absolute and canonical (see resolveEntryTarget), so its parent is
+     * a substring and an exact validated parent can be reused without
+     * path.dirname/resolve. Only an exact parent is reused, never an ancestor
+     * prefix: a later archive symlink could otherwise shadow an intermediate
+     * component. The symlink check stays explicit, and everything else falls
+     * back to the full ensureDirSync validation.
+     */
+    private ensureParentSync(target: string): void {
+        if (!this.wide || path.sep !== "/") {
+            this.ensureDirSync(path.dirname(target));
+            return;
+        }
+        const slash = target.lastIndexOf("/");
+        if (slash <= 0) {
+            this.ensureDirSync(path.dirname(target));
+            return;
+        }
+        const dir = target.slice(0, slash);
+        if (dir === this.lastDirSync) {
+            return;
+        }
+        if (this.dirSafe.has(dir) && !this.symlinkParents.has(dir)) {
+            this.lastDirSync = dir;
+            return;
+        }
+        this.ensureDirSync(dir);
+    }
+
     private ensureDirSync(dir: string): void {
         if (dir === this.lastDirSync) {
             return;
@@ -362,6 +448,9 @@ export class TarExtractor {
         }
         try {
             mkdirSync(normalized);
+            this.dirSafe.add(normalized);
+            this.lastDirSync = dir;
+            return;
         } catch (err) {
             const code = (err as NodeJS.ErrnoException).code;
             if (code !== "EEXIST") {
@@ -413,6 +502,9 @@ export class TarExtractor {
             }
             try {
                 await mkdir(normalized);
+                this.dirSafe.add(normalized);
+                this.lastDir = dir;
+                return;
             } catch (err) {
                 const code = (err as NodeJS.ErrnoException).code;
                 if (code !== "EEXIST") {
@@ -516,8 +608,8 @@ export class TarExtractor {
             needsChmod: false,
             done: false,
             sync: false,
-            ready: Promise.resolve(),
-            flushing: Promise.resolve()
+            ready: READY,
+            flushing: READY
         };
         this.currentFile = job;
         this.fileWritten = 0;
@@ -670,36 +762,12 @@ export class TarExtractor {
             if (this.writePool?.available) {
                 job.done = true;
                 try {
-                    this.ensureDirSync(path.dirname(job.target));
-                    const data = new ArrayBuffer(job.written);
-                    const view = Buffer.from(data);
-                    let offset = 0;
-                    for (const chunk of job.chunks) {
-                        view.set(chunk, offset);
-                        offset += chunk.byteLength;
-                    }
-                    let settled = false;
-                    const done = (error?: Error) => {
-                        if (settled) {
-                            return;
-                        }
-                        settled = true;
-                        if (error) {
-                            this.fail(error);
-                        }
-                        this.pendingFileDone();
-                    };
-                    return this.writePool
-                        .enqueue(
-                            {
-                                path: job.target,
-                                data,
-                                mode: job.mode,
-                                mtime: job.mtime
-                            },
-                            done
-                        )
-                        .catch(done);
+                    this.ensureParentSync(job.target);
+                    const pending = this.writePool.enqueue(
+                        { path: job.target, chunks: job.chunks, size: job.size, mode: job.mode, mtime: job.mtime },
+                        this.workerDone
+                    );
+                    return pending?.catch(this.workerDone);
                 } catch (err) {
                     this.fail(err as Error);
                     this.pendingFileDone();
@@ -744,6 +812,11 @@ export class TarExtractor {
         void wait;
     }
 
+    private readonly workerDone = (error?: Error): void => {
+        if (error) this.fail(error);
+        this.pendingFileDone();
+    };
+
     private finishSyncFile(job: FileJob): void {
         if (job.done) {
             return;
@@ -754,7 +827,7 @@ export class TarExtractor {
                 `Truncated data for ${job.target}: expected ${job.size}, got ${job.written}`
             );
         }
-        this.ensureDirSync(path.dirname(job.target));
+        this.ensureParentSync(job.target);
         const flags =
             fsConstants.O_WRONLY |
             fsConstants.O_CREAT |
@@ -780,7 +853,9 @@ export class TarExtractor {
                 if (existing?.isDirectory() && !existing.isSymbolicLink()) {
                     throw new ArchiveError(`Cannot replace directory with file: ${job.target}`);
                 }
-                if (existing?.isSymbolicLink()) {
+                if (existing && (this.writeWorkers > 0 || existing.isSymbolicLink())) {
+                    // Match writeOne even before the pool starts: never truncate
+                    // another file through a pre-existing hardlink.
                     unlinkSync(job.target);
                     fd = openSync(job.target, flags, job.mode);
                 } else if (existing) {
@@ -826,7 +901,11 @@ export class TarExtractor {
     }
 
     private async handleDirectory(entry: TarEntry, target: string): Promise<void> {
-        await this.ensureDir(target);
+        if (this.syncLimit > 0) {
+            this.ensureDirSync(target);
+        } else {
+            await this.ensureDir(target);
+        }
         this.stats.directories++;
         if (!this.deferDirectoryMetadata) {
             this.dirMeta.push({ target, mode: entry.mode, mtime: entry.mtime });
@@ -970,7 +1049,7 @@ export class TarExtractor {
         }
     }
 
-    private async beginEntryFromHeader(block: Buffer): Promise<void> {
+    private beginEntryFromHeader(block: Buffer, available: number): Promise<void> | undefined {
         const parsed = parseHeader(block, this.parsedBytes - BLOCK_SIZE, !this.fastTar);
         let entry = parsed.entry;
 
@@ -1014,18 +1093,27 @@ export class TarExtractor {
 
         if (entry.type === "file") {
             this.startFile(entry, this.resolveEntryTarget(entry.name));
+            // Fragments indicate a large tree. Otherwise avoid starting workers
+            // for short streams, but don't serialize a prefix of a large chunk.
+            const remaining = available - entry.size - this.remainingPadding;
+            if (
+                !this.writePool && this.writeWorkers > 0 && this.currentFile?.sync &&
+                (this.fastTar || ++this.smallFiles > INLINE_FILES || remaining > INLINE_FILES * 1024)
+            ) {
+                this.writePool = new WritePool(this.workerCount(), this.wide ? { wide: true } : undefined);
+            }
             this.stats.entries++;
             this.onEntry?.(entry);
             this.stats.files++;
             this.state = entry.size > 0 ? "data" : "padding";
             if (entry.size === 0) {
-                await this.endFileData();
+                return this.endFileData();
             }
         } else {
             // Directory and link creation must be complete before a later
             // entry can refer to it (especially an archive-created symlink).
-            await this.handleEntry(entry);
             this.state = "padding";
+            return this.handleEntry(entry);
         }
     }
 
@@ -1055,7 +1143,8 @@ export class TarExtractor {
                 this.state = "done";
                 return;
             }
-            await this.beginEntryFromHeader(header);
+            const pending = this.beginEntryFromHeader(header, data.length - offset);
+            if (pending) await pending;
         }
         while (offset < data.length) {
             if (this.firstError) {
@@ -1069,6 +1158,38 @@ export class TarExtractor {
                         offset = data.length;
                         break;
                     }
+                    // Most entries in our framed archives fit entirely in the
+                    // current chunk. Avoid building an intermediate TarEntry
+                    // and FileJob for these. Paths still go through both checks.
+                    if (
+                        this.fastTar && !this.onEntry && !this.pendingPax &&
+                        this.writePool?.available && data[offset + 156] === 0x30 &&
+                        !data[offset + 345] && Buffer.isBuffer(data)
+                    ) {
+                        const size = parseNumeric(data, offset + 124, 12);
+                        const end = offset + BLOCK_SIZE + Math.ceil(size / BLOCK_SIZE) * BLOCK_SIZE;
+                        if (size >= 0 && size <= this.syncLimit && end <= data.length) {
+                            const nul = data.indexOf(0, offset);
+                            const name = data.toString("utf8", offset, nul < 0 ? offset + 100 : Math.min(offset + 100, nul));
+                            const target = this.resolveEntryTarget(name);
+                            this.ensureParentSync(target);
+                            const mode = (parseNumeric(data, offset + 100, 8) & 0o7777) || 0o644;
+                            const mtime = parseNumeric(data, offset + 136, 12);
+                            const payload = data.subarray(offset + BLOCK_SIZE, offset + BLOCK_SIZE + size);
+                            this.stats.entries++;
+                            this.stats.files++;
+                            this.stats.fileBytes += size;
+                            this.parsedBytes += BLOCK_SIZE;
+                            this.pendingFiles++;
+                            offset = end;
+                            const pending = this.writePool.enqueue(
+                                { path: target, chunks: [payload], size, mode: mode & ~this.umask, mtime },
+                                this.workerDone
+                            );
+                            if (pending) await pending.catch(this.workerDone);
+                            break;
+                        }
+                    }
                     const block = data.subarray(offset, offset + BLOCK_SIZE);
                     offset += BLOCK_SIZE;
                     this.parsedBytes += BLOCK_SIZE;
@@ -1076,7 +1197,8 @@ export class TarExtractor {
                         this.state = "done";
                         break;
                     }
-                    await this.beginEntryFromHeader(block as Buffer);
+                    const pending = this.beginEntryFromHeader(block as Buffer, data.length - offset);
+                    if (pending) await pending;
                     break;
                 }
                 case "meta": {
@@ -1181,7 +1303,7 @@ export class TarExtractor {
         }
         await this.closeCurrentAndWait();
         await this.resolveHardlinks();
-        await this.applyDirectoryMetadata();
+        this.applyDirectoryMetadata();
         if (this.firstError) {
             throw this.firstError;
         }
@@ -1233,14 +1355,16 @@ export class TarExtractor {
         }
     }
 
-    private async applyDirectoryMetadata(): Promise<void> {
+    private applyDirectoryMetadata(): void {
+        // The stream and workers are drained. Finalize children before parents
+        // without two event-loop round trips per directory.
         const sorted = [...this.dirMeta].sort((a, b) => b.target.length - a.target.length);
         for (const dir of sorted) {
             try {
                 const mode = (dir.mode || 0o755) & ~this.umask;
-                await chmod(dir.target, mode);
+                chmodSync(dir.target, mode);
                 const date = new Date(dir.mtime * 1000);
-                await utimes(dir.target, date, date);
+                utimesSync(dir.target, date, date);
             } catch (err) {
                 const code = (err as NodeJS.ErrnoException).code;
                 if (code !== "ENOENT") {

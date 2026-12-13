@@ -105,20 +105,24 @@ export async function saveCache(
 
     if (serviceVersion === "v2") {
         metrics.start("save.reserve");
-        const entry = await createCacheEntryV2(
+        const reservation = createCacheEntryV2(
             key,
             paths,
             compressionMethod,
             enableCrossOsArchive
         );
-        metrics.end("save.reserve");
-        const sink = new AzureBlockSink(entry.uploadUrl, {
-            blockSize: parseInt(process.env["FAST_CACHE_UPLOAD_BLOCK_SIZE"] ?? String(32 * MiB), 10),
-            concurrency: uploadConcurrency()
+        const sink = reservation.then(entry => {
+            metrics.end("save.reserve");
+            // Fragment workers keep packing while the reservation is in flight.
+            return new AzureBlockSink(entry.uploadUrl, {
+                blockSize: parseInt(process.env["FAST_CACHE_UPLOAD_BLOCK_SIZE"] ?? String(32 * MiB), 10),
+                concurrency: uploadConcurrency()
+            });
         });
         const result = await streamArchive(resolved.roots, workspace, compressionMethod, sink, stats => {
             tarStats = stats;
-        }, options);
+        });
+        const entry = await reservation;
         metrics.start("save.finalize");
         cacheId = await finalizeCacheEntryV2(key, entry.version, result.size);
         metrics.end("save.finalize");
@@ -139,7 +143,7 @@ export async function saveCache(
         });
         const result = await streamArchive(resolved.roots, workspace, compressionMethod, sink, stats => {
             tarStats = stats;
-        }, options);
+        });
         metrics.start("save.commit");
         await commitCacheV1(reservation.cacheId, result.size);
         metrics.end("save.commit");
@@ -167,9 +171,8 @@ async function streamArchive(
     roots: string[],
     workspace: string,
     method: CompressionMethod,
-    sink: UploadSink,
-    onStats: (stats: TarCreateStats) => void,
-    options: CacheOptions
+    destination: UploadSink | Promise<UploadSink>,
+    onStats: (stats: TarCreateStats) => void
 ): Promise<{ size: number }> {
     const archiveOptions = {
         workspace,
@@ -178,11 +181,20 @@ async function streamArchive(
         onFileBytes: (bytes: number) => metrics.addBytes("archive.read", bytes),
         onStats
     };
+    // A framed stream spawns its children before yielding the marker. Let
+    // those children work during reservation, but do not buffer their output.
+    // On reservation failure for-await closes the generator and its children.
+    let sink: UploadSink | undefined;
+    if (destination instanceof Promise) {
+        // Observe an early failure even if planning throws before the first yield.
+        destination.catch(() => undefined);
+    }
     const framed = createFramedArchiveStream(archiveOptions, method);
     let source: AsyncIterable<Uint8Array>;
     if (framed) {
         source = framed;
     } else {
+        sink = await destination;
         source = compressIterable(
             createArchiveStream(archiveOptions),
             method,
@@ -193,6 +205,7 @@ async function streamArchive(
     let uploaded = 0;
     try {
         for await (const chunk of source) {
+            sink ??= await destination;
             uploaded += chunk.byteLength;
             if (uploaded > CacheFileSizeLimit) {
                 throw new Error(
@@ -201,8 +214,7 @@ async function streamArchive(
             }
             await sink.write(chunk);
         }
-        const result = await sink.finish();
-        return result;
+        return await (sink ?? await destination).finish();
     } finally {
         metrics.end("save.upload", { bytes: uploaded });
         if (uploaded > 0) {

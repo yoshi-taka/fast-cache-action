@@ -3,20 +3,55 @@
  *
  * The main thread still parses the tar stream, validates every path and
  * creates parent directories. Workers only perform the final
- * writeFileSync/fchmod/utimes sequence for small files. Jobs are batched so
+ * write and metadata sequence for small files. Jobs are batched so
  * 300k files do not mean 300k messages.
+ *
+ * Each batch crosses the thread boundary as one packed buffer:
+ *   u32 count, u32 dataOffset, u32 resultOffset, u32 reserved
+ *   record[count]: u32 pathOffset, u32 size, u32 mode, u32 flags, f64 mtime
+ *   NUL-terminated paths, payload bytes, i32 results
+ * On Linux x64 a single native call walks the records, so per-file FFI and
+ * string marshalling disappear. Everything else falls back to JS per job.
  */
 import { Worker } from "node:worker_threads";
+import linuxWriter from "./write-linux.c" with { type: "text" };
 
 const WORKER_CODE = `
-const { parentPort } = require("node:worker_threads");
+const { parentPort, workerData } = require("node:worker_threads");
 const fs = require("node:fs");
 
-function writeOne(job) {
-    const target = job.path;
-    const data = Buffer.from(job.data);
+function loadNative() {
+    if (!workerData) return;
+    let dir;
     try {
-        fs.writeFileSync(target, data, { mode: job.mode, flag: "wx" });
+        const { cc } = require("bun:ffi");
+        dir = fs.mkdtempSync(require("node:path").join(require("node:os").tmpdir(), "fast-cache-"));
+        const source = dir + "/write.c";
+        fs.writeFileSync(source, workerData, {flag: "wx"});
+        return cc({ source, symbols: {
+            writeBatch: {args: ["ptr", "i32"], returns: "i32"}
+        }});
+    } catch {
+        // Bun versions without cc and restricted temporary directories.
+        return undefined;
+    } finally {
+        if (dir) fs.rmSync(dir, {recursive: true, force: true});
+    }
+}
+const native = loadNative();
+
+// Avoid a second path lookup on macOS.
+const useFd = process.platform === "darwin";
+function create(target, data, mode) {
+    if (useFd) return fs.openSync(target, "wx", mode);
+    fs.writeFileSync(target, data, { mode, flag: "wx" });
+}
+
+function writeJs(job, data) {
+    const target = job.path;
+    let fd;
+    try {
+        fd = create(target, data, job.mode);
     } catch (error) {
         if (error.code !== "EEXIST" && error.code !== "ELOOP") {
             throw error;
@@ -27,7 +62,17 @@ function writeOne(job) {
         }
         // Do not follow an existing symlink or keep an unrelated hardlink.
         fs.unlinkSync(target);
-        fs.writeFileSync(target, data, { mode: job.mode, flag: "wx" });
+        fd = create(target, data, job.mode);
+    }
+    if (useFd) {
+        try {
+            fs.writeFileSync(fd, data);
+            if ((job.mode & 0o7000) !== 0) fs.fchmodSync(fd, job.mode);
+            fs.futimesSync(fd, job.mtime, job.mtime);
+        } finally {
+            fs.closeSync(fd);
+        }
+        return;
     }
     if ((job.mode & 0o7000) !== 0) {
         fs.chmodSync(target, job.mode);
@@ -35,25 +80,159 @@ function writeOne(job) {
     fs.utimesSync(target, job.mtime, job.mtime);
 }
 
-parentPort.on("message", ({ id, jobs }) => {
-    const results = [];
-    for (const job of jobs) {
+parentPort.on("message", packed => {
+    const errors = {};
+    const buffer = Buffer.from(packed);
+    const view = new DataView(packed);
+    const count = view.getUint32(0, true);
+    const dataOffset = view.getUint32(4, true);
+    const resultOffset = view.getUint32(8, true);
+    let nativeFailed = !native;
+    let fatal = 0;
+    if (native) {
         try {
-            writeOne(job);
-            results.push({ ok: true });
-        } catch (error) {
-            results.push({ ok: false, error: String(error && error.message ? error.message : error) });
+            const status = native.symbols.writeBatch(buffer, packed.byteLength);
+            // The native side validates the whole layout before touching a
+            // file, so a negative status must not be replayed in JS.
+            if (status < 0) fatal = status;
+        } catch {
+            nativeFailed = true;
         }
     }
-    parentPort.postMessage({ id, results });
+    if (fatal < 0) {
+        for (let i = 0; i < count; i++) {
+            errors[i] = "Invalid write batch layout (" + fatal + ")";
+        }
+        parentPort.postMessage(errors);
+        return;
+    }
+    const results = new Int32Array(packed, resultOffset, count);
+    function pathAt(offset) {
+        const end = buffer.indexOf(0, offset);
+        return buffer.toString("utf8", offset, end < 0 || end > dataOffset ? dataOffset : end);
+    }
+    let offset = 0;
+    for (let i = 0; i < count; i++) {
+        const record = 16 + i * 24;
+        const size = view.getUint32(record + 4, true);
+        const start = dataOffset + offset;
+        offset += size;
+        const result = results[i];
+        if (!nativeFailed && (view.getUint32(record + 12, true) & 1)) {
+            if (result === 0) continue;
+            if (result < 0) {
+                errors[i] = "Cannot write " + pathAt(view.getUint32(record, true)) +
+                    " (errno " + -result + ")";
+                continue;
+            }
+        }
+        try {
+            writeJs(
+                {
+                    path: pathAt(view.getUint32(record, true)),
+                    mode: view.getUint32(record + 8, true),
+                    mtime: view.getFloat64(record + 16, true)
+                },
+                buffer.subarray(start, start + size)
+            );
+        } catch (error) {
+            errors[i] = String(error && error.message ? error.message : error);
+        }
+    }
+    parentPort.postMessage(errors);
 });
 `;
 
+const HEADER_BYTES = 16;
+const RECORD_BYTES = 24;
+const NATIVE_JOB = 1;
+const MAX_BATCH_BYTES = 0x7fffffff;
+
+function align(value: number, to: number): number {
+    if (!Number.isSafeInteger(value) || value < 0 || value > MAX_BATCH_BYTES - (to - 1)) {
+        throw new Error("write batch too large");
+    }
+    return (value + to - 1) & ~(to - 1);
+}
+
 export interface WriteJob {
     path: string;
-    data: ArrayBuffer;
+    chunks: Uint8Array[];
+    size: number;
     mode: number;
     mtime: number;
+}
+
+/**
+ * Pack a batch for the worker. Paths are NUL-terminated, metadata is fixed
+ * width and the payload is concatenated in job order. Exported for the
+ * layout test; the worker parses the same format in WORKER_CODE.
+ */
+export function packBatch(jobs: readonly WriteJob[]): ArrayBuffer {
+    const count = jobs.length;
+    let pathBytes = 0;
+    let payloadBytes = 0;
+    for (const job of jobs) {
+        if (job.path.includes("\0")) {
+            // Fail closed: a NUL would truncate the path in the worker.
+            throw new Error("write path contains NUL");
+        }
+        if (!Number.isSafeInteger(job.size) || job.size < 0 || job.size > MAX_BATCH_BYTES) {
+            throw new Error("invalid write job size");
+        }
+        let chunkBytes = 0;
+        for (const chunk of job.chunks) {
+            chunkBytes += chunk.length;
+            if (!Number.isSafeInteger(chunkBytes) || chunkBytes > job.size) {
+                throw new Error("write job chunk size mismatch");
+            }
+        }
+        if (chunkBytes !== job.size) {
+            throw new Error("write job chunk size mismatch");
+        }
+        pathBytes += Buffer.byteLength(job.path) + 1;
+        payloadBytes += job.size;
+        if (payloadBytes > MAX_BATCH_BYTES) {
+            throw new Error("write batch too large");
+        }
+    }
+    const pathsOffset = HEADER_BYTES + count * RECORD_BYTES;
+    const dataOffset = align(pathsOffset + pathBytes, 8);
+    const resultOffset = align(dataOffset + payloadBytes, 4);
+    const packed = new ArrayBuffer(align(resultOffset + count * 4, 8));
+    const view = new DataView(packed);
+    const bytes = new Uint8Array(packed);
+    const buffer = Buffer.from(packed);
+    view.setUint32(0, count, true);
+    view.setUint32(4, dataOffset, true);
+    view.setUint32(8, resultOffset, true);
+    let pathAt = pathsOffset;
+    let dataAt = dataOffset;
+    for (let i = 0; i < count; i++) {
+        const job = jobs[i];
+        const record = HEADER_BYTES + i * RECORD_BYTES;
+        const length = Buffer.byteLength(job.path);
+        buffer.write(job.path, pathAt, length, "utf8");
+        bytes[pathAt + length] = 0;
+        view.setUint32(record, pathAt, true);
+        view.setUint32(record + 4, job.size, true);
+        view.setUint32(record + 8, job.mode, true);
+        view.setUint32(
+            record + 12,
+            job.size > 0 && job.size <= 0x7fffffff && Number.isSafeInteger(job.mtime)
+                ? NATIVE_JOB
+                : 0,
+            true
+        );
+        view.setFloat64(record + 16, job.mtime, true);
+        pathAt += length + 1;
+        for (const chunk of job.chunks) {
+            bytes.set(chunk, dataAt);
+            dataAt += chunk.length;
+        }
+        job.chunks.length = 0;
+    }
+    return packed;
 }
 
 interface QueuedJob {
@@ -68,32 +247,57 @@ interface WorkerState {
     jobs: QueuedJob[];
 }
 
+/** Payload cap for one packed batch (paths and headers are extra). */
+const BATCH_PAYLOAD_BYTES = 1024 * 1024;
+/** Payload cap for everything queued or in flight in wide mode. */
+const WIDE_PENDING_BYTES = 64 * 1024 * 1024;
+/** Jobs per packed batch in wide mode (adaptive 4-worker Linux x64 Bun). */
+const WIDE_BATCH_SIZE = 256;
+
 export class WritePool {
     private readonly workers: WorkerState[] = [];
     private readonly queue: QueuedJob[] = [];
     private readonly batchSize: number;
     private readonly maxPending: number;
-    private readonly capacityWaiters: Array<() => void> = [];
+    private readonly maxPendingBytes: number;
+    private readonly capacityWaiters: Array<{ size: number; resolve: () => void }> = [];
     private pending = 0;
+    private pendingBytes = 0;
     private closed = false;
 
-    constructor(size: number, options: { batchSize?: number; maxPending?: number } = {}) {
-        this.batchSize = Math.max(1, options.batchSize ?? 32);
-        this.maxPending = Math.max(1, options.maxPending ?? 256);
-        for (let i = 0; i < Math.max(1, size); i++) {
+    constructor(size: number, options: { batchSize?: number; maxPending?: number; wide?: boolean } = {}) {
+        const wide = options.wide === true;
+        const workerCount = Math.max(1, size);
+        this.batchSize = Math.max(
+            1,
+            options.batchSize ?? (wide ? WIDE_BATCH_SIZE : process.platform === "linux" ? 64 : 32)
+        );
+        // Wide mode needs enough slots to keep every worker fed, but stays
+        // bounded by both a job count and a payload budget.
+        this.maxPending = Math.max(
+            1,
+            options.maxPending ?? (wide ? 1024 : 256)
+        );
+        this.maxPendingBytes = wide ? WIDE_PENDING_BYTES : Number.POSITIVE_INFINITY;
+        for (let i = 0; i < workerCount; i++) {
             try {
-                const worker = new Worker(WORKER_CODE, { eval: true });
+                const worker = new Worker(WORKER_CODE, {
+                    eval: true,
+                    workerData: process.platform === "linux" && process.arch === "x64" &&
+                        typeof Bun !== "undefined" ? linuxWriter : undefined
+                });
                 const state: WorkerState = { worker, busy: false, dead: false, jobs: [] };
                 worker.on(
                     "message",
-                    (message: { id: number; results: Array<{ ok: boolean; error?: string }> }) => {
+                    (errors: Record<number, string>) => {
                         const jobs = state.jobs;
                         state.jobs = [];
                         state.busy = false;
                         for (let j = 0; j < jobs.length; j++) {
-                            const result = message.results[j];
-                            jobs[j].onDone(result?.ok ? undefined : new Error(result?.error ?? "write failed"));
+                            const error = errors[j];
+                            jobs[j].onDone(error === undefined ? undefined : new Error(error));
                             this.pending--;
+                            this.pendingBytes -= jobs[j].job.size;
                         }
                         this.wakeCapacity();
                         this.dispatch();
@@ -104,9 +308,13 @@ export class WritePool {
                     for (const queued of state.jobs) {
                         queued.onDone(error);
                         this.pending--;
+                        this.pendingBytes -= queued.job.size;
                     }
                     state.jobs = [];
                     state.busy = false;
+                    // With no surviving worker, queued files cannot complete.
+                    // Release their slots before waking a blocked parser.
+                    if (!this.available) this.failQueued(error);
                     this.wakeCapacity();
                     this.dispatch();
                 };
@@ -124,26 +332,44 @@ export class WritePool {
     }
 
     /**
-     * Resolves once the job is accepted into the queue (not when it is written),
-     * so the parser can apply bounded backpressure without serialising writes.
+     * Only a full queue suspends the parser. Completion is reported via onDone.
      */
-    async enqueue(job: WriteJob, onDone: (error?: Error) => void): Promise<void> {
-        if (this.closed || !this.available) {
+    enqueue(job: WriteJob, onDone: (error?: Error) => void): Promise<void> | undefined {
+        if (!this.available) {
             onDone(new Error("write pool unavailable"));
             return;
         }
-        while (this.pending >= this.maxPending) {
-            await new Promise<void>(resolve => this.capacityWaiters.push(resolve));
+        if (!this.hasCapacity(job.size)) {
+            return this.waitForCapacity(job, onDone);
         }
         this.pending++;
+        this.pendingBytes += job.size;
         this.queue.push({ job, onDone });
         this.dispatch();
     }
 
+    private hasCapacity(size: number): boolean {
+        if (this.pending >= this.maxPending) {
+            return false;
+        }
+        // An oversized single job may still run alone; otherwise respect the
+        // payload budget so wide queues cannot retain unbounded buffers.
+        return this.pending === 0 || this.pendingBytes + size <= this.maxPendingBytes;
+    }
+
+    private async waitForCapacity(job: WriteJob, onDone: (error?: Error) => void): Promise<void> {
+        while (this.available && !this.hasCapacity(job.size)) {
+            await new Promise<void>(resolve => this.capacityWaiters.push({ size: job.size, resolve }));
+        }
+        return this.enqueue(job, onDone);
+    }
+
     private wakeCapacity(): void {
-        const room = this.maxPending - this.pending;
-        for (let i = 0; i < room && this.capacityWaiters.length > 0; i++) {
-            this.capacityWaiters.shift()!();
+        while (
+            this.capacityWaiters.length > 0 &&
+            this.hasCapacity(this.capacityWaiters[0].size)
+        ) {
+            this.capacityWaiters.shift()!.resolve();
         }
     }
 
@@ -158,40 +384,56 @@ export class WritePool {
             if (this.queue.length === 0) {
                 return;
             }
-            const batch = this.queue.splice(0, Math.min(this.batchSize, this.queue.length));
+            let count = Math.min(this.batchSize, this.queue.length);
+            let bytes = 0;
+            for (let i = 0; i < count; i++) {
+                const size = this.queue[i].job.size;
+                if (i && bytes + size > BATCH_PAYLOAD_BYTES) {
+                    count = i;
+                    break;
+                }
+                bytes += size;
+            }
+            // Avoid concurrent creates in the same directory on ext4.
+            if (process.platform === "linux" && count < this.queue.length) {
+                const next = this.queue[count].job.path;
+                const prefix = next.slice(0, next.lastIndexOf("/") + 1);
+                let cut = count;
+                while (cut > count / 2 && this.queue[cut - 1].job.path.startsWith(prefix)) cut--;
+                if (cut > count / 2) count = cut;
+            }
+            const batch = this.queue.splice(0, count);
             state.busy = true;
             state.jobs = batch;
-            const transfer: ArrayBuffer[] = [];
-            const jobs = batch.map(queued => {
-                transfer.push(queued.job.data);
-                return {
-                    path: queued.job.path,
-                    data: queued.job.data,
-                    mode: queued.job.mode,
-                    mtime: queued.job.mtime
-                };
-            });
             try {
-                state.worker.postMessage({ id: 0, jobs }, transfer);
+                // One transferable for the whole batch. Never detach a
+                // decompressor buffer: it can contain several other entries.
+                const packed = packBatch(batch.map(queued => queued.job));
+                state.worker.postMessage(packed, [packed]);
             } catch (error) {
                 state.busy = false;
                 state.jobs = [];
                 for (const queued of batch) {
                     queued.onDone(error as Error);
                     this.pending--;
+                    this.pendingBytes -= queued.job.size;
                 }
                 this.wakeCapacity();
             }
         }
     }
 
-    async close(): Promise<void> {
-        this.closed = true;
-        const error = new Error("write pool closed");
+    private failQueued(error: Error): void {
         for (const queued of this.queue.splice(0)) {
             queued.onDone(error);
             this.pending--;
+            this.pendingBytes -= queued.job.size;
         }
+    }
+
+    async close(): Promise<void> {
+        this.closed = true;
+        this.failQueued(new Error("write pool closed"));
         this.wakeCapacity();
         await Promise.allSettled(this.workers.map(state => state.worker.terminate()));
         this.workers.length = 0;

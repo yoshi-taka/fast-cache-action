@@ -5,15 +5,13 @@
  * disjoint set of top-level children. Each child writes a tar fragment with no
  * end-of-archive blocks; the parent concatenates them in order.
  */
-import { createWriteStream, readFileSync, writeFileSync } from "node:fs";
+import { createWriteStream, writeFileSync } from "node:fs";
 
 import {
-    batchChunks,
     createIterativeTarStream,
     type TarCreateStats
 } from "./writer";
 import { compressIterable } from "./compression";
-import type { TarEntry } from "./tar";
 import { CompressionMethod } from "../constants";
 
 export async function writeFragment(
@@ -21,31 +19,18 @@ export async function writeFragment(
     workspace: string,
     roots: string[]
 ): Promise<void> {
-    const hardlinkMap = new Map<string, string>();
-    const mapFile = process.env["FAST_CACHE_HARDLINK_MAP"];
-    if (mapFile) {
-        const parts = readFileSync(mapFile, "utf8").split("\0");
-        for (let i = 0; i + 1 < parts.length; i += 2) {
-            if (parts[i]) {
-                hardlinkMap.set(parts[i], parts[i + 1]);
-            }
-        }
-    }
     const stream = createWriteStream(output, { highWaterMark: 1024 * 1024 });
-    const deferred: TarEntry[] = [];
+    const sidecar = process.env["FAST_CACHE_DEFERRED_HARDLINKS"];
+    const linkedPaths: string[] = [];
     let stats: TarCreateStats | undefined;
-    const source = batchChunks(
-        createIterativeTarStream({
-            workspace,
-            roots,
-            emitEnd: false,
-            hardlinkMap: hardlinkMap.size > 0 ? hardlinkMap : undefined,
-            onDeferredHardlink: entry => deferred.push(entry),
-            onStats: value => {
-                stats = value;
-            }
-        })
-    );
+    const source = createIterativeTarStream({
+        workspace,
+        roots,
+        disjointRoots: true,
+        deferLinkedPath: sidecar ? file => linkedPaths.push(file) : undefined,
+        emitEnd: false,
+        onStats: value => { stats = value; }
+    });
     const compression = process.env["FAST_CACHE_FRAGMENT_COMPRESSION"];
     const outputChunks =
         compression === "zstd" || compression === "gzip"
@@ -68,12 +53,11 @@ export async function writeFragment(
             stream.end(error => (error ? reject(error) : resolve()))
         );
     }
-    const sidecar = process.env["FAST_CACHE_DEFERRED_HARDLINKS"];
     if (sidecar) {
         writeFileSync(
             sidecar,
             JSON.stringify({
-                deferred,
+                linkedPaths,
                 stats: stats ?? {
                     entries: 0,
                     files: 0,

@@ -10,7 +10,10 @@
  * Archives are produced from the filesystem directly: no manifest, no
  * temporary tar, no child process.
  */
-import { createReadStream, lstatSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import {
+    closeSync, constants, createReadStream, lstatSync, mkdtempSync, openSync, readFileSync,
+    readdirSync, readlinkSync, readSync, rmSync
+} from "node:fs";
 import type { Stats } from "node:fs";
 import { spawn } from "node:child_process";
 import { cpus, tmpdir } from "node:os";
@@ -18,7 +21,7 @@ import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 
 import * as metrics from "../metrics";
-import { BLOCK_SIZE, encodeEntry, TAR_END, type TarEntry } from "./tar";
+import { BLOCK_SIZE, encodeEntry, encodeHeaderInto, needsPax, TAR_END, type TarEntry } from "./tar";
 
 export interface TarCreateOptions {
     workspace: string;
@@ -30,14 +33,18 @@ export interface TarCreateOptions {
     onStats?: (stats: TarCreateStats) => void;
     /** Internal: omit the two end-of-archive blocks (fragment mode). */
     emitEnd?: boolean;
-    /** Global dev:ino -> archive name map for parallel fragments. */
-    hardlinkMap?: Map<string, string>;
+    /** Sibling roots assigned by the fragment planner cannot overlap. */
+    disjointRoots?: boolean;
+    /** Collect multiply-linked files for the parent's final frame. */
+    deferLinkedPath?: (absolute: string) => void;
+    linkedFilesOnly?: boolean;
     /**
-     * Fragment mode: receive hardlink entries instead of writing them inline.
-     * A fragment can contain a link before the file it points at, which GNU
-     * tar rejects; the parent emits these after every fragment.
+     * Emit a directory header again whenever a file's parent changes. Deferred
+     * trailers create files after the directory metadata has already been
+     * finalized; tar only restores the mtime of a directory while its header
+     * is still pending, so the parent must be announced before its files.
      */
-    onDeferredHardlink?: (entry: TarEntry) => void;
+    reemitParentDirs?: boolean;
 }
 
 export interface TarCreateStats {
@@ -120,6 +127,9 @@ class AsyncQueue<T> {
 }
 
 export function toArchiveName(absolute: string, workspace: string): string {
+    if (path.sep === "/" && absolute.startsWith(workspace) && absolute[workspace.length] === "/") {
+        return absolute.slice(workspace.length + 1);
+    }
     const relative = path.relative(workspace, absolute);
     let name = relative === "" ? "." : relative;
     if (name.startsWith(`..${path.sep}`) || name === "..") {
@@ -186,7 +196,7 @@ export async function* createTarStream(options: TarCreateOptions): AsyncGenerato
 /**
  * Flat, iterative walk used on Linux. The recursive generator and the
  * producer/consumer queue both pay a per-file async-generator/promise cost;
- * this version keeps one loop and lets batchChunks coalesce the output.
+ * this version fills a slab directly from one loop.
  */
 export async function* createIterativeTarStream(options: TarCreateOptions): AsyncGenerator<Uint8Array> {
     const { workspace, roots, signal } = options;
@@ -204,12 +214,65 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
     const gcEvery = Math.max(0, parseInt(process.env["FAST_CACHE_GC_EVERY"] ?? "0", 10));
     let completedFiles = 0;
 
+    // Common small records share zero-filled padding and one generator yield.
+    const slabSize = 256 * 1024;
+    let slab = Buffer.alloc(slabSize);
+    let used = 0;
+    function flush(): Buffer {
+        const result = slab.subarray(0, used);
+        slab = Buffer.alloc(slabSize);
+        used = 0;
+        return result;
+    }
     function* emit(entry: TarEntry): Generator<Uint8Array> {
         const encoded = encodeEntry(entry, { paxPrefix: path.basename(entry.name) || "entry" });
-        for (const block of encoded.preamble) {
-            yield block;
+        for (const block of [...encoded.preamble, encoded.header]) {
+            if (used && used + block.length > slabSize) yield flush();
+            if (block.length > slabSize) {
+                yield block;
+            } else {
+                slab.set(block, used);
+                used += block.length;
+            }
         }
-        yield encoded.header;
+    }
+    // Deferred trailers run after the fragments. A tar reader applies a
+    // directory's pending metadata as soon as it leaves that directory, so a
+    // later file in it would change the mtime again with nothing left to
+    // restore it. Announcing the parent right before its group re-arms the
+    // delayed metadata for the writes that follow.
+    let announcedParent: string | undefined;
+    function* announceParent(absolute: string): Generator<Uint8Array> {
+        if (!options.reemitParentDirs) return;
+        const parent = path.dirname(absolute);
+        if (parent === announcedParent) return;
+        announcedParent = parent;
+        let parentStat;
+        try {
+            parentStat = lstatSync(parent);
+        } catch {
+            return;
+        }
+        if (!parentStat.isDirectory()) return;
+        const parentName = toArchiveName(parent, workspace);
+        const entry: TarEntry = {
+            name: parentName.endsWith("/") ? parentName : `${parentName}/`,
+            mode: parentStat.mode & 0o7777,
+            uid: parentStat.uid,
+            gid: parentStat.gid,
+            size: 0,
+            mtime: mtimeOf(parentStat),
+            type: "dir",
+            linkname: "",
+            uname: "",
+            gname: "",
+            devmajor: 0,
+            devminor: 0
+        };
+        stats.entries++;
+        stats.directories++;
+        options.onEntry?.(entry);
+        yield* emit(entry);
     }
 
     async function* streamLarge(absolute: string, size: number): AsyncGenerator<Uint8Array> {
@@ -238,7 +301,7 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
         }
     }
 
-    const dedupe = roots.length > 1;
+    const dedupe = roots.length > 1 && !options.disjointRoots;
     const stack = [...roots].sort().reverse();
     const start = performance.now();
     while (stack.length > 0) {
@@ -259,6 +322,13 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
                 continue;
             }
             throw err;
+        }
+        if (options.linkedFilesOnly && !stat.isFile()) {
+            throw new Error(`Hardlinked file changed type during save: ${key}`);
+        }
+        if (options.deferLinkedPath && stat.nlink > 1 && stat.isFile()) {
+            options.deferLinkedPath(key);
+            continue;
         }
         const name = toArchiveName(key, workspace);
         if (dedupe) {
@@ -286,9 +356,7 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
             stats.entries++;
             stats.directories++;
             options.onEntry?.(entry);
-            for (const block of emit(entry)) {
-                yield block;
-            }
+            yield* emit(entry);
             let children;
             try {
                 children = readdirSync(key);
@@ -301,7 +369,7 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
             }
             children.sort();
             for (let i = children.length - 1; i >= 0; i--) {
-                stack.push(path.join(key, children[i]));
+                stack.push(path.sep === "/" && key !== "/" ? `${key}/${children[i]}` : path.join(key, children[i]));
             }
             continue;
         }
@@ -336,25 +404,7 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
 
         if (stat.nlink > 1) {
             const inodeKey = `${stat.dev}:${stat.ino}`;
-            const global = options.hardlinkMap;
-            const existing = global ? global.get(inodeKey) : inodeToName.get(inodeKey);
-            if (existing !== undefined && existing !== name && options.onDeferredHardlink) {
-                options.onDeferredHardlink({
-                    name,
-                    mode: stat.mode & 0o7777,
-                    uid: stat.uid,
-                    gid: stat.gid,
-                    size: 0,
-                    mtime: mtimeOf(stat),
-                    type: "hardlink",
-                    linkname: existing,
-                    uname: "",
-                    gname: "",
-                    devmajor: 0,
-                    devminor: 0
-                });
-                continue;
-            }
+            const existing = inodeToName.get(inodeKey);
             if (existing !== undefined && existing !== name) {
                 const entry: TarEntry = {
                     name,
@@ -370,6 +420,7 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
                     devmajor: 0,
                     devminor: 0
                 };
+                yield* announceParent(key);
                 stats.entries++;
                 stats.hardlinks++;
                 options.onEntry?.(entry);
@@ -378,9 +429,7 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
                 }
                 continue;
             }
-            if (!global) {
-                inodeToName.set(inodeKey, name);
-            }
+            inodeToName.set(inodeKey, name);
         }
 
         const size = stat.size;
@@ -398,31 +447,42 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
             devmajor: 0,
             devminor: 0
         };
+        yield* announceParent(key);
         stats.entries++;
         stats.files++;
         options.onEntry?.(entry);
-        for (const block of emit(entry)) {
-            yield block;
-        }
         options.onFileBytes?.(size);
         stats.uncompressedBytes += size;
-        if (size <= PREFETCH_LIMIT) {
-            const data = readFileSync(key);
-            const take = Math.min(data.byteLength, size);
-            if (take > 0) {
-                yield take === data.byteLength ? data : data.subarray(0, take);
-            }
-            if (take < size) {
-                yield Buffer.alloc(size - take);
-            }
+        const padded = Math.ceil(size / BLOCK_SIZE) * BLOCK_SIZE;
+        if (!needsPax(entry)) {
+            if (used + BLOCK_SIZE > slabSize) yield flush();
+            encodeHeaderInto(entry, slab.subarray(used, used + BLOCK_SIZE));
+            used += BLOCK_SIZE;
         } else {
-            for await (const chunk of streamLarge(key, size)) {
-                yield chunk;
-            }
+            yield* emit(entry);
         }
-        const padding = size % BLOCK_SIZE;
-        if (padding !== 0) {
-            yield Buffer.alloc(BLOCK_SIZE - padding);
+        if (padded <= slabSize) {
+            if (used + padded > slabSize) yield flush();
+            if (size) {
+                // The walk already supplied the size. Read directly into the
+                // slab, leaving zeros if the file shrank after lstat.
+                const fd = openSync(key, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+                try {
+                    let offset = 0;
+                    while (offset < size) {
+                        const bytes = readSync(fd, slab, used + offset, size - offset, null);
+                        if (!bytes) break;
+                        offset += bytes;
+                    }
+                } finally {
+                    closeSync(fd);
+                }
+            }
+            used += padded;
+        } else {
+            if (used) yield flush();
+            yield* streamLarge(key, size);
+            if (padded !== size) yield Buffer.alloc(padded - size);
         }
         if (gcEvery > 0 && ++completedFiles % gcEvery === 0) {
             const bun = (globalThis as { Bun?: { gc?: (force: boolean) => void } }).Bun;
@@ -431,6 +491,7 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
             }
         }
     }
+    if (used) yield slab.subarray(0, used);
     if (options.emitEnd !== false) {
         yield TAR_END;
     }
@@ -775,44 +836,24 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
  * iterative writer.
  */
 
-/** Pre-walk only hardlinked files. Used to keep hardlinks intact across fragments. */
-export function collectHardlinks(root: string, workspace: string): Map<string, string> {
-    const map = new Map<string, string>();
-    const stack = [root];
-    while (stack.length > 0) {
-        const key = stack.pop()!;
-        let stat;
-        try {
-            stat = lstatSync(key);
-        } catch {
-            continue;
-        }
-        if (stat.isDirectory()) {
-            let children: string[];
-            try {
-                children = readdirSync(key);
-            } catch {
-                continue;
-            }
-            for (const child of children) {
-                stack.push(path.join(key, child));
-            }
-            continue;
-        }
-        if (!stat.isFile() || stat.nlink <= 1) {
-            continue;
-        }
-        const inode = `${stat.dev}:${stat.ino}`;
-        if (!map.has(inode)) {
-            map.set(inode, toArchiveName(key, workspace));
-        }
-    }
-    return map;
+export interface FragmentSidecar {
+    linkedPaths: string[];
+    stats: TarCreateStats;
 }
 
-export interface FragmentSidecar {
-    deferred: TarEntry[];
-    stats: TarCreateStats;
+/** Emit each shared inode once before its links, even across fragment boundaries. */
+export function linkedFileStream(options: TarCreateOptions, paths: string[], stats: TarCreateStats) {
+    return createIterativeTarStream({
+        workspace: options.workspace,
+        roots: paths,
+        signal: options.signal,
+        disjointRoots: true,
+        linkedFilesOnly: true,
+        reemitParentDirs: true,
+        emitEnd: false,
+        onEntry: options.onEntry,
+        onStats: part => addStats(stats, part)
+    });
 }
 
 function emptyStats(): TarCreateStats {
@@ -828,18 +869,13 @@ function emptyStats(): TarCreateStats {
 
 export function readFragmentSidecar(file: string): FragmentSidecar {
     try {
-        const value = JSON.parse(readFileSync(file, "utf8")) as
-            | FragmentSidecar
-            | TarEntry[];
-        if (Array.isArray(value)) {
-            return { deferred: value, stats: emptyStats() };
+        const value = JSON.parse(readFileSync(file, "utf8")) as FragmentSidecar;
+        if (!Array.isArray(value.linkedPaths) || !value.stats) {
+            throw new Error("Invalid fragment sidecar");
         }
-        return {
-            deferred: value.deferred ?? [],
-            stats: value.stats ?? emptyStats()
-        };
-    } catch {
-        return { deferred: [], stats: emptyStats() };
+        return value;
+    } catch (cause) {
+        throw new Error(`Cannot read fragment metadata: ${file}`, { cause });
     }
 }
 
@@ -857,7 +893,6 @@ export interface ParallelPlan {
     rootStat: Stats;
     children: string[];
     groups: string[][];
-    hardlinks: Map<string, string>;
 }
 
 /** Decide whether the tree is large enough for parallel fragments. */
@@ -905,8 +940,7 @@ export function planParallelFragments(options: TarCreateOptions): ParallelPlan |
         root,
         rootStat: stat,
         children,
-        groups,
-        hardlinks: collectHardlinks(root, options.workspace)
+        groups
     };
 }
 
@@ -918,18 +952,9 @@ export async function* createParallelTarStream(
         yield* createIterativeTarStream(options);
         return;
     }
-    const { root, rootStat: stat, groups, hardlinks } = plan;
+    const { root, rootStat: stat, groups } = plan;
 
     const tmp = mkdtempSync(path.join(tmpdir(), "fast-cache-frag-"));
-    let hardlinkFile = "";
-    if (hardlinks.size > 0) {
-        hardlinkFile = path.join(tmp, "hardlinks.tsv");
-        const lines: string[] = [];
-        for (const [inode, name] of hardlinks) {
-            lines.push(inode, name);
-        }
-        writeFileSync(hardlinkFile, `${lines.join("\0")}\0`);
-    }
 
     const script = process.env["FAST_CACHE_FRAGMENT_SCRIPT"] || "";
     const prefix = script ? [script, "--write-fragment"] : ["--write-fragment"];
@@ -942,8 +967,7 @@ export async function* createParallelTarStream(
             {
                 env: {
                     ...process.env,
-                    FAST_CACHE_DEFERRED_HARDLINKS: sidecar,
-                    ...(hardlinkFile ? { FAST_CACHE_HARDLINK_MAP: hardlinkFile } : {})
+                    FAST_CACHE_DEFERRED_HARDLINKS: sidecar
                 },
                 stdio: ["ignore", "ignore", "pipe"]
             }
@@ -996,31 +1020,21 @@ export async function* createParallelTarStream(
         }
         // Hardlinks are emitted only now, so every link target has already
         // appeared in the archive. GNU tar refuses forward references.
-        let deferredHardlinks = 0;
+        const linkedPaths: string[] = [];
         const totalStats = emptyStats();
         for (const item of childrenProcs) {
             const sidecar = readFragmentSidecar(item.sidecar);
             addStats(totalStats, sidecar.stats);
-            for (const entry of sidecar.deferred) {
-                const linkEncoded = encodeEntry(entry, {
-                    paxPrefix: path.basename(entry.name) || "entry"
-                });
-                for (const block of linkEncoded.preamble) {
-                    yield block;
-                }
-                yield linkEncoded.header;
-                deferredHardlinks++;
-                options.onEntry?.(entry);
-            }
+            for (const file of sidecar.linkedPaths) linkedPaths.push(file);
         }
-        totalStats.entries += deferredHardlinks + 1;
-        totalStats.hardlinks += deferredHardlinks;
+        if (linkedPaths.length) yield* linkedFileStream(options, linkedPaths, totalStats);
+        totalStats.entries++;
         totalStats.directories += 1;
         if (options.emitEnd !== false) {
             yield TAR_END;
         }
         metrics.setMeta("parallelFragments", groups.length);
-        metrics.setMeta("deferredHardlinks", deferredHardlinks);
+        metrics.setMeta("deferredHardlinks", totalStats.hardlinks);
         options.onStats?.(totalStats);
     } finally {
         for (const item of childrenProcs) {
