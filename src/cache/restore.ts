@@ -5,6 +5,8 @@
  * libzstd and into the tar extractor. This removes the download temp file and
  * the second read that upstream's tar pipeline performs.
  */
+import * as path from "node:path";
+
 import * as core from "../runtime/core";
 import { CacheReadDeniedMessagePrefix, CompressionMethod } from "../constants";
 import { CacheReadDeniedError, HttpError, ValidationError } from "../errors";
@@ -30,6 +32,8 @@ import {
 import { v1Client } from "./v1";
 import { v2Client } from "./v2";
 import { openDownload, type DownloadStream } from "./http";
+import { downloadConcurrency, isAzureBlobUrl, openRanges } from "./ranges";
+import { startInodePrefetch } from "./inodePrefetch";
 
 function checkPaths(paths: string[]): void {
     if (!paths || paths.length === 0) {
@@ -46,10 +50,142 @@ function checkKey(key: string): void {
     }
 }
 
+/**
+ * Literal positive cache roots eligible for directory optimizations. Globs, negations, the
+ * filesystem root and the workspace itself are excluded, and no parent
+ * directory is added. `~` uses the same expansion as the path matcher.
+ */
+export function noatimeRootsForPaths(paths: string[], workspace: string): string[] {
+    const resolvedWorkspace = path.resolve(workspace);
+    // Reject globs before resolving: their literal prefixes are not cache roots.
+    const literals = paths.filter(value => !/[*?[]/.test(value));
+    return allowedRootsForPatterns(literals, resolvedWorkspace).filter(
+        root => root !== resolvedWorkspace && root !== path.parse(root).root
+    );
+}
+
+/** The same roots, but only when FAST_CACHE_NOATIME=1 opts in. */
+export function noatimeRootsFromEnv(paths: string[], workspace: string): string[] {
+    if (process.platform !== "linux" || process.env["FAST_CACHE_NOATIME"] !== "1") {
+        return [];
+    }
+    return noatimeRootsForPaths(paths, workspace);
+}
+
+interface BodyTiming {
+    connectStart: number;
+    waitMs: number;
+    lastByteAt?: number;
+    eofAt?: number;
+}
+
+export interface PipelinedZstdGate {
+    bun: boolean;
+    platform: string;
+    arch: string;
+    concurrency: number | undefined;
+    contentLength: number | undefined;
+    format: ArchiveFormat;
+    framed: boolean;
+    connectMs: number;
+}
+
+const PipelinedZstdMinBytes = 16 * 1024 * 1024;
+const PipelinedZstdMaxBytes = 64 * 1024 * 1024;
+const PipelinedZstdMaxConnectMs = 100;
+
+/**
+ * Measure before changing zstd buffers: only Linux x64 Bun, an actual 8-wide
+ * range window, a known 16..64 MiB archive, framed zstd, and a first chunk
+ * within 100 ms of restore.connect qualify. Everything else keeps the default.
+ */
+export function shouldPipelineZstd(gate: PipelinedZstdGate): boolean {
+    return (
+        gate.bun &&
+        gate.platform === "linux" &&
+        gate.arch === "x64" &&
+        gate.concurrency === 8 &&
+        gate.contentLength !== undefined &&
+        gate.contentLength >= PipelinedZstdMinBytes &&
+        gate.contentLength <= PipelinedZstdMaxBytes &&
+        gate.format === "zstd" &&
+        gate.framed &&
+        gate.connectMs <= PipelinedZstdMaxConnectMs
+    );
+}
+
+/**
+ * Instrument the HTTP body exactly once, after openDownload and for every
+ * restore format (plain tar, framed archive, concatenated compressed stream).
+ *
+ * bodyWaitMs is the cumulative time spent awaiting the next body chunk. The
+ * first chunk was already read during restore.connect, so it is excluded.
+ * bodyLastMs is when the last body byte arrived relative to the start of
+ * restore.connect. Because the consumer only asks for the next chunk after it
+ * has processed the previous one, it includes decompressor/extractor
+ * backpressure. finishAfterBodyMs (after EOF until extractor.finish returns)
+ * is reported separately by reportBodyTiming.
+ */
+function instrumentBody(
+    rest: AsyncIterable<Uint8Array>,
+    connectStart: number
+): { rest: AsyncIterable<Uint8Array>; timing: BodyTiming } {
+    // The first chunk can contain the entire archive.
+    const timing: BodyTiming = { connectStart, waitMs: 0, lastByteAt: performance.now() };
+    const instrumented: AsyncIterable<Uint8Array> = {
+        [Symbol.asyncIterator]() {
+            const iterator = rest[Symbol.asyncIterator]();
+            return {
+                async next(): Promise<IteratorResult<Uint8Array>> {
+                    const waitStart = performance.now();
+                    try {
+                        const next = await iterator.next();
+                        if (next.done) {
+                            timing.eofAt = performance.now();
+                        } else {
+                            timing.lastByteAt = performance.now();
+                        }
+                        return next;
+                    } finally {
+                        timing.waitMs += performance.now() - waitStart;
+                    }
+                },
+                async return(value?: unknown): Promise<IteratorResult<Uint8Array>> {
+                    if (iterator.return) {
+                        return iterator.return(value);
+                    }
+                    return { value: undefined, done: true };
+                },
+                async throw(error?: unknown): Promise<IteratorResult<Uint8Array>> {
+                    if (iterator.throw) {
+                        return iterator.throw(error);
+                    }
+                    throw error;
+                }
+            };
+        }
+    };
+    return { rest: instrumented, timing };
+}
+
+function reportBodyTiming(timing: BodyTiming): void {
+    metrics.setMeta("bodyWaitMs", timing.waitMs);
+    if (timing.lastByteAt !== undefined) {
+        metrics.setMeta("bodyLastMs", timing.lastByteAt - timing.connectStart);
+    }
+    if (timing.eofAt !== undefined) {
+        metrics.setMeta("finishAfterBodyMs", performance.now() - timing.eofAt);
+    }
+}
+
 async function feedPlain(
     stream: DownloadStream,
     extractor: TarExtractor
-): Promise<{ downloadMs: number; extractMs: number }> {    const downloadStart = performance.now();
+): Promise<{ downloadMs: number; extractMs: number }> {
+    // Compatibility metric: wall time of the whole feed pipeline after
+    // openDownload (body wait + extraction, including backpressure), not pure
+    // network time. bodyWaitMs/bodyLastMs describe the HTTP body itself.
+    const downloadStart = performance.now();
     let extractMs = 0;
     let downloaded = stream.first.byteLength;
     const firstBytes = stream.first.byteLength;
@@ -70,7 +206,7 @@ async function feedPlain(
         );
     }
     const downloadMs = performance.now() - downloadStart;
-    metrics.addBytes("decompressed", firstBytes);
+    metrics.addBytes("decompressed", downloaded);
     return { downloadMs, extractMs };
 }
 
@@ -78,13 +214,18 @@ async function feedCompressed(
     stream: DownloadStream,
     format: ArchiveFormat,
     extractor: TarExtractor,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    pipelinedZstd = false
 ): Promise<{ downloadMs: number; extractMs: number; decompressMs: number }> {
-    const decompressor = createDecompressor(format);
+    const decompressor = createDecompressor(format, pipelinedZstd);
     if (!decompressor) {
         const plain = await feedPlain(stream, extractor);
         return { ...plain, decompressMs: 0 };
     }
+    // Compatibility metric: wall time of the whole feed pipeline after
+    // openDownload (body wait + decompression + extraction, including
+    // backpressure), not pure network time. bodyWaitMs/bodyLastMs describe the
+    // HTTP body itself.
     const downloadStart = performance.now();
     let decompressMs = 0;
     let extractMs = 0;
@@ -182,6 +323,7 @@ export async function restoreCache(
     const client = serviceVersion === "v2" ? v2Client : v1Client;
 
     let entry: RestoreResult | null;
+    metrics.start("restore.lookup");
     try {
         entry = await client.getCacheEntry(
             primaryKey,
@@ -198,6 +340,8 @@ export async function restoreCache(
         }
         logRestoreFailure(err);
         return undefined;
+    } finally {
+        metrics.end("restore.lookup");
     }
 
     if (!entry) {
@@ -220,9 +364,15 @@ export async function restoreCache(
 
     const workspace = workspacePath();
     const allowedRoots = allowedRootsForPatterns(paths, workspace);
+    const noatimeRoots = noatimeRootsFromEnv(paths, workspace);
+    const prefetch = process.env["FAST_CACHE_INODE_PREFETCH"] === "1"
+        ? startInodePrefetch(noatimeRootsForPaths(paths, workspace))
+        : undefined;
     const extractor = new TarExtractor({
         destination: workspace,
         allowedRoots,
+        noatimeRoots,
+        onDirectoryCreated: prefetch?.created,
         concurrency: parseInt(process.env["FAST_CACHE_EXTRACT_CONCURRENCY"] ?? "64", 10),
         maxBufferedBytes: parseInt(process.env["FAST_CACHE_MAX_BUFFERED_BYTES"] ?? String(128 * 1024 * 1024), 10),
         onWarning: message => core.debug(message)
@@ -230,11 +380,21 @@ export async function restoreCache(
 
     let stream: DownloadStream | undefined;
     try {
+        const connectStart = performance.now();
         metrics.start("restore.connect");
-        stream = await openDownload(entry.archiveLocation, {
-            idleTimeoutMs: parseInt(process.env["FAST_CACHE_SOCKET_TIMEOUT_MS"] ?? "30000", 10)
-        });
+        const idleTimeoutMs = parseInt(process.env["FAST_CACHE_SOCKET_TIMEOUT_MS"] ?? "30000", 10);
+        const concurrency = downloadConcurrency();
+        // Decide once, before any request: signed URLs can use non-Azure hosts.
+        const parallel = concurrency > 1 && isAzureBlobUrl(entry.archiveLocation);
+        stream = parallel
+            ? await openRanges(entry.archiveLocation, { concurrency, idleTimeoutMs })
+            : await openDownload(entry.archiveLocation, { idleTimeoutMs });
         metrics.end("restore.connect");
+        const connectMs = performance.now() - connectStart;
+        metrics.setMeta("downloadMode", stream.concurrency !== undefined ? "ranges" : "single");
+        metrics.setMeta("downloadConcurrency", stream.concurrency ?? 1);
+        const body = metrics.metricsEnabled() ? instrumentBody(stream.rest, connectStart) : undefined;
+        const download = body ? { ...stream, rest: body.rest } : stream;
         metrics.setMeta("downloadBytes", stream.contentLength ?? 0);
         if (stream.contentLength !== undefined) {
             core.info(`Cache Size: ~${Math.round(stream.contentLength / (1024 * 1024))} MB (${stream.contentLength} B)`);
@@ -254,10 +414,24 @@ export async function restoreCache(
         // because its zstd decoder stops after the first frame.
         const frameStream =
             framed && (typeof Bun === "undefined" || process.platform === "darwin");
+        const pipelinedZstd =
+            !frameStream &&
+            shouldPipelineZstd({
+                bun: typeof Bun !== "undefined",
+                platform: process.platform,
+                arch: process.arch,
+                concurrency: stream.concurrency,
+                contentLength: stream.contentLength,
+                format,
+                framed,
+                connectMs
+            });
+        metrics.setMeta("pipelinedZstd", pipelinedZstd);
         if (frameStream) {
             metrics.start("restore.extract");
-            await feedFramedStream(stream.first, stream.rest, extractor);
+            await feedFramedStream(download.first, download.rest, extractor);
             const stats = await extractor.finish();
+            if (body) reportBodyTiming(body.timing);
             metrics.end("restore.extract", { meta: { format, framed: true } });
             metrics.setMeta("entries", stats.entries);
             metrics.setMeta("files", stats.files);
@@ -265,13 +439,16 @@ export async function restoreCache(
             metrics.setMeta("symlinks", stats.symlinks);
             metrics.setMeta("hardlinks", stats.hardlinks);
             metrics.setMeta("peakExtractBuffer", stats.maxBufferedBytes);
+            metrics.setMeta("inlineNativeFiles", stats.inlineNativeFiles);
+            metrics.setMeta("noatimeRoots", stats.noatimeRoots);
             core.info("Cache restored successfully");
             return entry.cacheKey;
         }
 
         metrics.start("restore.extract");
-        const result = await feedCompressed(stream, format, extractor);
+        const result = await feedCompressed(download, format, extractor, undefined, pipelinedZstd);
         const stats = await extractor.finish();
+        if (body) reportBodyTiming(body.timing);
         metrics.end("restore.extract", {
             meta: {
                 format,
@@ -286,6 +463,8 @@ export async function restoreCache(
         metrics.setMeta("symlinks", stats.symlinks);
         metrics.setMeta("hardlinks", stats.hardlinks);
         metrics.setMeta("peakExtractBuffer", stats.maxBufferedBytes);
+        if (framed) metrics.setMeta("inlineNativeFiles", stats.inlineNativeFiles);
+        metrics.setMeta("noatimeRoots", stats.noatimeRoots);
         core.info("Cache restored successfully");
         return entry.cacheKey;
     } catch (err) {
@@ -293,5 +472,11 @@ export async function restoreCache(
         await extractor.finish().catch(() => undefined);
         logRestoreFailure(err);
         return undefined;
+    } finally {
+        if (prefetch) {
+            const advised = await prefetch.stop().catch(() => 0);
+            metrics.setMeta("inodePrefetchBytes", advised);
+            if (!advised) core.debug("No inode table prefetch advice was issued");
+        }
     }
 }

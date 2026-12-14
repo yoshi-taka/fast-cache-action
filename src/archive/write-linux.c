@@ -11,24 +11,30 @@ enum { WRONLY = 1, CREAT = 64, EXCL = 128, CLOEXEC = 524288, INTERRUPTED = 4 };
 
 // Batch layout, little-endian, mirrored by writePool.ts:
 //   u32 count, u32 dataOffset, u32 resultOffset, u32 reserved
-//   record[count]: u32 pathOffset, u32 size, u32 mode, u32 flags, f64 mtime
-//   NUL-terminated paths, payload bytes, i32 results
+//   record[count]: u32 pathOffset, u32 size, u16 mode, u16 flags, u32 mtime
+//   NUL-terminated paths, payload bytes, i32 results, f64 extended mtimes
+// A record with EXTENDED set stores a byte offset to an f64 mtime instead of
+// a native stamp, so this loop never treats it as a NATIVE_JOB.
 // Paths are validated on the main thread; this loop only performs the
 // per-file open/write/metadata sequence.
 enum {
     HEADER_BYTES = 16,
-    RECORD_BYTES = 24,
+    RECORD_BYTES = 16,
     NATIVE_JOB = 1,
+    EXTENDED = 2,
     FALLBACK = 1,
     INVALID_LAYOUT = -1000000
 };
 
-static unsigned load32(const char *p) {
-    return *(const unsigned *)p;
+static unsigned load16(const char *p) {
+    const unsigned char *b = (const unsigned char *)p;
+    return (unsigned)b[0] | ((unsigned)b[1] << 8);
 }
 
-static double load64(const char *p) {
-    return *(const double *)p;
+static unsigned load32(const char *p) {
+    const unsigned char *b = (const unsigned char *)p;
+    return (unsigned)b[0] | ((unsigned)b[1] << 8) |
+        ((unsigned)b[2] << 16) | ((unsigned)b[3] << 24);
 }
 
 // Return 1 to use the normal existing-path/error handling. Once created,
@@ -70,22 +76,29 @@ int writeBatch(const char *packed, int length) {
     if (resultOffset < dataOffset || resultOffset > limit) return INVALID_LAYOUT;
     if ((resultOffset & 3) || count > (limit - resultOffset) / 4) return INVALID_LAYOUT;
 
-    // Validate every path, payload range and native stamp before writing.
+    // Validate every path, payload range and record flag before writing.
     unsigned payload = resultOffset - dataOffset;
+    unsigned extendedStart = (resultOffset + count * 4 + 7) & ~7u;
     unsigned offset = 0;
     for (unsigned i = 0; i < count; i++) {
         const char *record = packed + HEADER_BYTES + i * RECORD_BYTES;
         unsigned pathOffset = load32(record);
         unsigned size = load32(record + 4);
+        unsigned flags = load16(record + 10);
         if (pathOffset < pathsOffset || pathOffset >= dataOffset) return INVALID_LAYOUT;
         unsigned end = pathOffset;
         while (end < dataOffset && packed[end]) end++;
         if (end >= dataOffset) return INVALID_LAYOUT;
         if (offset > payload || size > payload - offset) return INVALID_LAYOUT;
         offset += size;
-        if (load32(record + 12) & NATIVE_JOB) {
-            double stamp = load64(record + 16);
-            if (!(stamp >= -9007199254740991.0 && stamp <= 9007199254740991.0)) {
+        // Native and extended records are mutually exclusive. Extended
+        // stamps point at aligned f64 side data after the results.
+        if (flags != 0 && flags != NATIVE_JOB && flags != EXTENDED) {
+            return INVALID_LAYOUT;
+        }
+        if (flags & EXTENDED) {
+            unsigned stamp = load32(record + 12);
+            if ((stamp & 7) || stamp < extendedStart || stamp > limit - 8) {
                 return INVALID_LAYOUT;
             }
         }
@@ -99,9 +112,9 @@ int writeBatch(const char *packed, int length) {
         const char *record = packed + HEADER_BYTES + i * RECORD_BYTES;
         unsigned size = load32(record + 4);
         int result = FALLBACK;
-        if (load32(record + 12) & NATIVE_JOB) {
+        if (load16(record + 10) & NATIVE_JOB) {
             result = writeNew(packed + load32(record), data + offset, (int)size,
-                              load32(record + 8), load64(record + 16));
+                              (int)load16(record + 8), (double)load32(record + 12));
             if (result < 0) failures++;
         }
         results[i] = result;

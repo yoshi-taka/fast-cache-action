@@ -1,0 +1,334 @@
+/**
+ * Bounded parallel ranged downloads for Azure Blob restores.
+ *
+ * The first ranged request streams immediately. Its Content-Range gives the
+ * exact total and its strong ETag is sent as If-Match on every follow-up, so a
+ * changing blob fails closed instead of mixing versions. Follow-ups form a
+ * fixed window and are handed to the consumer strictly in order.
+ */
+import { USER_AGENT } from "../constants";
+import { HttpError } from "../errors";
+import { addBytes } from "../metrics";
+import { openDownload, streamResponse, type DownloadStream } from "./http";
+
+const MiB = 1024 * 1024;
+/** Requested plus buffered payload is capped at this. */
+const MaxWindowBytes = 16 * MiB;
+const MaxConcurrency = 8;
+const AllowedConcurrency = new Set(["2", "4", "8"]);
+
+export interface RangeOptions {
+    concurrency?: number;
+    blockBytes?: number;
+    idleTimeoutMs?: number;
+    signal?: AbortSignal;
+}
+
+interface ContentRange {
+    start: number;
+    end: number;
+    total: number;
+}
+
+function parseContentRange(value: string | null): ContentRange {
+    const match = value ? /^bytes\s+(\d+)-(\d+)\/(\d+)$/.exec(value.trim()) : null;
+    if (!match) {
+        throw new Error("Range response has a missing or malformed Content-Range header");
+    }
+    const start = Number(match[1]);
+    const end = Number(match[2]);
+    const total = Number(match[3]);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || !Number.isSafeInteger(total)) {
+        throw new Error("Range response has a non-numeric Content-Range header");
+    }
+    if (end < start || total <= end) {
+        throw new Error(`Range response has an invalid Content-Range ${start}-${end}/${total}`);
+    }
+    return { start, end, total };
+}
+
+/** 8 workers use 2 MiB blocks; 2 and 4 use 4 MiB, keeping at most 16 MiB in flight. */
+export function rangeBlockBytes(concurrency: number): number {
+    return concurrency >= MaxConcurrency ? 2 * MiB : 4 * MiB;
+}
+
+export function parseDownloadConcurrency(raw: string | undefined): number {
+    return raw !== undefined && AllowedConcurrency.has(raw) ? Number(raw) : 1;
+}
+
+/** Linux Bun only, and only for an explicit 2, 4 or 8. */
+export function downloadConcurrency(): number {
+    if (process.platform !== "linux" || typeof Bun === "undefined") {
+        return 1;
+    }
+    return parseDownloadConcurrency(process.env["FAST_CACHE_DOWNLOAD_CONCURRENCY"]);
+}
+
+/** The cache service hands out signed Azure Blob URLs; other hosts stay single. */
+export function isAzureBlobUrl(value: string): boolean {
+    try {
+        const url = new URL(value);
+        return url.protocol === "https:" && url.hostname.endsWith(".blob.core.windows.net");
+    } catch {
+        return false;
+    }
+}
+
+function fetchRange(
+    url: string,
+    start: number,
+    end: number,
+    ifMatch: string | undefined,
+    controller: AbortController,
+    timeoutMs: number
+): Promise<Response> {
+    const headers: Record<string, string> = {
+        Range: `bytes=${start}-${end}`,
+        "Accept-Encoding": "identity",
+        "User-Agent": USER_AGENT
+    };
+    if (ifMatch) {
+        headers["If-Match"] = ifMatch;
+    }
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    return fetch(url, { method: "GET", headers, redirect: "follow", signal: controller.signal })
+        .finally(() => clearTimeout(timer));
+}
+
+/**
+ * Open a ranged download. The initial response is streamed as-is; later
+ * blocks are fetched through a window of at most `concurrency` outstanding
+ * requests (including the block currently being consumed).
+ */
+export async function openRanges(url: string, options: RangeOptions = {}): Promise<DownloadStream> {
+    const idleTimeoutMs = options.idleTimeoutMs ?? 30_000;
+    const concurrency = Math.min(MaxConcurrency, Math.max(1, Math.floor(options.concurrency ?? 1)));
+    const blockBytes = Math.min(MaxWindowBytes, Math.max(1, Math.floor(options.blockBytes ?? rangeBlockBytes(concurrency))));
+
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    options.signal?.throwIfAborted();
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+    let bytes = 0;
+    const onChunk = (chunk: Uint8Array): void => {
+        bytes += chunk.byteLength;
+        addBytes("download", chunk.byteLength);
+    };
+    const fallback = async (): Promise<DownloadStream> => {
+        options.signal?.removeEventListener("abort", onAbort);
+        controller.abort();
+        return openDownload(url, { idleTimeoutMs, signal: options.signal });
+    };
+
+    const initial = await fetchRange(url, 0, blockBytes - 1, undefined, controller, idleTimeoutMs);
+    // A server that ignored Range is already the full response.
+    if (initial.status === 200) {
+        return streamResponse(url, initial, controller, { idleTimeoutMs, onChunk });
+    }
+    if (initial.status !== 206) {
+        return fallback();
+    }
+
+    let range: ContentRange;
+    try {
+        range = parseContentRange(initial.headers.get("content-range"));
+    } catch (err) {
+        controller.abort();
+        options.signal?.removeEventListener("abort", onAbort);
+        throw err;
+    }
+    const total = range.total;
+    const initialEnd = Math.min(blockBytes, total) - 1;
+    if (range.start !== 0 || range.end !== initialEnd) {
+        controller.abort();
+        options.signal?.removeEventListener("abort", onAbort);
+        throw new Error(
+            `Range response ${range.start}-${range.end} does not match 0-${initialEnd}/${total}`
+        );
+    }
+    const initialLength = initial.headers.get("content-length");
+    if (initialLength !== null && Number(initialLength) !== range.end - range.start + 1) {
+        controller.abort();
+        options.signal?.removeEventListener("abort", onAbort);
+        throw new Error("Range response Content-Length does not match Content-Range");
+    }
+    const etag = initial.headers.get("etag");
+    // A weak or missing validator cannot make If-Match safe; use plain GET.
+    if (!etag || etag.startsWith("W/")) {
+        return fallback();
+    }
+
+    const totalBlocks = Math.ceil(total / blockBytes);
+    const window = Math.max(
+        1,
+        Math.min(concurrency, totalBlocks, Math.floor(MaxWindowBytes / blockBytes) || 1)
+    );
+    const blocks = new Map<number, Promise<Uint8Array>>();
+    let next = 1;
+    let failure: unknown;
+    let closed = false;
+
+    const start = (index: number): void => {
+        if (failure !== undefined || closed) {
+            return;
+        }
+        const startOffset = index * blockBytes;
+        const endOffset = Math.min(startOffset + blockBytes, total) - 1;
+        const expected = endOffset - startOffset + 1;
+        const promise = (async (): Promise<Uint8Array> => {
+            const response = await fetchRange(url, startOffset, endOffset, etag, controller, idleTimeoutMs);
+            if (response.status === 412) {
+                throw new Error("ETag changed while downloading; range request rejected");
+            }
+            if (response.status === 200) {
+                throw new Error("Server ignored the Range header on a subsequent request");
+            }
+            if (response.status !== 206) {
+                throw new HttpError(`Range request failed with ${response.status}`, response.status);
+            }
+            const got = parseContentRange(response.headers.get("content-range"));
+            if (got.start !== startOffset || got.end !== endOffset) {
+                throw new Error(
+                    `Range response ${got.start}-${got.end} does not match requested ${startOffset}-${endOffset}`
+                );
+            }
+            if (got.total !== total) {
+                throw new Error(`Range response total ${got.total} does not match ${total}`);
+            }
+            if (response.headers.get("etag") !== etag) {
+                throw new Error("ETag changed while downloading");
+            }
+            const length = response.headers.get("content-length");
+            if (length !== null && Number(length) !== expected) {
+                throw new Error("Range response Content-Length does not match Content-Range");
+            }
+            // Drain the body now, in parallel with the other blocks, straight
+            // into its final buffer. No bytes are counted until delivery.
+            const stream = await streamResponse(url, response, controller, { idleTimeoutMs });
+            const buffer = new Uint8Array(expected);
+            let offset = 0;
+            const write = (chunk: Uint8Array): void => {
+                if (offset + chunk.byteLength > expected) {
+                    throw new Error(`Range ${index} exceeded the expected ${expected} bytes`);
+                }
+                buffer.set(chunk, offset);
+                offset += chunk.byteLength;
+            };
+            if (stream.first.byteLength > 0) {
+                write(stream.first);
+            }
+            for await (const chunk of stream.rest) {
+                write(chunk);
+            }
+            if (offset !== expected) {
+                throw new Error(`Range ${index} ended after ${offset} of ${expected} bytes`);
+            }
+            return buffer;
+        })();
+        // Handle the rejection here, but keep it for the consumer to observe:
+        // the first failure aborts every other request.
+        promise.catch(err => {
+            if (failure === undefined) {
+                failure = err;
+            }
+            controller.abort();
+        });
+        blocks.set(index, promise);
+    };
+
+    const fill = (limit: number): void => {
+        while (failure === undefined && !closed && next < totalBlocks && blocks.size < limit) {
+            start(next++);
+        }
+    };
+
+    let initialStream: DownloadStream;
+    try {
+        initialStream = await streamResponse(url, initial, controller, { idleTimeoutMs, onChunk });
+    } catch (err) {
+        controller.abort();
+        options.signal?.removeEventListener("abort", onAbort);
+        throw failure ?? err;
+    }
+    const initialBytes = range.end - range.start + 1;
+    if (initialStream.first.byteLength > initialBytes) {
+        controller.abort();
+        options.signal?.removeEventListener("abort", onAbort);
+        throw new Error(`Initial range exceeded the expected ${initialBytes} bytes`);
+    }
+    // The initial block occupies one slot until its body is consumed.
+    fill(window - 1);
+
+    const check = async function* (
+        chunks: AsyncIterable<Uint8Array>,
+        expected: number,
+        label: string
+    ): AsyncGenerator<Uint8Array> {
+        let got = 0;
+        for await (const chunk of chunks) {
+            got += chunk.byteLength;
+            if (got > expected) {
+                throw new Error(`${label} exceeded the expected ${expected} bytes`);
+            }
+            yield chunk;
+        }
+        if (got !== expected) {
+            throw new Error(`${label} ended after ${got} of ${expected} bytes`);
+        }
+    };
+
+    const rest: AsyncIterable<Uint8Array> = {
+        [Symbol.asyncIterator]() {
+            return (async function* () {
+                try {
+                    try {
+                        yield* check(
+                            initialStream.rest,
+                            initialBytes - initialStream.first.byteLength,
+                            "Initial range"
+                        );
+                    } catch (err) {
+                        throw failure ?? err;
+                    }
+                    fill(window);
+                    for (let index = 1; index < totalBlocks; index++) {
+                        const pending = blocks.get(index);
+                        if (!pending) {
+                            throw failure ?? new Error("Range request was not started");
+                        }
+                        let block: Uint8Array;
+                        try {
+                            block = await pending;
+                        } catch (err) {
+                            throw failure ?? err;
+                        }
+                        // Refill as soon as a block is ready, before the consumer
+                        // has handled it, so the next body drains in parallel.
+                        blocks.delete(index);
+                        fill(window);
+                        onChunk(block);
+                        yield block;
+                    }
+                } finally {
+                    closed = true;
+                    options.signal?.removeEventListener("abort", onAbort);
+                    if (blocks.size) {
+                        controller.abort();
+                        await Promise.allSettled(blocks.values());
+                        blocks.clear();
+                    }
+                }
+            })();
+        }
+    };
+
+    return {
+        status: 206,
+        contentLength: total,
+        first: initialStream.first,
+        rest,
+        bytesRead: () => bytes,
+        url,
+        concurrency: window
+    };
+}

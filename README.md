@@ -1,9 +1,130 @@
-# Fast Cache Action
+# fast-cache-action
 
-A cache action for GitHub Actions, written in TypeScript and built on Bun.
+A streaming cache action for GitHub Actions, written in TypeScript and
+optimized for Bun. It stores dependencies and build outputs in the GitHub
+Actions cache service and replaces the archive pipeline with a single-pass
+tar/zstd stream. The workflow-facing contract stays the same, so existing
+cache keys, versions, state and outputs keep working.
 
-Archives are streamed while they are saved and restored, so large caches
-stay fast and memory use stays bounded.
+## Requirements
 
-The action entry points are `action.yml`, `restore/action.yml` and
-`save/action.yml`.
+- A GitHub Actions runner. The action declares the `node24` runtime, so
+  self-hosted runners need Actions Runner `2.327.1` or newer.
+- Bun is optional. Add `oven-sh/setup-bun@v2` before the cache step to run
+  the Bun bundle; without it the same code runs on Node 24.
+
+The launcher prefers a compiled platform binary in `bin/`, then the Bun
+bundle, then the Node bundle.
+
+## Quick start
+
+Cache dependencies and reuse them in later steps:
+
+```yaml
+- uses: yoshi-taka/fast-cache-action@v0.2.0
+  with:
+    path: ~/.npm
+    key: ${{ runner.os }}-npm-${{ hashFiles('**/package-lock.json') }}
+    restore-keys: |
+      ${{ runner.os }}-npm-
+```
+
+To restore and save at explicit points, use the `restore` and `save`
+sub-actions:
+
+```yaml
+- uses: yoshi-taka/fast-cache-action/restore@v0.2.0
+  id: cache
+  with:
+    path: path/to/dependencies
+    key: ${{ runner.os }}-deps-${{ hashFiles('**/bun.lock') }}
+
+# ... install or build ...
+
+- uses: yoshi-taka/fast-cache-action/save@v0.2.0
+  if: steps.cache.outputs.cache-hit != 'true'
+  with:
+    path: path/to/dependencies
+    key: ${{ steps.cache.outputs.cache-primary-key }}
+```
+
+## Inputs
+
+| Input | Required | Default | Description |
+| --- | --- | --- | --- |
+| `path` | yes | | Files, directories or wildcard patterns to cache and restore. |
+| `key` | yes | | Explicit key for the cache entry. |
+| `restore-keys` | no | | Ordered multiline prefix keys to try when `key` has no exact hit. |
+| `upload-chunk-size` | no | | Chunk size in bytes for splitting large files during upload. |
+| `enableCrossOsArchive` | no | `false` | Allow an archive saved on one operating system to be restored on another. |
+| `fail-on-cache-miss` | no | `false` | Fail the workflow when no entry is found. |
+| `lookup-only` | no | `false` | Check for an entry without downloading it. Does not change save behavior. |
+| `save-always` | no | `false` | Accepted for compatibility but deprecated: the post step still runs only after a successful job. |
+
+The [`restore` sub-action](restore/action.yml) accepts `path`, `key`,
+`restore-keys`, `enableCrossOsArchive`, `fail-on-cache-miss` and
+`lookup-only`. The [`save` sub-action](save/action.yml) accepts `path`,
+`key`, `upload-chunk-size` and `enableCrossOsArchive`.
+
+## Outputs
+
+| Output | Action | Description |
+| --- | --- | --- |
+| `cache-hit` | cache, restore | `true` for an exact `key` match, `false` for a `restore-keys` match, empty on a miss. |
+| `cache-primary-key` | restore | Resolved key used for the lookup. |
+| `cache-matched-key` | restore | Key of the restored entry, which may be a prefix match. |
+
+## Behavior
+
+- The main action restores in its main step and saves in a post step guarded
+  by `success()`. A save is skipped when the primary key was an exact hit.
+- Runs without a branch or tag ref are skipped with a warning.
+- Restoring with a read-only cache token is allowed. Saving with one logs a
+  warning and completes successfully instead of failing the job.
+- Save failures (reservation, finalize, upload) are reported but do not fail
+  the job.
+- `lookup-only: true` still sets `cache-hit` and the restore outputs.
+
+## Compatibility
+
+The action keeps the public cache contract, not only the archive layout:
+
+- Input names, output names and state keys (`CACHE_KEY`, `CACHE_RESULT`) are
+  unchanged.
+- Cache version hashing keeps the same component order (paths, compression
+  method, cross-OS flag, salt), so entries are shared with other clients.
+- The v2 cache service API is used, with the v1 artifact cache API on GitHub
+  Enterprise Server. `ACTIONS_CACHE_MODE` read/write gating is respected.
+- zstd and gzip archives are written when appropriate, and the format is
+  detected on restore. Archives are POSIX ustar with PAX extensions and can
+  be read by GNU/BSD tar.
+- Regular files, directories, symlinks and hardlinks are preserved with
+  modes, mtimes and PAX long names. Sparse tar entries are rejected.
+- Linux, macOS and Windows are supported, including cross-OS archives when
+  enabled.
+
+## Experimental and performance settings
+
+These are environment variables on the cache step. They are independent
+and off by default.
+
+| Variable | Effect |
+| --- | --- |
+| `FAST_CACHE_DOWNLOAD_CONCURRENCY` | `2`, `4` or `8` requests HTTP byte ranges for HTTPS Azure Blob cache URLs on Linux with Bun. `2`/`4` use 4 MiB blocks, `8` uses 2 MiB blocks, with a 16 MiB window. Other values and hosts use one GET. |
+| `FAST_CACHE_NOATIME` | `1` applies `chattr +A` to new literal cache directories on Linux, so reads in the next step do not update access times. No mount or root access is needed. It does not speed up restore itself and is not for caches that use atime for eviction. |
+| `FAST_CACHE_INODE_PREFETCH` | `1` opts into non-interactive sudo for a bundled helper on GitHub-hosted Linux x64 runners with Bun. It advises the kernel to prefetch up to 112 MiB of ext4 inode tables read-only. It can increase disk traffic and page-cache use; restore continues if it is unavailable. |
+| `FAST_CACHE_METRICS_FILE` | Write phase metrics to the given file. `FAST_CACHE_METRICS=1` or `RUNNER_DEBUG` also enables metrics output. |
+
+`FAST_CACHE_WRITE_WORKERS`, `FAST_CACHE_GC_EVERY`, `FAST_CACHE_PARALLEL_SAVE`,
+`FAST_CACHE_PARALLEL_MIN_CHILDREN`, `FAST_CACHE_SYNC_READ`,
+`FAST_CACHE_SYNC_EXTRACT_LIMIT` and `FAST_CACHE_SOCKET_TIMEOUT_MS` expose
+lower-level tuning and keep their built-in defaults unless set.
+
+## Documentation and benchmarks
+
+- [Architecture and internals](docs/architecture.md)
+- [Benchmarks and measurements](bench/README.md)
+
+## License
+
+[MIT](LICENSE)

@@ -8,13 +8,21 @@
  *
  * Each batch crosses the thread boundary as one packed buffer:
  *   u32 count, u32 dataOffset, u32 resultOffset, u32 reserved
- *   record[count]: u32 pathOffset, u32 size, u32 mode, u32 flags, f64 mtime
- *   NUL-terminated paths, payload bytes, i32 results
- * On Linux x64 a single native call walks the records, so per-file FFI and
- * string marshalling disappear. Everything else falls back to JS per job.
+ *   record[count]: u32 pathOffset, u32 size, u16 mode, u16 flags, u32 mtime
+ *   NUL-terminated paths, payload bytes, i32 results, f64 extended mtimes
+ * A record whose mtime is not an unsigned second carries EXTENDED and stores
+ * the byte offset to an f64 instead, so the native loop skips it. On Linux x64
+ * a single native call walks the records, so per-file FFI and string
+ * marshalling disappear. Everything else falls back to JS per job.
  */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import linuxWriter from "./write-linux.c" with { type: "text" };
+
+const requireModule = createRequire(import.meta.url);
 
 const WORKER_CODE = `
 const { parentPort, workerData } = require("node:worker_threads");
@@ -49,6 +57,8 @@ function create(target, data, mode) {
 
 function writeJs(job, data) {
     const target = job.path;
+    // A negative numeric timestamp means "now" to fs.utimes.
+    const stamp = job.mtime < 0 ? new Date(job.mtime * 1000) : job.mtime;
     let fd;
     try {
         fd = create(target, data, job.mode);
@@ -68,7 +78,7 @@ function writeJs(job, data) {
         try {
             fs.writeFileSync(fd, data);
             if ((job.mode & 0o7000) !== 0) fs.fchmodSync(fd, job.mode);
-            fs.futimesSync(fd, job.mtime, job.mtime);
+            fs.futimesSync(fd, stamp, stamp);
         } finally {
             fs.closeSync(fd);
         }
@@ -77,7 +87,7 @@ function writeJs(job, data) {
     if ((job.mode & 0o7000) !== 0) {
         fs.chmodSync(target, job.mode);
     }
-    fs.utimesSync(target, job.mtime, job.mtime);
+    fs.utimesSync(target, stamp, stamp);
 }
 
 parentPort.on("message", packed => {
@@ -113,12 +123,13 @@ parentPort.on("message", packed => {
     }
     let offset = 0;
     for (let i = 0; i < count; i++) {
-        const record = 16 + i * 24;
+        const record = 16 + i * 16;
         const size = view.getUint32(record + 4, true);
+        const flags = view.getUint16(record + 10, true);
         const start = dataOffset + offset;
         offset += size;
         const result = results[i];
-        if (!nativeFailed && (view.getUint32(record + 12, true) & 1)) {
+        if (!nativeFailed && (flags & 1)) {
             if (result === 0) continue;
             if (result < 0) {
                 errors[i] = "Cannot write " + pathAt(view.getUint32(record, true)) +
@@ -126,12 +137,13 @@ parentPort.on("message", packed => {
                 continue;
             }
         }
+        const stamp = view.getUint32(record + 12, true);
         try {
             writeJs(
                 {
                     path: pathAt(view.getUint32(record, true)),
-                    mode: view.getUint32(record + 8, true),
-                    mtime: view.getFloat64(record + 16, true)
+                    mode: view.getUint16(record + 8, true),
+                    mtime: (flags & 2) ? view.getFloat64(stamp, true) : stamp
                 },
                 buffer.subarray(start, start + size)
             );
@@ -144,8 +156,9 @@ parentPort.on("message", packed => {
 `;
 
 const HEADER_BYTES = 16;
-const RECORD_BYTES = 24;
+const RECORD_BYTES = 16;
 const NATIVE_JOB = 1;
+const EXTENDED = 2;
 const MAX_BATCH_BYTES = 0x7fffffff;
 
 function align(value: number, to: number): number {
@@ -155,12 +168,89 @@ function align(value: number, to: number): number {
     return (value + to - 1) & ~(to - 1);
 }
 
+/** Native records carry whole unsigned seconds; everything else uses side data. */
+function mtimeFitsU32(mtime: number): boolean {
+    return Number.isInteger(mtime) && mtime >= 0 && mtime <= 0xffffffff;
+}
+
 export interface WriteJob {
     path: string;
     chunks: Uint8Array[];
     size: number;
     mode: number;
     mtime: number;
+}
+
+export interface LinuxWriterNative {
+    symbols: {
+        writeBatch(buffer: Buffer, length: number): number;
+    };
+}
+
+/**
+ * Compile the shared write-linux.c in the current thread. The inline framed
+ * restore path submits batches from the parser instead of a worker.
+ */
+export function createLinuxWriterNative(): LinuxWriterNative | undefined {
+    if (process.platform !== "linux" || process.arch !== "x64" || typeof Bun === "undefined") {
+        return undefined;
+    }
+    let dir: string | undefined;
+    try {
+        const { cc } = requireModule("bun:ffi") as {
+            cc: (options: {
+                source: string;
+                symbols: Record<string, { args: string[]; returns: string }>;
+            }) => LinuxWriterNative;
+        };
+        dir = mkdtempSync(join(tmpdir(), "fast-cache-"));
+        const source = join(dir, "write.c");
+        writeFileSync(source, linuxWriter, { flag: "wx" });
+        return cc({
+            source,
+            symbols: { writeBatch: { args: ["ptr", "i32"], returns: "i32" } }
+        });
+    } catch {
+        return undefined;
+    } finally {
+        if (dir) {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    }
+}
+
+export interface NativeBatchOutcome {
+    /** Packed batch, also holding the payload bytes for JS fallback. */
+    buffer: Buffer;
+    dataOffset: number;
+    results: Int32Array;
+    /** Undefined when the native call threw and every job needs JS fallback. */
+    status: number | undefined;
+}
+
+/**
+ * Pack and run one native batch. Per-record results follow write-linux.c:
+ * 0 written, positive FALLBACK to the JS path, negative errno.
+ */
+export function runNativeBatch(
+    native: LinuxWriterNative,
+    jobs: readonly WriteJob[]
+): NativeBatchOutcome {
+    const packed = packBatch(jobs);
+    const buffer = Buffer.from(packed);
+    const view = new DataView(packed);
+    let status: number | undefined;
+    try {
+        status = native.symbols.writeBatch(buffer, packed.byteLength);
+    } catch {
+        status = undefined;
+    }
+    return {
+        buffer,
+        dataOffset: view.getUint32(4, true),
+        results: new Int32Array(packed, view.getUint32(8, true), jobs.length),
+        status
+    };
 }
 
 /**
@@ -172,6 +262,7 @@ export function packBatch(jobs: readonly WriteJob[]): ArrayBuffer {
     const count = jobs.length;
     let pathBytes = 0;
     let payloadBytes = 0;
+    let extendedCount = 0;
     for (const job of jobs) {
         if (job.path.includes("\0")) {
             // Fail closed: a NUL would truncate the path in the worker.
@@ -179,6 +270,9 @@ export function packBatch(jobs: readonly WriteJob[]): ArrayBuffer {
         }
         if (!Number.isSafeInteger(job.size) || job.size < 0 || job.size > MAX_BATCH_BYTES) {
             throw new Error("invalid write job size");
+        }
+        if (!Number.isInteger(job.mode) || job.mode < 0 || job.mode > 0xffff) {
+            throw new Error("invalid write job mode");
         }
         let chunkBytes = 0;
         for (const chunk of job.chunks) {
@@ -195,11 +289,16 @@ export function packBatch(jobs: readonly WriteJob[]): ArrayBuffer {
         if (payloadBytes > MAX_BATCH_BYTES) {
             throw new Error("write batch too large");
         }
+        if (!mtimeFitsU32(job.mtime)) {
+            extendedCount++;
+        }
     }
     const pathsOffset = HEADER_BYTES + count * RECORD_BYTES;
     const dataOffset = align(pathsOffset + pathBytes, 8);
     const resultOffset = align(dataOffset + payloadBytes, 4);
-    const packed = new ArrayBuffer(align(resultOffset + count * 4, 8));
+    // Exact fractional, negative or wide stamps live after the results.
+    const extendedOffset = align(resultOffset + count * 4, 8);
+    const packed = new ArrayBuffer(align(extendedOffset + extendedCount * 8, 8));
     const view = new DataView(packed);
     const bytes = new Uint8Array(packed);
     const buffer = Buffer.from(packed);
@@ -208,23 +307,26 @@ export function packBatch(jobs: readonly WriteJob[]): ArrayBuffer {
     view.setUint32(8, resultOffset, true);
     let pathAt = pathsOffset;
     let dataAt = dataOffset;
+    let extendedAt = extendedOffset;
     for (let i = 0; i < count; i++) {
         const job = jobs[i];
         const record = HEADER_BYTES + i * RECORD_BYTES;
         const length = Buffer.byteLength(job.path);
+        const exact = mtimeFitsU32(job.mtime);
         buffer.write(job.path, pathAt, length, "utf8");
         bytes[pathAt + length] = 0;
         view.setUint32(record, pathAt, true);
         view.setUint32(record + 4, job.size, true);
-        view.setUint32(record + 8, job.mode, true);
-        view.setUint32(
-            record + 12,
-            job.size > 0 && job.size <= 0x7fffffff && Number.isSafeInteger(job.mtime)
-                ? NATIVE_JOB
-                : 0,
-            true
-        );
-        view.setFloat64(record + 16, job.mtime, true);
+        view.setUint16(record + 8, job.mode, true);
+        if (exact) {
+            view.setUint16(record + 10, job.size > 0 ? NATIVE_JOB : 0, true);
+            view.setUint32(record + 12, job.mtime, true);
+        } else {
+            view.setUint16(record + 10, EXTENDED, true);
+            view.setUint32(record + 12, extendedAt, true);
+            view.setFloat64(extendedAt, job.mtime, true);
+            extendedAt += 8;
+        }
         pathAt += length + 1;
         for (const chunk of job.chunks) {
             bytes.set(chunk, dataAt);

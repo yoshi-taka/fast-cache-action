@@ -162,3 +162,50 @@ jobs:
         shell: bash
         run: |
           test "$(sha256sum fixtures/large/blob.bin | cut -d' ' -f1)" = "$(cat fixtures/large.sha)"
+
+  packaged-linux-roundtrip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - name: Diagnose runner and packaged dist
+        run: |
+          echo "RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT}"
+          echo "filesystem=$(findmnt -no FSTYPE -T .)"
+          test "$(findmnt -no FSTYPE -T .)" = ext4
+          test -s dist/save-only/index.js && test -s dist/restore-only/index.js
+      - name: Generate fixture and digest
+        run: |
+          bun bench/gen-fixture.ts --files 12000 --out .
+          python3 bench/race/manifest.py | tee "${RUNNER_TEMP}/tree.before"
+      - name: Save with packaged local action
+        uses: ./save
+        with:
+          path: tree
+          key: packaged-linux-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Wipe tree and stale metrics
+        run: |
+          rm -rf tree
+          rm -f "${RUNNER_TEMP}/fast-cache-metrics.jsonl"
+      - name: Restore with packaged local action
+        id: restore
+        uses: ./restore
+        env:
+          FAST_CACHE_INODE_PREFETCH: "1"
+          FAST_CACHE_NOATIME: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "8"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/fast-cache-metrics.jsonl
+        with:
+          path: tree
+          key: packaged-linux-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify hit, tree and metrics
+        run: |
+          test "${{ steps.restore.outputs.cache-hit }}" = true
+          test "$(python3 bench/race/manifest.py)" = "$(cat "${RUNNER_TEMP}/tree.before")"
+          jq -r '.meta | "inodePrefetchBytes=\(.inodePrefetchBytes) noatimeRoots=\(.noatimeRoots)"' "${RUNNER_TEMP}/fast-cache-metrics.jsonl"
+          jq -e '.meta | (.inodePrefetchBytes > 0 and .inodePrefetchBytes <= 117440512 and .noatimeRoots == 1)' "${RUNNER_TEMP}/fast-cache-metrics.jsonl" >/dev/null

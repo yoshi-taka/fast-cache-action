@@ -110,36 +110,139 @@ export interface DownloadStream {
     rest: AsyncIterable<Uint8Array>;
     bytesRead: () => number;
     url: string;
+    /** Effective parallel range window when the download used ranged requests. */
+    concurrency?: number;
 }
 
+/**
+ * Wrap the remaining body so every chunk updates the shared byte counter (and
+ * the download metric) exactly once, no matter who consumes it. The idle timer
+ * aborts the request, and an early consumer exit closes the underlying body.
+ */
 function idleTimeoutIterator(
     iterator: AsyncIterator<Uint8Array>,
     idleMs: number,
-    controller: AbortController
+    controller: AbortController,
+    onChunk: (chunk: Uint8Array) => void
 ): AsyncIterable<Uint8Array> {
     return {
         async *[Symbol.asyncIterator]() {
-            while (true) {
-                let timer: ReturnType<typeof setTimeout> | undefined;
-                const timeout = new Promise<never>((_, reject) => {
-                    timer = setTimeout(() => {
-                        controller.abort();
-                        reject(new Error(`Download made no progress for ${idleMs} ms`));
-                    }, idleMs);
-                });
-                try {
-                    const next = await Promise.race([iterator.next(), timeout]);
+            let finished = false;
+            try {
+                while (true) {
+                    let timer: ReturnType<typeof setTimeout> | undefined;
+                    const timeout = new Promise<never>((_, reject) => {
+                        timer = setTimeout(() => {
+                            controller.abort();
+                            reject(new Error(`Download made no progress for ${idleMs} ms`));
+                        }, idleMs);
+                    });
+                    let next: IteratorResult<Uint8Array>;
+                    try {
+                        next = await Promise.race([iterator.next(), timeout]);
+                    } finally {
+                        if (timer) {
+                            clearTimeout(timer);
+                        }
+                    }
                     if (next.done) {
+                        finished = true;
                         return;
                     }
-                    yield next.value;
-                } finally {
-                    if (timer) {
-                        clearTimeout(timer);
+                    const chunk =
+                        next.value instanceof Uint8Array
+                            ? next.value
+                            : new Uint8Array(next.value as ArrayBuffer);
+                    if (chunk.byteLength === 0) {
+                        continue;
+                    }
+                    onChunk(chunk);
+                    yield chunk;
+                }
+            } finally {
+                if (!finished) {
+                    controller.abort();
+                    try {
+                        await iterator.return?.();
+                    } catch {
+                        // The abort may already have torn down the body.
                     }
                 }
             }
         }
+    };
+}
+
+export interface StreamResponseOptions {
+    idleTimeoutMs?: number;
+    /** Called exactly once for every body byte, including the first chunk. */
+    onChunk?: (chunk: Uint8Array) => void;
+}
+
+/**
+ * Turn an already-received response into a DownloadStream.
+ *
+ * The first non-empty chunk is read eagerly so the caller can sniff the format
+ * before choosing a decompressor. The idle timer aborts the request when the
+ * body stops making progress, and an early consumer exit closes the body.
+ */
+export async function streamResponse(
+    url: string,
+    response: Response,
+    controller: AbortController,
+    options: StreamResponseOptions = {}
+): Promise<DownloadStream> {
+    const contentLengthHeader = response.headers.get("content-length");
+    const contentLength = contentLengthHeader ? parseInt(contentLengthHeader, 10) : undefined;
+    const body = response.body;
+    if (!body) {
+        throw new HttpError("Download response has no body", response.status);
+    }
+    const iterator = body[Symbol.asyncIterator]() as AsyncIterator<Uint8Array>;
+    const idleMs = options.idleTimeoutMs ?? 30_000;
+    const onChunk = options.onChunk ?? (() => undefined);
+    let bytes = 0;
+    let first: Uint8Array = new Uint8Array(0);
+    // The archive magic can span TCP chunks. Never wait for more than
+    // the four bytes required to identify zstd or a skippable frame.
+    while (first.byteLength < 4) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+                controller.abort();
+                reject(new Error(`Download made no progress for ${idleMs} ms`));
+            }, idleMs);
+        });
+        let next: IteratorResult<Uint8Array>;
+        try {
+            next = await Promise.race([iterator.next(), timeout]);
+        } finally {
+            if (timer) {
+                clearTimeout(timer);
+            }
+        }
+        if (next.done) {
+            break;
+        }
+        const chunk = next.value instanceof Uint8Array ? next.value : new Uint8Array(next.value as ArrayBuffer);
+        if (chunk.byteLength === 0) {
+            continue;
+        }
+        bytes += chunk.byteLength;
+        onChunk(chunk);
+        first = first.byteLength ? Buffer.concat([first, chunk]) : chunk;
+    }
+    const rest = idleTimeoutIterator(iterator, idleMs, controller, chunk => {
+        bytes += chunk.byteLength;
+        onChunk(chunk);
+    });
+    return {
+        status: response.status,
+        contentLength,
+        first,
+        rest,
+        bytesRead: () => bytes,
+        url
     };
 }
 
@@ -173,55 +276,10 @@ export async function openDownload(
         options.signal?.removeEventListener("abort", onAbort);
         throw new HttpError(text || `Download failed with ${response.status}`, response.status);
     }
-    const contentLengthHeader = response.headers.get("content-length");
-    const contentLength = contentLengthHeader ? parseInt(contentLengthHeader, 10) : undefined;
-    const body = response.body;
-    if (!body) {
-        options.signal?.removeEventListener("abort", onAbort);
-        throw new HttpError("Download response has no body", response.status);
-    }
-    let iterator = body[Symbol.asyncIterator]() as AsyncIterator<Uint8Array>;
-    let bytes = 0;
-    let first: Uint8Array;
-    const idleMs = options.idleTimeoutMs ?? 30_000;
-    while (true) {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const timeout = new Promise<never>((_, reject) => {
-            timer = setTimeout(() => {
-                controller.abort();
-                reject(new Error(`Download made no progress for ${idleMs} ms`));
-            }, idleMs);
-        });
-        let next: IteratorResult<Uint8Array>;
-        try {
-            next = await Promise.race([iterator.next(), timeout]);
-        } finally {
-            if (timer) {
-                clearTimeout(timer);
-            }
-        }
-        if (next.done) {
-            first = new Uint8Array(0);
-            break;
-        }
-        const chunk = next.value instanceof Uint8Array ? next.value : new Uint8Array(next.value as ArrayBuffer);
-        if (chunk.byteLength === 0) {
-            continue;
-        }
-        bytes += chunk.byteLength;
-        addBytes("download", chunk.byteLength);
-        first = chunk;
-        break;
-    }
-    const rest = idleTimeoutIterator(iterator, idleMs, controller);
-    return {
-        status: response.status,
-        contentLength,
-        first,
-        rest,
-        bytesRead: () => bytes,
-        url
-    };
+    return streamResponse(url, response, controller, {
+        idleTimeoutMs: options.idleTimeoutMs,
+        onChunk: chunk => addBytes("download", chunk.byteLength)
+    });
 }
 
 /** Feed all chunks of a download body into a callback. */
@@ -234,8 +292,8 @@ export async function consumeDownload(
         await onChunk(stream.first);
     }
     for await (const chunk of stream.rest) {
+        // stream.rest already accounts bytes and the download metric.
         bytes += chunk.byteLength;
-        addBytes("download", chunk.byteLength);
         await onChunk(chunk);
     }
     if (stream.contentLength !== undefined && bytes !== stream.contentLength) {

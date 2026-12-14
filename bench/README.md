@@ -30,6 +30,786 @@ decompresses one frame at a time (used on macOS and Node). Frame headers and the
 end marker are skippable zstd frames, so upstream `unzstd`/tar output is
 unchanged.
 
+## Local Intel restore experiment on Linux
+
+[Run 49112525419](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49112525419)
+ran twice on four VMs each. The 30k fixture (795,430 compressed bytes) was
+restored four times per variant per VM, alternating order and verifying each
+manifest. B used the released worker policy; C tried native batches directly
+in the parser. These are local archive reads, excluding cache service time.
+
+| VM (attempt) | Restore B → C, median [range] ms | CPU ms | Peak RSS MiB |
+|---|---|---:|---:|
+| AWS Xeon 6975P-C (1) | 425 [299–598] → 366 [362–377] | 710 → 505 | 97 → 85 |
+| Azure Xeon 6973P-C (2) | 534 [383–781] → 397 [382–443] | 760 → 535 | 98 → 85 |
+
+System-wide full I/O stall time fell from 38–291 to 0–0.2 ms on AWS
+and 105–419 to 4–13 ms on Azure. This measures host pressure, not time
+attributable to a specific process. At 300k (two samples each), B → C was
+2767 → 3300 ms on AWS and 5363 → 4874 ms on Azure. Even at 30k the Azure
+EPYC 7763 went from 580 to 980 ms. The prototype did not justify switching
+all hosts or large archives to synchronous writes.
+
+## Linux writeback and filesystem baseline (300k)
+
+[Run 49145075851](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49145075851)
+uses a local framed archive and verifies every restored tree. Each VM runs
+two mirrored passes in rotated order. Times are median wall ms, excluding
+the subsequent `sync -f`. B = stock dirty thresholds (10% background, 20%
+foreground), C = 2/3 GiB, D = 64/256 MiB, E = stock with two writers
+instead of four. The temporary workflow restores the original thresholds.
+
+| Attempt / VM | Host | B | C | D | E | C program: full / openat, 4 threads |
+|---|---|---:|---:|---:|---:|---:|
+| 1 / 0 | Azure 9V74 | 7497 | 8033 | 17539 | 8584 | 2716 / 2609 |
+| 1 / 1 | Azure 7763 | 4832 | 4701 | 6313 | 5531 | 2672 / 2464 |
+| 1 / 2 | Azure 9V74 | 10376 | 8462 | 9437 | 8976 | 7343 / 2771 |
+| 1 / 3 | Azure 7763 | 4811 | 4715 | 6320 | 5469 | 2701 / 2487 |
+| 2 / 0 | AWS 6975P-C | 2532 | 2522 | 5767 | 2617 | 1046 / 999 |
+| 2 / 1 | Azure 8573C | 5505 | 5361 | 6991 | 5324 | 1932 / 1941 |
+| 2 / 2 | Azure 8573C | 6013 | 6016 | 7284 | 5896 | 6167 / 2096 |
+| 2 / 3 | Azure 9V74 | 6574 | 6840 | 7469 | 6671 | 2748 / 2615 |
+
+The separate C program creates 15,000 directories under 256 existing
+packages and 300,000 files of 330 bytes each, including `futimens`. It
+omits parsing, links and directory metadata restoration. It is a reference
+workload, not a theoretical limit. Outliers matter: full on VM 1/2 took
+2850 and 11837 ms. On the two 7763 VMs, stock restore left ~1.2 GiB dirty;
+raising the thresholds left ~1.3 GiB dirty for just 2–3% lower wall time.
+Early writeback reduced the subsequent sync to ~0.8 s (from 4.5–4.9 s)
+but increased restore by ~31%. Dirty pages and reclaimable slab are
+system-wide counters, separate from process RSS.
+
+Across the 16 stock restores, median peak RSS was 123 MiB, dirty memory
+at return was 1227 MiB and reclaimable slab grew by 457 MiB. Raising the
+thresholds cut median `nr_written` during restore from 103 MiB to less
+than 1 MiB, but Intel wall time changed by only −2.6% to +0.05%. On Azure
+8573C, full I/O pressure still accumulated 2.4–2.9 seconds per trial
+(VM medians). This does not isolate the source of the stalls. The full C
+reference on VM 2/2 ranged from 2204 to 10130 ms. No sysctl changes were
+adopted.
+
+[Run 49147250678](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49147250678)
+tested parent FD reuse in the actual local restore pipeline, without
+changing sysctls. Two samples per variant, median wall ms; all 32 manifests
+matched. The deeper queue keeps the 64 MiB payload cap.
+
+| Host | Stock | `openat` | 4096 queued | Both |
+|---|---:|---:|---:|---:|
+| AWS 6975P-C | 3598 | 2460 | 2522 | 2434 |
+| Azure 8573C | 4835 | 6029 | 5111 | 4937 |
+| Azure 9V45 | 5843 | 5718 | 7767 | 5693 |
+| Azure 9V74 | 8991 | 9685 | 10314 | 9781 |
+
+The AWS baseline varied from 2869 to 4327 ms, and its full I/O pressure
+was higher than in every alternative. The isolated C result did not predict
+a consistent restore speedup. Keep the current writer and queue defaults.
+
+## Directory scheduling and compact records
+
+[Run 49196563288](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49196563288)
+compares local restore from the same archive per VM. B includes the small
+Intel inline path. C prevents multiple workers writing to the same parent
+directory simultaneously in wide mode. D uses 16-byte records and finalizes
+repeated directory headers only once. E combines C and D. All times below
+are 300k medians in ms (two samples per label). The last two columns split
+out parts of baseline finalization, not time spent waiting during streaming.
+
+| Attempt / VM | Host | B | C | D | E | B directory metadata | B drain |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 1 / 0 | AWS 6975P-C | 2442 | 2511 | 2380 | 2422 | 97 | 12 |
+| 1 / 1 | Azure 9V45 | 5258 | 5607 | 5421 | 5309 | 445 | 15 |
+| 1 / 2 | Azure 8573C | 5431 | 5491 | 5640 | 5736 | 626 | 16 |
+| 1 / 3 | Azure 9V74 | 6961 | 6728 | 6153 | 6841 | 1097 | 14 |
+| 2 / 0 | Azure 9V45 | 4802 | 4897 | 4629 | 4685 | 483 | 11 |
+| 2 / 1 | Azure 9V74 | 9501 | 8747 | 7461 | 7673 | 920 | 17 |
+| 2 / 2 | Azure 9V45 | 4952 | 4973 | 5254 | 5199 | 395 | 13 |
+| 2 / 3 | Azure 8370C | 3288 | 3206 | 3011 | 3448 | 221 | 15 |
+
+All 128 manifests matched. At 300k, the median of the eight within-VM
+changes in wall time relative to B was +0.76% for C, −3.07% for D and
++0.07% for E. D improved five of eight VMs (range −21.5% to +6.1%).
+At 30k D ranged from −18.1% to +40.6% (median −1.79%). With only two
+samples per label these are descriptive results, not a reliable speedup
+estimate. Keep the smaller records and directory deduplication; grouping
+added a median 238 ms of user CPU at 300k without a consistent wall-time win.
+
+Across the first 32 large restores, system counters showed 8–14 journal
+transactions and roughly 6,400–8,000 completed reads on the underlying
+block devices per restore. These counters include unrelated activity and
+do not measure time blocked in the journal or identify which files were read.
+
+## Restore through incremental build on Azure
+
+[Run 49211530040](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49211530040)
+compares one local zstd archive per VM, two samples per variant in mirrored
+order. After setup and restore, a native consumer stats and reads every
+regular file, then GNU Make builds 20 stale targets out of 1000 with `cc`
+and runs again without rebuilding any. All 32 trials matched the content,
+mode, mtime and link checks. Reported times are ms, excluding fixture
+generation, verification and benchmark-only tree deletion. There is no
+cache-service traffic. A = GNU tar, B = normal Bun restore, C/D = Bun into
+preallocated journal-free ext4 loop images mounted `noatime` (1/4 KiB
+blocks). Only C/D require explicit release. Unmount was measured after
+verification, so the kernel had additional time for writeback.
+
+| VM | CPU | A | B | C through build | C incl. release | D incl. release |
+|---|---|---:|---:|---:|---:|---:|
+| 0 | Xeon 8573C | 7438 | 6359 | 4836 | 9244 | 9874 |
+| 1 | EPYC 7763 | 11605 | 8674 | 7399 | 9852 | 11304 |
+| 2 | Xeon 8573C | 6941 | 6235 | 4220 | 8327 | 10115 |
+| 3 | EPYC 9V45 | 11183 | 7201 | 5600 | 11055 | 13253 |
+
+The 1 KiB image reduced summed regular-file `st_blocks` from 1181 to
+296 MiB (counting hardlinked paths separately). This is not RAM usage or
+the space reserved by `fallocate`: the image reserved 1 GiB and system-wide
+dirty memory was still ~1.25 GiB at return. Setup took 65–84 ms but
+unmount and release took 2.45–5.46 s, reversing the benefit on every VM.
+
+[Run 49212549646](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49212549646)
+kept the native filesystem and compared its default `relatime` with a
+temporary `noatime` bind mount and inherited `chattr +A` on a new restore
+root. The latter two prevented access-time changes on the sampled file.
+The table shows first read ms and total through Make (two samples).
+
+| Host | Read default / bind / inherited | Total default / inherited |
+|---|---:|---:|
+| Azure Xeon 8573C | 2592 / 1224 / 1238 | 8792 / 5407 |
+| Azure EPYC 9V45 | 2680 / 1613 / 1588 | 6424 / 5335 |
+| AWS Xeon 6975P-C | 1219 / 953 / 952 | 3230 / 4781 |
+
+Three VMs completed all checks. A fourth (Azure 9V74) failed the manifest
+comparison on its first GNU tar extraction, before testing the other modes.
+The exact difference was not captured. This run is partial. Restore
+variability can outweigh read savings: the two AWS inherited totals were
+3054 and 6508 ms. Workloads reading fewer files may benefit less.
+
+### First reads after a real service hit
+
+[Run 49214790560](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49214790560)
+uses the same workload with fresh keys and separate save and restore
+entry points. A = `actions/cache` at `55cc834`, B = normal build, D = same
+build with `FAST_CACHE_NOATIME=1` only on restore. Each VM rotates three
+orders so each variant runs once in each position. Times are medians of
+three observations in ms. Hit = restore + full read + incremental Make
+check. Paired totals use each sample's own times; verification and deletion
+of disposable trees are excluded.
+
+| Attempt / VM | Host | Read B/D | Hit A/B/D | Save + hit A/B/D |
+|---|---|---:|---:|---:|
+| 1 / 0 | AWS 6975P-C | 1210/941 | 4276/3297/3086 | 6543/4726/4512 |
+| 1 / 1 | Azure 8573C | 2448/1184 | 7514/6422/5291 | 10889/8297/7190 |
+| 1 / 2 | Azure 9V74 | 3197/1979 | 12255/8217/7562 | 17331/11089/10499 |
+| 1 / 3 | Azure 7763 | 2911/2006 | 13310/7782/6868 | 18916/10969/10136 |
+| 2 / 0 | Azure 9V45 | 2793/1701 | 10962/7195/6071 | 15117/9523/8566 |
+| 2 / 1 | AWS 6975P-C | 1248/961 | 4645/3432/3166 | 7136/4836/4648 |
+| 2 / 2 | Azure 9V74 | 3279/1984 | 12686/8084/7099 | 17778/10948/9941 |
+| 2 / 3 | Azure 9V45 | 2656/1564 | 9105/6317/5183 | 12240/7937/6847 |
+
+Read savings do not imply faster extraction. For example, on VM 1/1
+median restore was 3731 ms (B) vs 3861 ms (D). On VM 1/2 the three D
+hit times were 17995, 7058 and 7562 ms, with 15813 ms spent on restore
+in the slowest trial. All samples are included. D ran first on four VMs,
+and its mean hit time exceeded B on three of those VMs. Across six Azure
+VMs the median of within-VM reductions in median time was 39.3% for the
+first read and 13.9% for the hit. All 72 checks passed, including the
+exact 20-object rebuild set and zero changes on a second Make. The sampled
+file's atime changed on A/B only. Sixteen additional local GNU tar
+extractions passed; the earlier mismatch was not reproduced.
+
+### Fresh-runner check
+
+[Run 49216723674](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49216723674)
+moved fixture generation and both saves into a separate seed job. Six
+consumers each tested one permutation of A/B/D and its mirror. B and D
+shared the same cache key. Each hit restored to a new target; previous
+outputs were renamed, not deleted. All 36 hits and Make checks passed.
+Only the first trial per VM is cold. Hit medians are over two samples.
+
+| Host | First label | First hit ms | Read B/D | Hit A/B/D ms |
+|---|---|---:|---:|---:|
+| Azure 9V45 | A | 11755 | 3163.5/1694.5 | 12066.5/10580/9359.5 |
+| Azure 9V74 | B | 20088 | 3547/2059.5 | 15028.5/17318/12242.5 |
+| Azure 6973P-C | D | 12582 | 2038/1003.5 | 8358/9107/10445 |
+| Azure 7763 | A | 13617 | 3103.5/2235.5 | 13877.5/9317.5/8668.5 |
+| Azure 7763 | B | 12683 | 3109.5/2180.5 | 12965.5/10672.5/7521.5 |
+| AWS 6975P-C | D | 10918 | 2126.5/955 | 7549.5/7527.5/8420 |
+
+All six VMs had lower median first-read time with D. On the five Azure
+VMs, median within-VM reductions were 41.9% for reads and 11.5% for hits.
+The two Intel VMs both drew D first. Their first restores took 11418 and
+9781 ms vs 7092 and 4682 ms on the second D trials. This test cannot
+separate CPU vendor from order effects for first hits.
+
+### Parallel directory finalization experiment
+
+[Run 49218469929](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49218469929)
+reused the six-order experiment with both Bun variants using `+A`.
+Serial finalization (S) and depth-barrier parallel finalization (P) both
+preserved child-before-parent order, modes and mtimes. A is still the
+official action. All 36 manifest and incremental checks passed. Values
+are medians of two samples in ms.
+
+| VM | Host | Directory S/P | Hit A/S/P |
+|---|---|---:|---:|
+| 0 | Azure 9V74 | 709/640 | 16339/11081.5/11151 |
+| 1 | AWS 6975P-C | 291/447.5 | 6143.5/6822.5/5793 |
+| 2 | Azure 8573C | 542/615.5 | 9607.5/8155/11098.5 |
+| 3 | AWS 6975P-C | 438.5/290.5 | 7214.5/6012.5/5638.5 |
+| 4 | Azure 9V74 | 992.5/1157 | 16038/15445/17280 |
+| 5 | Azure 7763 | 276.5/140.5 | 12798.5/8175.5/10338 |
+
+Keep serial finalization: P reduced directory time on only three VMs and
+did not improve the median hit on any Azure VM. This does not establish
+that parallelism caused the slow hits. VM 5 ran P first, with 5312 ms of
+system-wide full I/O pressure vs 769 ms on its second P trial. Such stalls
+are larger than the entire finalization phase.
+
+### Inode table readahead on fresh Azure runners
+
+[Run 49222237211](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49222237211)
+used one shared Bun cache, `FAST_CACHE_NOATIME=1` and serial directory
+finalization. Only the experimental runner changed ext4's
+`inode_readahead_blks` for the duration of restore, checking the setting
+and resetting it afterwards. All 36 hits passed manifest and Make checks.
+Each row shows medians of two trials, in **32 (default) / 128 / 512**
+order. Each VM ran one permutation and its reverse.
+
+| VM | CPU | First setting | Device reads during restore | Hit through Make (ms) |
+|---|---|---:|---:|---:|
+| 0 | 9V74 | 32 | 6749/6615/6775 | 13521.5/10771.5/11453.5 |
+| 1 | 7763 | 128 | 7773.5/7821.5/6655 | 7457/8933/8547.5 |
+| 2 | 7763 | 512 | 7155.5/7219.5/7130.5 | 7755/8030.5/10011 |
+| 3 | 7763 | 32 | 7439.5/7025.5/7201 | 10327.5/8412.5/8280 |
+| 4 | 9V74 | 128 | 6350/6944.5/6758 | 15893.5/19736/17550.5 |
+| 5 | 7763 | 512 | 6905.5/6954.5/7720.5 | 8428.5/7951.5/10537 |
+
+Median within-VM changes vs 32 were +0.66% / +0.02% in read count,
+−0.11% / +15.08% in restore time and −1.05% / +12.52% in hit time.
+Keep the default. The first restore was slower than the last at the same
+setting on five VMs. Device counters include other activity and full I/O
+pressure is system-wide; neither identifies which filesystem operation
+stalled. On VM 2 the first restore took 9769 ms vs 5529 ms despite fewer
+reads (6781 vs 7480).
+
+### Real npm and Go consumers on Azure
+
+[Run 49225574371](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49225574371)
+seeded separate caches for `actions/cache` at `55cc834` (npm, 1,117 files)
+and Go 1.25.5 `cmd/go` (GOCACHE, 2,221 files). Four Azure VMs each tried
+both workloads in balanced order with fresh workspace cache paths. B/D
+means `FAST_CACHE_NOATIME=0/1`, two trials each in BDDB or DBBD order.
+Times below include restore and consumer in ms. All 16 offline installs
+with scripts disabled installed `@actions/core`. All 16 Go builds reported
+zero recompiled packages and produced a runnable tool.
+
+| VM | CPU | npm ci B/D | go build B/D |
+|---|---|---:|---:|
+| 0 | 7763 | 6031.5/5609 | 1343.5/1375.5 |
+| 1 | 9V74 | 5062.5/5380 | 1998/1895 |
+| 2 | 8573C | 6652.5/6494.5 | 3243/3386.5 |
+| 3 | 9V74 | 4183/4644.5 | 1170/1187 |
+
+No consistent benefit: median within-VM changes were +1.95% (npm) and
++1.92% (Go). These are small samples with substantial order effects.
+The Go archive was identical across VMs; median streaming download time
+ranged from 371 to 1984 ms while extractor time ranged from 64 to 84 ms.
+These intervals overlap. Device and network effects were not isolated.
+
+All four runners had AppArmor enabled, but Node and Bun probes launched
+from the shell both reported `unconfined` via `/proc/self/attr/current`.
+The default `~/.cache/go-build` already existed, and `~/.npm` appeared
+between the pre-check and completion of `npm --version` and `npm config
+get cache`. Neither existing directory would receive `+A`. The fresh
+paths used for the measurements did receive it in every D trial.
+
+### Isolating transfer, decoding and file creation
+
+[First run](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49228841814)
+completed on two VMs. Two other VMs stopped before benchmarking because
+the test server's writes coalesced into one read. Gating the tail on
+receipt of the first chunk fixed the test. The
+[second run](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49229236529)
+completed on four VMs. Both runs used the npm and Go workloads above,
+without `+A`. Within each run the same Go object was consumed through a
+SHA-256 sink (including connection time, excluding lookup), then decoded
+from memory separately. All hashes agreed within each run. All range
+trials returned HTTP 206. Values are ms, with two observations for a
+single GET, one per range shape, three per local test.
+
+| Run/VM | Host | Receive 1/2/4/8 (4 MiB ranges) | 4 × 8/16 MiB | Decode | Native replay | Copy |
+|---|---|---:|---:|---:|---:|---:|
+| 1/2 | Azure 9V45 | 859/1151/781/592 | 684/826 | 181 | 44.0 | 8.7 |
+| 1/3 | Azure 9V74 | 881/861/684/671 | 799/772 | 198 | 35.2 | 9.3 |
+| 2/0 | Azure 7763 | 2076/1879/1534/1397 | 1610/1921 | 243 | 46.5 | 12.4 |
+| 2/1 | Azure 9V74 | 2592/1988/1545/1290 | 1607/1800 | 195 | 37.1 | 10.4 |
+| 2/2 | Azure 8370C | 1982/1900/1620/1389 | 1926/1810 | 236 | 35.8 | 23.5 |
+| 2/3 | AWS 6975P-C | 2487/2538/2087/1819 | 9670/2322 | 214 | 28.0 | 19.4 |
+
+Replay uses four C threads to create the same Go files from memory,
+including directories, modes and mtimes, with content verified afterwards.
+Copy uses separate pre-touched memory. Neither measures a theoretical
+hardware limit. Stages overlap in streaming restores.
+
+| Run/VM | Go restore 1/4/8 | Go through build 1/4/8 | npm through install 1/4/8 |
+|---|---:|---:|---:|
+| 1/2 | 1288/1092/1048 | 1930/1746/1708 | 4292/4278/4250 |
+| 1/3 | 1114/1002/942 | 1738/1626/1576 | 5258/5007/4614 |
+| 2/0 | 2716/2110/1894 | 3406/2795/2572 | 7458/7151/6887 |
+| 2/1 | 2852/1926/2345 | 3454/2568/2960 | 6104/5696/5330 |
+| 2/2 | 2881/2122/1816 | 3550/2782/2504 | 6316/6627/7180 |
+| 2/3 | 3210/3002/2265 | 3742/3510/2774 | 5801/4826/4660 |
+
+Live trials used mirrored orders, two samples per variant with 4 MiB
+blocks, waiting for the first block before feeding the decoder. Across
+five Azure VMs median within-VM savings for 4/8 vs 1 were 17.95%/14.28%
+through Go build and 4.12%/7.66% through npm install. Go peak sampled
+RSS rose from 101–118 MiB to 176–192 MiB with eight requests. All 36
+Go builds reported zero recompiled packages; all 36 npm installs passed.
+
+[Follow-up](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49230350303)
+compared eight concurrent requests on four Azure VMs with fresh targets
+and mirrored order. Streaming the first range lets decoding begin before
+the whole block arrives. Below are medians of within-VM changes from
+single GET (negative times are faster); RSS is the additional peak
+sampled process memory, not the requested range window.
+
+| First range / size | Go restore | Go through build | Go RSS | npm restore | npm through install | npm RSS |
+|---|---:|---:|---:|---:|---:|---:|
+| Buffered 4 MiB | −10.9% | −7.4% | +66.5 MiB | −14.2% | −1.8% | +52.8 MiB |
+| Streaming 4 MiB | −12.0% | −7.9% | +56.9 MiB | −10.5% | −2.1% | +41.4 MiB |
+| Streaming 2 MiB | −15.7% | −10.7% | +39.6 MiB | −20.8% | −2.8% | +37.3 MiB |
+
+The 2 MiB variant improved Go through build on all four VMs, but npm
+through install on only two. On the two VMs where single GET took about
+330 ms, the Go end-to-end gain was only 29–33 ms. The other two saw
+350–416 ms savings. All 64 consumer checks passed.
+
+### Range integration check against upstream
+
+[Run 49232523455](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49232523455)
+tested the first integration: it issued concurrent requests but deferred
+reading each subsequent response body until its turn in archive order.
+All four variants restored the same object, saved by Fast Cache Action. Four
+rotations per VM put each variant in each position. All 128 consumer
+checks passed. All 96 local byte counters matched the object length and
+all 64 requested parallel transfers used ranges.
+
+Despite that, **deferred body reads regressed performance**. On the two
+Azure VMs, cumulative Go body wait rose from 1490 to 1828 ms and from
+1035 to 1422 ms with eight requests. Time after EOF was just 7–10 ms.
+The other two VMs (AWS) also saw longer waits. The median within-VM
+change through Go build on Azure was +10.7% vs one GET and +23.6% vs
+upstream. These results motivated draining subsequent bodies concurrently
+within the bounded window.
+
+[Run 49234437579](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49234437579)
+drained each subsequent body when its response arrived, keeping the
+first range streamed and delivering completed blocks in archive order.
+The table shows median ms through the consumer over four rotations,
+in order **upstream / single / 4 × 4 MiB / 8 × 2 MiB**. Only the restore
+implementation varies; this is not a comparison of save formats.
+
+| Attempt / VM | Host | Go through build | npm through install |
+|---|---|---:|---:|
+| 1 / 0 | Azure 7763 | 1619/1408/1370/1380 | 5886/5718/5727/5661 |
+| 1 / 1 | Azure 9V74 | 1276/1161/1162/1156 | 4196/4086/4175/4098 |
+| 1 / 2 | Azure 7763 | 1490/1354/1354/1361 | 5825/5722/5686/5680 |
+| 1 / 3 | Azure 8573C | 1968/1930/1776/1674 | 5012/5034/4957/4840 |
+| 2 / 0 | Azure 8573C | 1986/2122/1856/1796 | 5222/5394/5198/5178 |
+| 2 / 1 | Azure 9V45 | 1800/1718/1637/1520 | 3925/3821/3885/3706 |
+| 2 / 2 | Azure 9V74 | 1316/1162/1142/1140 | 4215/4155/4152/4076 |
+| 2 / 3 | Azure 9V74 | 1310/1155/1168/1193 | 4322/4170/4190/4087 |
+
+Across both attempts (256 successful hits), eight requests beat upstream
+on all eight VMs for both consumers by median within-VM reductions of
+11.47% for Go and 3.37% for npm (restore alone: 21.39% and 14.78%).
+Against Fast Cache Action's single GET, the same end-to-end reductions were
+1.91% (6/8 faster) and 1.95% (7/8 faster), at a median additional sampled
+peak RSS of 42.18 and 28.57 MiB. Keep parallel downloads opt-in. All 128
+Go builds recompiled zero packages, all 128 offline installs succeeded,
+and all 192 local restores matched their requested concurrency and
+reported the expected compressed byte count.
+
+On attempt 1, eight requests reduced median time through build vs one GET
+by only 1.2% for Go and 0.9% for npm across four Azure VMs. Additional
+sampled peak RSS was 39.7 and 28.8 MiB respectively. On VM 3, Go body wait
+fell from 534 to 330 ms while the other three single-GET waits were already
+below 50 ms. Different VMs ran the deferred and eager body experiments;
+their absolute times cannot be used as a paired comparison.
+
+### Distance to a same-VM reference time
+
+[Run 49238081832](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49238081832)
+uses the same Go cache per VM and eight requests throughout. Each of three
+rotations is bracketed by two download-only runs (GET to SHA-256 sink).
+The measured operations are A = normal Node launcher and Bun decoder,
+B = same launcher and direct `libzstd` streaming via Bun FFI, and
+C = B without the Node launcher. C is diagnostic, not a drop-in JS action.
+Separate verification restores avoid reading files before the timed
+Go builds. All 36 builds recompiled zero packages. Restored paths, modes,
+mtimes and contents agreed, as did both decoders' output hashes.
+
+For each restore, estimate the reference as its own lookup time plus
+the maximum of (mean of the two adjacent receive probes, median in-memory
+native decode, median four-thread C file replay). This models ideal
+overlap with no launcher or tar processing. It is **not a lower bound**:
+the receive sink hashes bytes, network conditions change even within a
+round, and stages can compete for cores. The ratio is the median of
+per-trial reference / restore, not a hardware utilization counter.
+
+| Azure VM | Decode A/B ms | C file replay ms | Restore A/B/C ms | A reference ratio | A gap ms |
+|---|---:|---:|---:|---:|---:|
+| 0 7763 | 219/164 | 59 | 1550/1596/1495 | 88% | 189 |
+| 1 9V74 | 179/135 | 60 | 573/515/512 | 56% | 248 |
+| 2 9V45 | 139/109 | 38 | 1609/1607/1563 | 93% | 117 |
+| 3 8573C | 228/179 | 52 | 613/609/542 | 55% | 275 |
+
+B reduced process CPU time by 19.1% but improved median wall time by
+only 0.39% and added 67.5 MiB sampled peak RSS (medians of within-VM
+changes). Keep the standard decoder. C reduced time outside the action's
+internal timer by about 28 ms vs B. On A, time after HTTP EOF was only
+8–10 ms. All outliers were retained, including a 3332 ms receive probe
+and a 4671 ms A restore on VM 0.
+
+[Run 49238519727](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49238519727)
+kept the normal launcher and built-in zstd decoder. A = default 128 KiB
+chunks; B/C = 4 MiB writable and 512 KiB readable high-water marks with
+128/512 KiB chunks respectively. Same rotating Go workload and digest
+checks; all 36 builds were cache hits. Times in ms.
+
+| VM | Median receive probe | Restore A/B/C | Through build A/B/C |
+|---|---:|---:|---:|
+| Azure 8573C | 342 | 643/622/580 | 1297/1275/1227 |
+| Azure 9V45 | 1403 | 1660/1644/1696 | 2127/2117/2160 |
+| Azure 6973P-C | 362 | 646/590/518 | 1188/1094/1051 |
+| AWS 6975P-C | 1940 | 2237/2384/2491 | 2750/2901/3018 |
+
+C improved both fast-receive VMs but regressed both slow ones. This
+sample alone cannot separate machine type from network performance.
+
+[Run 49238926796](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49238926796)
+isolated output chunk size on six Azure VMs. A/C are as above, but B
+now uses 512 KiB output with the original 64 KiB stream thresholds.
+All 54 live builds reused the Go package cache. Times in ms.
+
+| VM | Median receive probe | Restore A/B/C | Through build A/B/C |
+|---|---:|---:|---:|
+| 6973P-C | 242 | 551/552/521 | 1197/1160/1144 |
+| 9V45 | 696 | 944/1015/972 | 1543/1620/1583 |
+| 9V45 | 689 | 1009/935/1056 | 1502/1434/1563 |
+| 7763 | 226 | 582/571/559 | 1295/1349/1254 |
+| 7763 | 1008 | 1405/1419/1385 | 2138/2135/2163 |
+| 8573C | 973 | 1394/1352/1399 | 2114/2041/2085 |
+
+Changing only the chunk size reduced median restore time by 0.85%.
+Across both tuning runs, C improved restore and build on the four VMs
+whose median initial response time was below 100 ms. This cutoff was
+selected after seeing these samples and needs independent validation.
+
+[Run 49239836377](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49239836377)
+tested this cutoff on new VMs. Each round bracketed one control and one
+candidate with two receives, alternating order over four rounds. Both
+used eight GETs. The candidate selected the larger buffers only on Linux
+x64 Bun for a 16–64 MiB framed zstd object whose first chunk arrived
+within 100 ms. The workload covers one size in that interval. Timings
+in ms are medians. Rows with zero activations measure run-to-run noise,
+not the speedup from changing buffers.
+
+| Attempt/VM | Host | Activations | Restore control/candidate | Through build control/candidate |
+|---|---|---:|---:|---:|
+| 1/0 | Azure 9V45 | 0/4 | 946/920 | 1666/1662 |
+| 1/1 | Azure 7763 | 4/4 | 594/535 | 1292/1242 |
+| 1/2 | Azure 9V74 | 0/4 | 901/924 | 1644/1666 |
+| 1/3 | AWS 6975P-C | 0/4 | 2234/2170 | 2720/2676 |
+| 1/4 | Azure 7763 | 0/4 | 1857/1798 | 2588/2517 |
+| 1/5 | Azure 9V74 | 0/4 | 1608/1673 | 2186/2256 |
+| 2/0 | Azure 7763 | 4/4 | 623/576 | 1342/1303 |
+| 2/1 | Azure 7763 | 4/4 | 657/557 | 1382/1278 |
+| 2/2 | Azure 7763 | 4/4 | 718/598 | 1510/1358 |
+| 2/3 | Azure 9V74 | 0/4 | 1804/2038 | 2450/2679 |
+| 2/4 | Azure 8573C | 0/4 | 1348/1405 | 1995/2106 |
+| 2/5 | AWS 6975P-C | 0/4 | 2364/2468 | 2872/2964 |
+
+All 96 Go builds reused the cache without recompilation. The four VMs
+where the gate fired were all Azure EPYC 7763. Median within-VM savings
+were 12.54% on restore, 5.72% through build and 6.55% on process CPU,
+with +2.74 MiB sampled peak RSS. The median reference ratio rose from
+48.56% to 53.09%. Across all ten Azure VMs the observed reductions were
+2.92% and 1.49% on restore and through build, including six VMs where
+the gate never fired. The paired estimates on AWS VM 2/5 exceed 100%:
+adjacent probe times can be slower than the actual transfer. No claim
+of saturation follows from these ratios.
+
+### Worker startup and downstream cost
+
+The worker experiment uses the same saved cache across hosts within an
+attempt. U is the control without detailed worker timing, M adds timing,
+P starts four writers while opening the HTTP connection, and S uses one
+writer with the same wide queue limits. Compare P and S to M to hold
+instrumentation constant. All request up to eight ranges without `+A`.
+Each VM rotates the four variants and reverses the second pass. The two
+workloads alternate starting positions across VMs.
+
+The Go consumer builds `cmd/go` with a restored `GOCACHE`. The tree
+consumer scans 300,000 small files plus a Make fixture, then checks the
+incremental build and a second no-op build. Through-build time sums the
+restore, scan (tree only) and consumer process times. Cleanup adds the
+time to remove the verified cache directory. Separate manifest checks
+and pre-trial filesystem sync are excluded. Cleanup follows verification,
+so it measures deletion with warm metadata, not durable writeback.
+
+[Run 49286597150](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49286597150)
+showed a substantial first-tree penalty in attempt 1. Comparing the
+first and eighth tree restore (same variant) gives the following ms.
+I/O pressure is the system-wide `full` stall delta during each restore;
+it cannot be attributed to one process.
+
+| VM | First/last variant | Restore first/last | I/O pressure first/last |
+|---|---|---:|---:|
+| Azure 8573C | U | 10668/3931 | 6956/883 |
+| AWS 6975P-C | M | 5325/2005 | 3112/22 |
+| Azure 9V74 | P | 10758/4597 | 6313/864 |
+| Azure 6973P-C | S | 5847/4217 | 1509/480 |
+
+Keep both passes in the primary comparison. Report the second pass
+separately as a sensitivity check: it includes all four variants on
+each VM after the first large restore, unlike dropping just one sample.
+
+Both attempts passed (128 timed restores, plus 24 Go digest checks).
+Go compiled zero packages; Make rebuilt exactly 20 targets and then none.
+Seed saves took 1090/2004 ms (Go) and 10482/12866 ms (tree). Actual
+range widths were eight and five respectively. All measured workers
+used native writes. Attempt 2 added an Azure 9V45 (MSFT NVMe) and three
+AWS 6975P-C hosts (EBS + instance storage). On the additional Azure VM,
+U took 9618/4029 ms first/last, with 5271/649 ms of full I/O pressure.
+The first tree restore was slower than the last on all eight hosts.
+
+Median within-VM percentage change vs M, four VMs per cloud. Each
+triplet is restore / through build / including deletion. Negative is
+faster. Both-pass comparisons use each VM's mean of the two trials.
+
+| Cloud/workload | Variant | Both passes (%) | Second pass only (%) |
+|---|---|---:|---:|
+| Azure Go | P | −1.79/−1.50/−1.53 | −5.00/−4.46/−4.43 |
+| Azure Go | S | +3.35/+1.65/+1.51 | −6.05/−6.79/−6.67 |
+| Azure tree | P | −0.34/+0.03/−0.93 | −0.41/+0.35/−0.58 |
+| Azure tree | S | +58.67/+33.83/+24.24 | +48.40/+26.20/+15.93 |
+| AWS Go | P | −6.05/−4.65/−4.62 | −9.31/−4.90/−4.81 |
+| AWS Go | S | −1.25/−1.32/−1.37 | −14.09/−8.47/−8.35 |
+| AWS tree | P | −17.05/−13.76/−11.18 | +0.36/+0.45/+0.94 |
+| AWS tree | S | −3.57/−3.68/−5.37 | +31.11/+18.21/+11.37 |
+
+Rotation balances the full matrix, not each cloud. Neither Azure M
+nor AWS U ran first on tree. U vs M on Azure tree moved from +34.89%
+restore overall to −0.03% on pass two; on Go it was +5.83% and +10.24%.
+These data do not isolate a small instrumentation cost. P won through
+cleanup on only two of four Azure Go hosts. S reduced Azure tree CPU
+by 18.71% and RSS by 10.65%, but lost through cleanup on all four.
+Keep the current worker policy.
+
+Azure M phase medians (ms, both passes):
+
+| Workload | Restore | Read | Consumer | Delete | Inclusive | Last ready estimate | Pack | Post | Capacity wait | Drain | Terminate | Directory metadata |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Go | 1160 | — | 635 | 41 | 1834 | 25 | 14 | 10 | 0 | 0.14 | 5 | 2 |
+| Tree | 3996 | 2619 | 221 | 3803 | 10640 | 31 | 160 | 237 | 496 | 0.65 | 5 | 471 |
+
+Medians are independent. Worker processing summed across threads was
+67/8892 ms for 16.27/91.91 MiB of payload (16.59/124.90 MiB packed).
+Post measures the caller's send, not delivery. Ready estimates can
+include reply delivery delay when clocks differ. Worker phases overlap;
+they cannot be added to infer a wall-time saving. These trials have no
+separate receive or replay probes and do not update the reference ratio.
+
+### Fresh-runner filesystem decomposition
+
+Use a separate seed job to generate one 300k-file tree with the Make
+fixture. Give each consumer the saved cache and a single packed copy
+of the same input for native replay. This avoids first populating the
+consumer's filesystem with a separate copy of every source file.
+
+Rotate five starting conditions across ten VMs, then mirror each VM's
+order. Only the first observation per VM is fresh. Compare it with
+the same condition at the end of pass two. No cache eviction or mount
+changes. The four-thread C replay times exclude loading the packed
+input; the surrounding OS counters cover the process, including load.
+The native modes are directories alone, directories plus empty files,
+payload writes, and full replay including timestamps and links. The
+fifth condition is a live Action restore, including startup, lookup,
+transfer and decompression. Their difference is not just parser cost.
+
+Check the full replays and Action restores with a scan, manifests,
+incremental Make and no-op Make. After both passes, rotate five Action
+variants independently: baseline, groups of 16 phased native writes,
+checking newly created directory modes before chmod, `+A`, and
+coalescing small worker submissions. These comparisons cover repeated
+restores to fresh paths, not first-use performance. Report per-host
+changes through the consumer; deletion is separate. Device counters
+include unrelated activity, and writes can drain after a trial ends.
+
+[Run 49306058715](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49306058715)
+completed 150 trials on nine Azure VMs and one AWS VM. All 90 full
+replays and Action restores passed the scan, both manifests and the
+20-then-zero rebuild checks. The seed contained 302,001 regular files
+and 96,374,972 payload bytes. Save took 2,984 ms.
+
+| VM / device | First condition | First/repeat ms | Full I/O stall ms | Device read ops | First read MiB |
+|---|---|---:|---:|---:|---:|
+| 0 Azure 9V45 NVMe | dirs | 667/625 | 272/85 | 1/0 | <0.1 |
+| 1 AWS 6975P-C EBS + NVMe | empty | 8866/896 | 7500/21 | 11614/0 | 45.4 |
+| 2 Azure 7763 Virtual Disk | data | 12806/2879 | 9022/376 | 11996/0 | 46.9 |
+| 3 Azure 9V74 NVMe | full | 13073/3752 | 9539/943 | 11608/0 | 45.5 |
+| 4 Azure 9V74 NVMe | action | 15689/4522 | 10011/683 | 7314/1 | 28.7 |
+| 5 Azure 9V74 NVMe | dirs | 838/803 | 423/278 | 1/0 | <0.1 |
+| 6 Azure 7763 Virtual Disk | empty | 8804/2170 | 5976/153 | 14000/0 | 54.7 |
+| 7 Azure 8573C NVMe | data | 9646/2415 | 7396/838 | 9434/0 | 37.0 |
+| 8 Azure 7763 Virtual Disk | full | 11992/3559 | 7855/397 | 13042/0 | 51.1 |
+| 9 Azure 9V74 NVMe | action | 14319/4035 | 9773/724 | 7377/1 | 29.0 |
+
+On VM 6 empty-file creation alone reproduced the large first-use
+penalty. Summed thread time in exclusive open fell from 32.9 to 6.6 s;
+there were zero major page faults in both trials. VM 0's directories
+alone saw one read, then empty files took 10,934 ms and 11,079 reads.
+The roughly 4 KiB reads are consistent with cold filesystem metadata
+access, but the counters do not identify which blocks were read. On
+VMs 4 and 9, first Action body waits were just 115 and 2 ms. The high
+first-use cost needs neither network traffic nor file payload writes.
+
+Azure pass-two median times were 566/2586/2952/3559/4215 ms for
+dirs/empty/data/full/action. The median within-host Action minus full
+gap was 718 ms. Full replay uses a different creation order and timing
+boundary, so its 84.1% median ratio to Action is a comparison, not a
+hardware utilization figure.
+
+| Variant vs baseline, Azure | Restore | Scan | Through build | CPU | Through-build wins |
+|---|---:|---:|---:|---:|---:|
+| Phased writes | −0.74% | +1.43% | −0.10% | −2.28% | 5/9 |
+| Check directory modes | +1.57% | +1.47% | +1.13% | +0.34% | 3/9 |
+| No-atime | +0.04% | −38.60% | −15.59% | −0.31% | 9/9 |
+| Coalesce messages | +0.21% | +0.37% | −0.68% | −0.43% | 5/9 |
+
+These are medians of paired percentage changes, one pair per VM.
+Checking modes skipped 15,260 chmod calls but added lookups. Coalescing
+reduced median batch count from 2,570 to 2,301. Neither yielded a
+reliable end-to-end win. Keep `FAST_CACHE_NOATIME=1` opt-in for heavy
+scans. The AWS baseline spent 4,529 ms waiting for body data; its
+single-host variant timings were too variable to generalize.
+
+### Mapping cold reads to ext4 metadata
+
+Compare the current four writers (up to 256 jobs per batch) with
+twelve writers (up to 64). Smaller batches let the same 1,024-job,
+64 MiB queue feed more writers. This is a combined policy comparison,
+not an isolated thread-count test. Both use `+A` and request eight
+ranges. Rotate 4/12/4 and 12/4/12 across fresh VMs. The first trial
+is a between-host comparison; only the last two trials are paired
+within each VM. The primary timing includes the first scan and Make.
+
+For the first trial only, match block read locations to filesystem
+layout **after** the restore, so reading the layout does not pre-warm
+the metadata being studied. This diagnostic runs on disposable hosted
+runners; the cache action itself does not require tracing privileges.
+
+[Run 49311019848](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49311019848)
+passed all 36 scan, manifest and Make checks. On the ten Azure hosts,
+72,232 of 72,346 matched first-restore read requests (99.84%) started
+in ext4 inode tables. Of these, 72,220 started on a 4 KiB page containing
+at least one inode of the restored tree. The mapping used 256-byte
+inodes, 15,680 inodes per group and the actual table starts from
+`dumpe2fs -g`, adjusted for partition offsets. No trace events were
+reported lost. The two AWS device-mapper volumes had no matching
+physical requests; they are excluded from this attribution.
+
+| Azure median | 4 workers | 12 workers |
+|---|---:|---:|
+| Fresh restore, ms (5 distinct hosts each) | 11934 | 10307 |
+| Fresh through Make, ms | 14435 | 12669 |
+| Repeated restore, ms (10 shared hosts) | 4451 | 4600 |
+| Repeated through Make, ms | 6693 | 6880 |
+| Repeated process CPU, ms | 9064 | 10130 |
+| Repeated peak RSS, MiB | 122 | 171 |
+
+Different host mixes preclude attributing the fresh median difference
+to the worker policy. On paired repeats twelve workers increased time
+through Make by a median 3.59% (slower on 9/10), CPU by 11.55% and RSS
+by 40.19%. Keep four workers. The tracing helper stops and classifies
+reads between restore and scan, outside the reported time sum.
+
+### Bounded inode-table advice on fresh runners
+
+[Experiment source](https://github.com/yoshi-taka/fast-cache-action/tree/6a72cacc13f2551ef7212908856f49fdaaaf7054/bench/race)
+and [run 49314299122](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49314299122).
+Each attempt assigns even matrix slots to the normal restore and odd
+slots to a concurrent Python helper. Both use four workers and `+A`.
+The second restore on every VM runs without advice. Only the first
+restore tests a fresh VM. These are between-host comparisons, not
+paired speedups. The trace and subsequent inode survey are diagnostics
+outside the reported timings.
+
+The benchmark helper runs with elevated privileges on disposable VMs.
+It opens the workspace block device read-only and issues
+`POSIX_FADV_WILLNEED` for verified inode table ranges without copying
+device data into the process. Every 30 ms it checks the new root and
+immediate child directories. Newly observed inode numbers select the
+current group and the next within the same 16-group window. Requests
+are deduplicated, at most 256 KiB each and 112 MiB in total. Restore
+includes helper startup and exit. Its RSS excludes filesystem page
+cache. No mount, filesystem setting or archive format change is needed.
+This experiment used directory polling. The optional v0.2.0 implementation
+instead receives inode numbers directly from the extractor.
+
+| Attempt, Azure | Hosts | Restore ms | Through Make ms | Full I/O stall ms | Device reads | Read MiB | First minus repeat restore ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 control | 6 | 10858 | 13256 | 5763 | 7310 | 28.8 | 6580 |
+| 1 advice | 5 | 4728 | 7149 | 1182 | 511 | 102.3 | 566 |
+| 2 control | 5 | 9868 | 11903 | 4451 | 7830 | 30.7 | 4607 |
+| 2 advice | 6 | 4993 | 6751 | 1558 | 478 | 100.3 | 1256 |
+| Both control | 11 | 10431 | 12403 | 4856 | 7403 | 29.1 | 5721 |
+| Both advice | 11 | 4930 | 7050 | 1397 | 499 | 102.0 | 718 |
+
+All 48 restores on 22 Azure and two AWS hosts passed the scan, manifest
+and Make checks. All 12 helpers exited on stdin closure with no advice
+errors. Their measured peak RSS was 15.2–15.6 MiB and CPU time was
+80–290 ms. On Azure the median first restore was 52.7% shorter, and
+time through Make was 43.2% shorter. The device handled 93.3% fewer
+reads but 3.5 times the bytes. The median difference between the outer
+timer and the Action process on advised Azure hosts was 9 ms.
+
+CPU and disk mixes differed, notably in attempt 2 (four 7763 controls
+and no advised 7763). Even within CPU families the groups contain
+different hosts. On the 7763, 9V45, 9V74 and 8573C, respectively,
+through-Make medians in ms were 12339/7281, 10518/6521, 20481/10966
+and 12157/6036 (control/advice). The sum including explicit deletion
+was mixed: 48102/42396 ms in attempt 1 vs 35129/46807 ms in attempt 2.
+Both used a full manifest check and a separate inode survey before
+deletion, neither of which would normally run in a consumer job.
+
+#### Immediate deletion without tracing
+
+[Run 49353703973](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49353703973)
+removed tracing and the inode survey. The first trial checked scan
+checksum, file count, bytes, exact rebuild set and no-op Make, then
+immediately deleted the tree. The second trial used the ordinary
+restore and also checked both manifests. All 24 trials passed.
+First-trial medians below are in ms on five Azure VMs per arm. Each
+column is aggregated separately; cumulative timings are computed per
+trial before taking medians.
+
+| Policy | Restore | Through Make | Delete alone | Through deletion | Through `sync -f` | Device reads | Read MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Control | 13946 | 16273 | 21044 | 38474 | 38727 | 7050 | 27.7 |
+| Advice | 7287 | 9500 | 21260 | 27179 | 27353 | 488 | 99.3 |
+
+The advised group was 41.6% faster through Make and 29.4% faster
+through deletion. Deletion itself did not improve. On EPYC 9V74 alone
+(four controls and three advised VMs) the corresponding differences
+were 41.4% and 11.2%. The control group included a 39.3 s restore,
+and one advised VM took 3.65 s to sync. No outliers were excluded.
+With only one AWS VM per arm, no AWS effect is inferred. Explicit
+deletion and sync are diagnostics, not requirements of a hosted cache
+hit. The privileged helper remains experimental.
+
 ## Real cache service race on Linux (same VM per run)
 
 `bench/race` is a local Node action that times the save-only and restore-only
@@ -40,7 +820,39 @@ and the restored tree must match the fixture digest from
 topology). `sync -f .` runs before each measured process, and `/usr/bin/time`
 records user time, system time and peak RSS.
 
-### Final results (post-fix)
+### Intel follow-up against v0.1.0
+
+[Run 49131324568](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49131324568)
+compares A (`actions/cache` at `55cc834`), B (published `v0.1.0` at
+`06fd391`) and C (built from `210fb36`). Each VM runs ABC, BCA, CAB or
+the reverse of each order. Times below are medians of three samples in ms;
+totals are medians of paired save + restore, not sums of medians.
+
+| Attempt / VM | Cloud / CPU | 30k restore A/B/C | 30k total A/B/C | 300k total A/B/C |
+|---|---|---:|---:|---:|
+| 1 / 1 | Azure EPYC 7763 | 1584/1356/1380 | 2843/2122/2119 | 14535/7323/7369 |
+| 1 / 2 | AWS Xeon 6975P-C | 2128/1494/1281 | 3874/2692/2507 | 9081/6381/5880 |
+| 1 / 3 | Azure EPYC 9V45 | 1353/1406/1418 | 2502/2140/2091 | 11979/7295/7327 |
+| 1 / 4 | Azure EPYC 7763 | 2318/1619/1655 | 4059/2822/2847 | 16482/8665/8395 |
+| 2 / 1 | Azure EPYC 9V74 | 969/838/1260 | 1737/1335/1753 | 12881/9546/9475 |
+| 2 / 2 | Azure Xeon 8573C | 796/1175/628 | 1601/1692/1118 | 8668/8122/8265 |
+| 2 / 3 | Azure EPYC 7763 | 1195/1158/1154 | 1981/1729/1694 | 13925/7160/7029 |
+| 2 / 4 | Azure EPYC 9V74 | 980/1541/1444 | 1727/2092/1972 | 13381/10279/11087 |
+
+On AWS (attempt 1), 30k restore ranged from 1480–1510 ms for B and
+1280–1360 ms for C. Median CPU time fell from 770 to 460 ms and peak RSS
+from 100 to 75 MiB. C wrote 29,856–29,863 files inline per run. The counter
+was zero on AMD and at 300k, so differences there cannot be credited to
+inline writes. Each VM also checked reciprocal A/C restores at 30k.
+
+On the Azure Xeon (attempt 2), 30k restore ranged from 1015–1298 ms for B
+and 603–652 ms for C. CPU time fell from 1100 to 620 ms and peak RSS from
+97 to 73 MiB; 29,866–29,867 files used the native inline path. At 300k the
+same VM still favored upstream for restore alone (5371/6156/6369 ms).
+Both Azure EPYC 9V74 VMs favored upstream for the 30k total. These are
+same-VM comparisons, with only one Intel VM per cloud.
+
+### Earlier results (post-fix)
 
 [Run 49102647715](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49102647715)
 has two AMD Linux replicates: race-1 (artifact 16671318447) on EPYC 9V45 and
@@ -139,15 +951,21 @@ The workflow used for these runs (`.github/workflows/race.yml`, push to the
 2. installs Bun from `.bun-version`, runs `bun run build` and the archive
    tests;
 3. runs the local action `./bench/race`;
-4. uploads `timings.jsonl` and `metrics.jsonl`.
+4. uploads `timings.jsonl`, `metrics.jsonl` and `host.json`.
 
 `bench/race/action.yml` runs `race.cjs` with Node 24 as a local action, so both
 implementations inherit the job's cache service credentials; it is not meant
 to run as a bare shell command. The script generates 3k, 30k and 300k
 fixtures, checks the digest, then for each label does save-only and
 restore-only with a fresh key and verifies the restored tree. `RACE_ORDER`
-selects `ABBA` (default) or `BAAB`; one matrix job runs the reversed order,
-and keys are scoped per run attempt and job. After the timed rows, a 30k
+selects the initial order, e.g. `ABBA` (default) or `BAAB`. Set `RACE_ROUNDS=3`
+to run `ABBA BAAB ABBA` (six samples per implementation and size; default one
+round, maximum five). Set a distinct `RACE_MATRIX` for each VM to isolate keys.
+Logs and job summaries give medians and ranges per VM. `host.json` records
+CPU topology, cgroup limits, runner image, filesystem, disk models and cloud
+evidence. Unidentified providers are reported as unknown. Compare variants
+on the same VM before aggregating across CPUs or providers.
+After the timed rows, a 30k
 untimed reciprocal check saves with A and restores with B, then the reverse,
 requiring a cache hit and an identical manifest; it does not append to
 `timings.jsonl`. The C/D/E labels in the table came from environment

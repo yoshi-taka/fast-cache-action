@@ -77,6 +77,8 @@ jobs:
         run: brew install zstd
       - run: bun install --frozen-lockfile
       - run: bun run build:native
+      - name: Record host fingerprint
+        run: node bench/race/host.cjs --dir "$RUNNER_TEMP" --out "$RUNNER_TEMP/fast-cache-bench/host.json"
       - name: Tune Linux runner
         if: runner.os == 'Linux'
         shell: bash
@@ -120,6 +122,9 @@ jobs:
           {
             echo '## fast-cache-action benchmark (${{ matrix.os }})'
             echo
+            echo '```'
+            node -e 'console.log(require("./bench/race/host.cjs").formatHost(require(process.argv[1])))' "$RUNNER_TEMP/fast-cache-bench/host.json" || echo 'Host information unavailable'
+            echo '```'
             echo '```json'
             cat "$RUNNER_TEMP/fast-cache-bench/results.json" 2>/dev/null || echo '{}'
             echo '```'
@@ -128,5 +133,7 @@ jobs:
         if: always()
         with:
           name: benchmark-results-${{ matrix.os }}
-          path: ${{ runner.temp }}/fast-cache-bench/results.json
+          path: |
+            ${{ runner.temp }}/fast-cache-bench/results.json
+            ${{ runner.temp }}/fast-cache-bench/host.json
           if-no-files-found: ignore

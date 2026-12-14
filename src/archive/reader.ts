@@ -9,6 +9,7 @@
  *  - Entry paths are resolved and checked against explicitly allowed roots.
  *    Archive-created symlinks cannot be used as parents for later entries.
  */
+import { spawnSync } from "node:child_process";
 import {
     chmodSync,
     closeSync,
@@ -37,7 +38,7 @@ import {
     unlink,
     type FileHandle
 } from "node:fs/promises";
-import { availableParallelism } from "node:os";
+import { availableParallelism, cpus } from "node:os";
 import * as path from "node:path";
 
 import { ArchiveError } from "../errors";
@@ -51,7 +52,22 @@ import {
     type TarEntry
 } from "./tar";
 import { detectArchiveFormat } from "./compression";
-import { WritePool } from "./writePool";
+import {
+    createLinuxWriterNative,
+    runNativeBatch,
+    WritePool,
+    type LinuxWriterNative,
+    type NativeBatchOutcome,
+    type WriteJob
+} from "./writePool";
+
+export interface NoatimeSpawnResult {
+    status: number | null;
+    error?: Error;
+}
+
+/** Test/bench hook; production uses /usr/bin/chattr through spawnSync. */
+export type NoatimeSpawn = (command: string, args: string[]) => NoatimeSpawnResult;
 
 export interface TarExtractOptions {
     destination: string;
@@ -68,6 +84,18 @@ export interface TarExtractOptions {
     onDeferredHardlink?: (target: string, linkTarget: string) => void;
     /** Trusted archives written by this action: skip checksum and GNU-only metadata. */
     fastTar?: boolean;
+    /**
+     * Exact absolute roots to mark no-atime (chattr +A) after this extractor
+     * creates them. Restore passes literal positive cache roots only on opt-in.
+     */
+    noatimeRoots?: string[];
+    /** Test/bench hook for the chattr subprocess. */
+    noatimeSpawn?: NoatimeSpawn;
+    /**
+     * Advisory notification for each directory this extractor newly created.
+     * Receives the absolute path. Errors thrown by the callback are ignored.
+     */
+    onDirectoryCreated?: (absolutePath: string) => void;
 }
 
 export interface TarExtractStats {
@@ -80,6 +108,10 @@ export interface TarExtractStats {
     fileBytes: number;
     maxBufferedBytes: number;
     maxActiveFiles: number;
+    /** Files written by the native inline batch, not the JS fallback. */
+    inlineNativeFiles: number;
+    /** Cache roots successfully marked with chattr +A. */
+    noatimeRoots: number;
 }
 
 type ParserState = "header" | "meta" | "data" | "padding" | "done";
@@ -109,7 +141,6 @@ interface FileJob {
 }
 
 interface DirMeta {
-    target: string;
     mode: number;
     mtime: number;
 }
@@ -122,6 +153,13 @@ interface PendingHardlink {
 const MAX_META_SIZE = 16 * 1024 * 1024;
 const READY = Promise.resolve();
 const INLINE_FILES = 64;
+// Inline native writes are a win only for compact Intel restores. Bound the
+// work so high-ratio archives switch to workers after the first 40k files.
+const NATIVE_INLINE_BATCH = 128;
+const NATIVE_INLINE_MAX_ENTRIES = 40000;
+const NATIVE_INLINE_MAX_COMPRESSED = 1024 * 1024;
+// Cap retained inline payload independently of the (overridable) sync limit.
+const NATIVE_INLINE_MAX_BUFFER = 4 * 1024 * 1024;
 // Startup proxy for large framed downloads: below this, extra workers cost more
 // than they save. The compressed size is already known from the download.
 const LARGE_FRAMED_BYTES = 4 * 1024 * 1024;
@@ -129,6 +167,16 @@ const LARGE_FRAMED_BYTES = 4 * 1024 * 1024;
 // including trailing slashes and relative traversal, use the full checks.
 const NON_CANONICAL = /(?:^|\/)\.{1,2}(?:\/|$)|^\/|\/\/|\/$|\0/;
 const NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
+const NOATIME_MAX_CALLS = 8;
+const CHATTR = "/usr/bin/chattr";
+
+function defaultNoatimeSpawn(command: string, args: string[]): NoatimeSpawnResult {
+    if (process.platform !== "linux") {
+        return { status: null, error: new Error("chattr is only available on Linux") };
+    }
+    const result = spawnSync(command, args, { stdio: "ignore", windowsHide: true });
+    return { status: result.status, error: result.error };
+}
 
 function isWindows(): boolean {
     return process.platform === "win32";
@@ -214,7 +262,18 @@ export class TarExtractor {
     private smallFiles = 0;
     private writePool?: WritePool;
     private readonly pendingHardlinks: PendingHardlink[] = [];
-    private readonly dirMeta: DirMeta[] = [];
+    private readonly dirMeta = new Map<string, DirMeta>();
+    private inlineJobs: WriteJob[] = [];
+    private inlineNative: LinuxWriterNative | undefined;
+    private inlineNativeChecked = false;
+    private inlineFiles = 0;
+    private inlineBytes = 0;
+    private inlineHostCache: boolean | undefined;
+    private readonly noatimeRoots?: Set<string>;
+    private readonly noatimeSpawn: NoatimeSpawn;
+    private readonly onDirectoryCreated?: (absolutePath: string) => void;
+    private noatimeCalls = 0;
+    private noatimeWarned = false;
 
     readonly stats: TarExtractStats = {
         entries: 0,
@@ -225,7 +284,9 @@ export class TarExtractor {
         skipped: 0,
         fileBytes: 0,
         maxBufferedBytes: 0,
-        maxActiveFiles: 0
+        maxActiveFiles: 0,
+        inlineNativeFiles: 0,
+        noatimeRoots: 0
     };
 
     constructor(options: TarExtractOptions) {
@@ -244,6 +305,13 @@ export class TarExtractor {
         );
         this.fastTar = options.fastTar === true;
         this.onDeferredHardlink = options.onDeferredHardlink;
+        const noatimeRoots = options.noatimeRoots;
+        this.noatimeRoots =
+            noatimeRoots && noatimeRoots.length > 0
+                ? new Set(noatimeRoots.map(root => path.resolve(root)))
+                : undefined;
+        this.noatimeSpawn = options.noatimeSpawn ?? defaultNoatimeSpawn;
+        this.onDirectoryCreated = options.onDirectoryCreated;
         // Leave CPU for parsing and decompression on smaller Linux runners.
         const defaultWriteWorkers =
             process.platform === "darwin" ? 4 : process.platform === "linux"
@@ -425,6 +493,48 @@ export class TarExtractor {
         this.ensureDirSync(dir);
     }
 
+    /**
+     * Mark an explicitly opted-in cache root no-atime once it was created.
+     * Matching is exact: surrounding directories and pre-existing paths never
+     * match. Failures are best effort and warn once.
+     */
+    private maybeApplyNoatime(dir: string): void {
+        if (!this.noatimeRoots?.has(dir)) {
+            return;
+        }
+        if (this.noatimeCalls >= NOATIME_MAX_CALLS) {
+            return;
+        }
+        this.noatimeCalls++;
+        let result: NoatimeSpawnResult;
+        try {
+            result = this.noatimeSpawn(CHATTR, ["+A", dir]);
+        } catch (err) {
+            result = { status: null, error: err as Error };
+        }
+        if (result.error || result.status !== 0) {
+            if (!this.noatimeWarned) {
+                this.noatimeWarned = true;
+                const reason = result.error?.message ?? `chattr exited with ${result.status}`;
+                this.onWarning?.(`Could not set no-atime on ${dir}: ${reason}`);
+            }
+            return;
+        }
+        this.stats.noatimeRoots++;
+    }
+
+    /** Advisory only: a throwing callback must never make a successful mkdir fail. */
+    private notifyDirectoryCreated(dir: string): void {
+        if (!this.onDirectoryCreated) {
+            return;
+        }
+        try {
+            this.onDirectoryCreated(dir);
+        } catch {
+            // Ignore: the directory exists and extraction must continue.
+        }
+    }
+
     private ensureDirSync(dir: string): void {
         if (dir === this.lastDirSync) {
             return;
@@ -450,6 +560,8 @@ export class TarExtractor {
             mkdirSync(normalized);
             this.dirSafe.add(normalized);
             this.lastDirSync = dir;
+            this.maybeApplyNoatime(normalized);
+            this.notifyDirectoryCreated(normalized);
             return;
         } catch (err) {
             const code = (err as NodeJS.ErrnoException).code;
@@ -504,6 +616,8 @@ export class TarExtractor {
                 await mkdir(normalized);
                 this.dirSafe.add(normalized);
                 this.lastDir = dir;
+                this.maybeApplyNoatime(normalized);
+                this.notifyDirectoryCreated(normalized);
                 return;
             } catch (err) {
                 const code = (err as NodeJS.ErrnoException).code;
@@ -797,7 +911,8 @@ export class TarExtractor {
                 if (job.needsChmod) {
                     await handle.chmod(job.mode);
                 }
-                await handle.utimes(job.mtime, job.mtime);
+                const stamp = job.mtime < 0 ? new Date(job.mtime * 1000) : job.mtime;
+                await handle.utimes(stamp, stamp);
             } finally {
                 await handle.close();
             }
@@ -891,12 +1006,156 @@ export class TarExtractor {
                 if (needsChmod) {
                     fchmodSync(fd, job.mode);
                 }
-                futimesSync(fd, job.mtime, job.mtime);
+                const stamp = job.mtime < 0 ? new Date(job.mtime * 1000) : job.mtime;
+                futimesSync(fd, stamp, stamp);
             } finally {
                 closeSync(fd);
             }
         } catch (err) {
             throw err;
+        }
+    }
+
+    private inlineHost(): boolean {
+        if (this.inlineHostCache === undefined) {
+            this.inlineHostCache =
+                process.platform === "linux" &&
+                process.arch === "x64" &&
+                typeof Bun !== "undefined" &&
+                /intel/i.test(cpus()[0]?.model ?? "");
+        }
+        return this.inlineHostCache;
+    }
+
+    /**
+     * Inline native writes only for a known-small framed restore on an Intel
+     * Linux x64 Bun host. Explicit worker counts and sync limits still win.
+     */
+    private inlineEligible(): boolean {
+        if (!this.fastTar || this.inlineFiles >= NATIVE_INLINE_MAX_ENTRIES) {
+            return false;
+        }
+        const bytes = this.archiveBytes;
+        if (bytes === undefined || bytes <= 0 || bytes > NATIVE_INLINE_MAX_COMPRESSED) {
+            return false;
+        }
+        if (!this.writeWorkersAuto || this.syncLimit <= 0) {
+            return false;
+        }
+        return this.inlineHost();
+    }
+
+    private inlineNativeReady(): boolean {
+        if (!this.inlineNativeChecked) {
+            this.inlineNativeChecked = true;
+            this.inlineNative = createLinuxWriterNative();
+        }
+        return this.inlineNative !== undefined;
+    }
+
+    /**
+     * Whether this entry can use the inline fast path. The payload cap is
+     * separate from syncLimit, so an override cannot retain a huge entry.
+     * onEntry needs the general parser, so it disables inline as well.
+     */
+    private inlineEntry(size: number): boolean {
+        return (
+            !this.onEntry &&
+            size <= NATIVE_INLINE_MAX_BUFFER &&
+            this.inlineEligible() &&
+            this.inlineNativeReady()
+        );
+    }
+
+    private enqueueInline(job: WriteJob): void {
+        if (this.inlineBytes > 0 && this.inlineBytes + job.size > NATIVE_INLINE_MAX_BUFFER) {
+            this.flushInline();
+        }
+        this.inlineJobs.push(job);
+        this.inlineBytes += job.size;
+        this.inlineFiles++;
+        if (
+            this.inlineBytes >= NATIVE_INLINE_MAX_BUFFER ||
+            this.inlineJobs.length >= NATIVE_INLINE_BATCH ||
+            this.inlineFiles >= NATIVE_INLINE_MAX_ENTRIES
+        ) {
+            this.flushInline();
+        }
+    }
+
+    private finishInlineJob(job: WriteJob, data: Uint8Array): void {
+        this.finishSyncFile({
+            target: job.path,
+            mode: job.mode,
+            mtime: job.mtime,
+            size: job.size,
+            chunks: [data],
+            buffered: data.byteLength,
+            written: job.size,
+            needsChmod: false,
+            done: false,
+            sync: true,
+            ready: READY,
+            flushing: READY
+        });
+    }
+
+    /**
+     * Submit buffered inline jobs as one native batch. Every job settles
+     * pendingFiles on every path (native, JS fallback, fatal layout error), so
+     * draining pendingFiles later cannot deadlock.
+     */
+    private flushInline(): void {
+        const jobs = this.inlineJobs;
+        if (jobs.length === 0) {
+            return;
+        }
+        this.inlineJobs = [];
+        this.inlineBytes = 0;
+        let outcome: NativeBatchOutcome;
+        try {
+            // Jobs are only buffered after inlineNativeReady(), so native is set.
+            outcome = runNativeBatch(this.inlineNative!, jobs);
+        } catch (err) {
+            // packBatch rejected the batch before touching any file.
+            for (let i = 0; i < jobs.length; i++) {
+                this.fail(err as Error);
+                this.pendingFileDone();
+            }
+            return;
+        }
+        if (outcome.status !== undefined && outcome.status < 0) {
+            const error = new Error(`Invalid write batch layout (${outcome.status})`);
+            for (let i = 0; i < jobs.length; i++) {
+                this.fail(error);
+                this.pendingFileDone();
+            }
+            return;
+        }
+        let dataAt = outcome.dataOffset;
+        for (let i = 0; i < jobs.length; i++) {
+            const job = jobs[i];
+            const payload = outcome.buffer.subarray(dataAt, dataAt + job.size);
+            dataAt += job.size;
+            const result = outcome.status === undefined ? 1 : outcome.results[i];
+            if (result === 0) {
+                this.stats.inlineNativeFiles++;
+                this.pendingFileDone();
+                continue;
+            }
+            if (result < 0) {
+                this.fail(new Error(`Cannot write ${job.path} (errno ${-result})`));
+                this.pendingFileDone();
+                continue;
+            }
+            // FALLBACK: existing target, symlink, zero size (the C record leaves
+            // NATIVE_JOB clear), or a non-native record such as a fractional mtime.
+            try {
+                this.finishInlineJob(job, payload);
+            } catch (err) {
+                this.fail(err as Error);
+            }
+            this.pendingFileDone();
         }
     }
 
@@ -908,7 +1167,8 @@ export class TarExtractor {
         }
         this.stats.directories++;
         if (!this.deferDirectoryMetadata) {
-            this.dirMeta.push({ target, mode: entry.mode, mtime: entry.mtime });
+            // Hardlink replay can repeat a directory header; a Map keeps the last per target.
+            this.dirMeta.set(target, { mode: entry.mode, mtime: entry.mtime });
         }
     }
 
@@ -1096,8 +1356,13 @@ export class TarExtractor {
             // Fragments indicate a large tree. Otherwise avoid starting workers
             // for short streams, but don't serialize a prefix of a large chunk.
             const remaining = available - entry.size - this.remainingPadding;
+            // A split header cannot use the inline fast path, but while inline
+            // can still handle later entries, finish this one in the parser
+            // instead of paying worker startup. The 40k/4 MiB bounds switch
+            // back to the pool once inline stops. onEntry disables inline.
+            const inline = this.inlineEntry(entry.size);
             if (
-                !this.writePool && this.writeWorkers > 0 && this.currentFile?.sync &&
+                !inline && !this.writePool && this.writeWorkers > 0 && this.currentFile?.sync &&
                 (this.fastTar || ++this.smallFiles > INLINE_FILES || remaining > INLINE_FILES * 1024)
             ) {
                 this.writePool = new WritePool(this.workerCount(), this.wide ? { wide: true } : undefined);
@@ -1127,7 +1392,11 @@ export class TarExtractor {
         }
         this.signal?.throwIfAborted();
         try {
-        const data = chunk;
+        // Tar fields use Buffer.toString(encoding, start, end). A plain
+        // Uint8Array would stringify as comma-separated decimal bytes.
+        const data = Buffer.isBuffer(chunk)
+            ? chunk
+            : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
         let offset = 0;
         if (this.remainder.length > 0) {
             const need = BLOCK_SIZE - this.remainder.length;
@@ -1142,6 +1411,10 @@ export class TarExtractor {
             if (isZeroBlock(header)) {
                 this.state = "done";
                 return;
+            }
+            if (this.inlineJobs.length > 0) {
+                // This header bypasses the inline fast path; keep file order.
+                this.flushInline();
             }
             const pending = this.beginEntryFromHeader(header, data.length - offset);
             if (pending) await pending;
@@ -1161,14 +1434,21 @@ export class TarExtractor {
                     // Most entries in our framed archives fit entirely in the
                     // current chunk. Avoid building an intermediate TarEntry
                     // and FileJob for these. Paths still go through both checks.
+                    const inline = !this.onEntry && this.inlineEligible() && this.inlineNativeReady();
                     if (
                         this.fastTar && !this.onEntry && !this.pendingPax &&
-                        this.writePool?.available && data[offset + 156] === 0x30 &&
-                        !data[offset + 345] && Buffer.isBuffer(data)
+                        (inline || this.writePool?.available) && data[offset + 156] === 0x30 &&
+                        !data[offset + 345]
                     ) {
                         const size = parseNumeric(data, offset + 124, 12);
                         const end = offset + BLOCK_SIZE + Math.ceil(size / BLOCK_SIZE) * BLOCK_SIZE;
-                        if (size >= 0 && size <= this.syncLimit && end <= data.length) {
+                        // One entry over the inline buffer cap takes the normal
+                        // path instead of defeating the memory bound.
+                        const inlineHere = inline && size <= NATIVE_INLINE_MAX_BUFFER;
+                        if (
+                            size >= 0 && size <= this.syncLimit && end <= data.length &&
+                            (inlineHere || this.writePool?.available)
+                        ) {
                             const nul = data.indexOf(0, offset);
                             const name = data.toString("utf8", offset, nul < 0 ? offset + 100 : Math.min(offset + 100, nul));
                             const target = this.resolveEntryTarget(name);
@@ -1182,7 +1462,17 @@ export class TarExtractor {
                             this.parsedBytes += BLOCK_SIZE;
                             this.pendingFiles++;
                             offset = end;
-                            const pending = this.writePool.enqueue(
+                            if (inlineHere) {
+                                this.enqueueInline({
+                                    path: target,
+                                    chunks: [payload],
+                                    size,
+                                    mode: mode & ~this.umask,
+                                    mtime
+                                });
+                                break;
+                            }
+                            const pending = this.writePool!.enqueue(
                                 { path: target, chunks: [payload], size, mode: mode & ~this.umask, mtime },
                                 this.workerDone
                             );
@@ -1193,11 +1483,16 @@ export class TarExtractor {
                     const block = data.subarray(offset, offset + BLOCK_SIZE);
                     offset += BLOCK_SIZE;
                     this.parsedBytes += BLOCK_SIZE;
-                    if (isZeroBlock(block as Buffer)) {
+                    if (isZeroBlock(block)) {
                         this.state = "done";
                         break;
                     }
-                    const pending = this.beginEntryFromHeader(block as Buffer, data.length - offset);
+                    if (this.inlineJobs.length > 0) {
+                        // Metadata, directory and link entries, and files that
+                        // span chunks, must not overtake buffered inline writes.
+                        this.flushInline();
+                    }
+                    const pending = this.beginEntryFromHeader(block, data.length - offset);
                     if (pending) await pending;
                     break;
                 }
@@ -1272,6 +1567,8 @@ export class TarExtractor {
 
     /** Flush and verify the archive. */
     private async closeCurrentAndWait(): Promise<void> {
+        // Settle buffered inline writes before draining pendingFiles.
+        this.flushInline();
         // A parse error or truncation may leave a partially fed entry. Close it
         // so file handles are released before the error is reported.
         if (this.currentFile) {
@@ -1357,14 +1654,15 @@ export class TarExtractor {
 
     private applyDirectoryMetadata(): void {
         // The stream and workers are drained. Finalize children before parents
-        // without two event-loop round trips per directory.
-        const sorted = [...this.dirMeta].sort((a, b) => b.target.length - a.target.length);
-        for (const dir of sorted) {
+        // without two event-loop round trips per directory. Repeated headers
+        // for one target already collapsed to the last one in dirMeta.
+        const sorted = [...this.dirMeta].sort((a, b) => b[0].length - a[0].length);
+        for (const [target, dir] of sorted) {
             try {
                 const mode = (dir.mode || 0o755) & ~this.umask;
-                chmodSync(dir.target, mode);
+                chmodSync(target, mode);
                 const date = new Date(dir.mtime * 1000);
-                utimesSync(dir.target, date, date);
+                utimesSync(target, date, date);
             } catch (err) {
                 const code = (err as NodeJS.ErrnoException).code;
                 if (code !== "ENOENT") {

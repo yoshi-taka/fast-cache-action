@@ -4,9 +4,43 @@ A from-scratch, Bun-native replacement for `actions/cache`. It keeps the
 GitHub Actions Cache Service (v1 and v2), cache keys, versions, state and
 outputs, but replaces the archive pipeline with a streaming implementation.
 
+## Reading restore metrics
+
+With `FAST_CACHE_METRICS_FILE` enabled, `restore.lookup` measures the
+cache service key lookup, including misses. `restore.connect` includes the
+first chunk. `bodyWaitMs` sums waits for subsequent chunks and EOF;
+`bodyLastMs` measures from connection start until the consumer observes
+the final chunk. `finishAfterBodyMs` runs from EOF through finalization.
+The compatibility field `downloadMs` includes downstream backpressure
+and processing after the first chunk. These times overlap: do not add
+them or treat them as isolated network measurements. `bytes.download`
+counts archive bytes actually consumed, including the first chunk.
+
 ## Data paths
 
 ### Restore
+
+On Linux with Bun, `FAST_CACHE_DOWNLOAD_CONCURRENCY=2`, `4` or `8` opts
+into HTTP byte ranges for HTTPS `*.blob.core.windows.net` cache URLs.
+Other values and hosts use one GET. At 2 or 4 requests, blocks are 4 MiB;
+at 8 requests they are 2 MiB. The window covers at most 16 MiB of archive
+payload, not a limit on process RSS. The first block streams immediately.
+The first `Content-Range` supplies the size without a separate HEAD.
+Later ranges use `If-Match` and are consumed in order. Each must have the
+same ETag and total size and match its requested interval and byte count.
+An initial 200 streams directly; a rejected initial range or missing
+strong validator allows a normal GET before extraction. Once extraction
+starts, an inconsistent response fails the restore rather than splicing
+different archives. Metrics include `downloadMode` and the effective
+window `downloadConcurrency`.
+
+For an actual eight-request window on Linux x64 Bun, the decoder uses
+512 KiB output chunks, a 512 KiB readable threshold and a 4 MiB writable
+threshold if the archive is framed zstd, its compressed size is 16–64 MiB,
+and the first chunk arrived within 100 ms. This lets the downloader
+start another range while decoding the previous one. `pipelinedZstd`
+records the decision. The thresholds are empirical; see the
+[paired Go measurements](../bench/README.md#distance-to-a-same-vm-reference-time).
 
 Restore streams end-to-end:
 
@@ -26,6 +60,29 @@ We also measured one child process per frame on the 300k-file Linux fixture:
 12.75 s versus 12.99 s for streaming, while tar took 11.13 s. It was not a
 win, so parallel restore is not part of the implementation. An earlier
 entry-aligned byte-range experiment was also removed (36.2 s versus 9.8 s).
+
+### Inode table prefetch
+
+`FAST_CACHE_INODE_PREFETCH=1` opts into an experimental Linux x64 Bun
+optimization on GitHub-hosted runners. It targets first-time creation of
+large trees on the root ext4 filesystem. A lookup-only hit or miss never
+starts the helper. It is independent of `FAST_CACHE_NOATIME`.
+
+The extractor reports newly created literal cache roots and immediate
+subdirectories. The unprivileged process checks the device and sends
+only decimal inode numbers over stdin. The fixed helper is embedded in
+the bundle, runs from `/` via non-interactive sudo and isolated system
+Python, and uses system `dumpe2fs` to locate the inode tables. It does
+not run workspace scripts or receive the cache URL, paths or tokens.
+It opens the root device read-only, issuing `POSIX_FADV_WILLNEED`
+for bounded, deduplicated inode table ranges. It does not change mounts
+or kernel settings. The restore closes the pipe on success or failure.
+If prerequisites are missing, extraction continues without the hint.
+
+`meta.inodePrefetchBytes` counts bytes advised, not physical device
+reads or resident memory. The [benchmark](../bench/README.md#bounded-inode-table-advice-on-fresh-runners)
+used a prototype that polled for directories; the packaged version uses
+directory creation notifications instead.
 
 ### Save
 
@@ -151,7 +208,15 @@ are low-risk to skip, but their saving is small compared with open/write/close.
   Linux x64 under Bun, 4 workers for a known framed archive of at least 4 MiB
   when at least 4 CPUs are available, otherwise 3; 2 on other Linux, 4 on
   macOS, 0 on Windows. An explicit `FAST_CACHE_WRITE_WORKERS` wins.
-  Framed archives start the pool on the first eligible file. Other archives
+  On Intel Linux x64 under Bun, framed archives with a known compressed size
+  of 1 byte through 1 MiB can instead use the same native writer directly
+  from the parser. This avoids worker startup and message transfers. The
+  parser buffers at most 128 jobs or 4 MiB of payload and flushes before
+  entries that need the general parser, including links. It switches back to
+  the pool after 40,000 inline files or uses the pool from the start if native
+  compilation is unavailable. `inlineNativeFiles` counts successful native
+  inline writes in restore metrics.
+  Other framed archives start the pool on the first eligible file. Unframed archives
   write up to 64 small files inline, switching earlier if more than 64 KiB
   follows the current padded entry in the input chunk. This avoids worker
   startup on short restores without pre-scanning the archive. A small entry
@@ -160,10 +225,16 @@ are low-risk to skip, but their saving is small compared with open/write/close.
   jobs are packed, metadata and payload together, into one transferable
   buffer per batch (at most 1 MiB; on Linux the batch boundary moves so two
   workers do not create files in the same directory at once). On Linux x64 the
-  worker makes one native FFI call for the whole batch. The adopted lean pool
+  worker makes one native FFI call for the whole batch. Each 16-byte record
+  carries a 32-bit path offset and size, 16-bit mode and flags, and 32-bit
+  unsigned mtime seconds. Other timestamps use an offset to a separate
+  double and the JS writer. This layout is internal; archive timestamps
+  and native pointers are not narrowed. The adopted lean pool
   caps pending jobs at 1024 and payload at 64 MiB; the per-batch payload
   remains capped at 1 MiB. Failures are reported by batch index.
   Directory modes and times are finalized synchronously, children first.
+  Repeated headers for the same resolved directory (including those emitted
+  after hardlinks) use the last mode and mtime in a single finalization pass.
   Workers create files exclusively (`wx`). On Linux x64 Bun they use a small C
   writer compiled in memory by Bun's bundled TCC: exclusive open, write loop,
   `fchmod` only for special bits, `futimens` and close, with the JS
@@ -172,6 +243,21 @@ are low-risk to skip, but their saving is small compared with open/write/close.
   `utimesSync`. Larger files use async handles and are flushed every 4 MiB. A
   global 128 MiB budget applies backpressure to the decompressor.
   `FAST_CACHE_WRITE_WORKERS` overrides the count.
+- Linux: set `FAST_CACHE_NOATIME=1` on the restore step to reduce metadata
+  updates when the next step reads many small files. After creating a new
+  directory matching a literal cache path, the extractor tries
+  `/usr/bin/chattr +A` before populating it (up to eight calls per restore).
+  It skips pre-existing directories, glob prefixes, the workspace itself
+  and filesystem roots. No mount or elevated privileges are required.
+  Unsupported filesystems or a missing tool fall back to ordinary restore.
+  `noatimeRoots` counts successful calls. On ext4 the flag persists and
+  children, including future files, inherit it. Reads no longer refresh
+  access times; omit this option if eviction uses atime. Modification
+  times used by incremental builds are preserved. [Go 1.25.5](https://github.com/golang/go/blob/go1.25.5/src/cmd/go/internal/cache/cache.go)
+  tracks build cache use via mtime, and [npm's cacache verification](https://github.com/npm/cacache/blob/main/lib/verify.js)
+  checks index references to identify live content. For these workloads,
+  check whether the cache directory exists before restore and measure
+  the install or build itself: a cache hit need not read every entry.
 - zstd uses Bun's libzstd binding (`node:zlib` streaming), with worker threads
   requested via `ZSTD_c_nbWorkers`.
 - A full GC every 10,000 extracted files keeps RSS bounded on million-file

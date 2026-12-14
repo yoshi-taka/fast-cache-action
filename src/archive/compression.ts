@@ -3,7 +3,8 @@ import {
     createGunzip,
     createGzip,
     createZstdCompress,
-    createZstdDecompress
+    createZstdDecompress,
+    type ZstdOptions
 } from "node:zlib";
 import type { Transform } from "node:stream";
 import { cpus } from "node:os";
@@ -37,11 +38,31 @@ export function detectArchiveFormat(prefix: Uint8Array): ArchiveFormat {
     return "tar";
 }
 
-export function createDecompressor(format: ArchiveFormat): Transform | undefined {
+/** zstd options plus the stream buffer sizes the Transform constructor reads. */
+type PipelinedZstdOptions = ZstdOptions & {
+    readableHighWaterMark?: number;
+    writableHighWaterMark?: number;
+};
+
+export function createDecompressor(
+    format: ArchiveFormat,
+    pipelinedZstd = false
+): Transform | undefined {
     switch (format) {
-        case "zstd":
+        case "zstd": {
+            if (pipelinedZstd) {
+                // Larger decode blocks and a deep write buffer keep up with
+                // 2 MiB ranged blocks without splitting them into tiny reads.
+                const options: PipelinedZstdOptions = {
+                    chunkSize: 512 * 1024,
+                    readableHighWaterMark: 512 * 1024,
+                    writableHighWaterMark: 4 * 1024 * 1024
+                };
+                return createZstdDecompress(options);
+            }
             // One zstd block instead of eight 16 KiB delivery callbacks.
             return createZstdDecompress({ chunkSize: 128 * 1024 });
+        }
         case "gzip":
             return createGunzip();
         case "tar":
