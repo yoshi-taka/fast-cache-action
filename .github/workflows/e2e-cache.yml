@@ -32,7 +32,7 @@ jobs:
           bun scripts/make-e2e-tree.ts fixtures/expected
 
       - name: Save with upstream actions/cache
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fixtures/tree
           key: cross-upstream-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -64,7 +64,7 @@ jobs:
 
       - name: Restore with upstream actions/cache
         id: upstream-restore
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fixtures/tree
           key: cross-fast-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
