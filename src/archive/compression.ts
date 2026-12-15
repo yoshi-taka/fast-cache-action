@@ -77,13 +77,20 @@ export function createCompressor(
     if (method === CompressionMethod.Gzip) {
         return createGzip({ level: clampGzipLevel(level) });
     }
-    // Upstream uses zstdmt (multi-threaded) with level 3. node:zlib maps to the
-    // same libzstd, and Bun enables workers when requested. Fragment workers
-    // set FAST_CACHE_ZSTD_WORKERS=0 so N children do not each spawn N threads.
+    // Upstream uses zstdmt (multi-threaded) with level 3. Bun enables workers
+    // when requested. Node's worker-thread zstd can end the readable side
+    // before the writable side finishes on a large stream; the next write then
+    // fails with ERR_STREAM_PUSH_AFTER_EOF (seen saving a ~250 MB multi-root
+    // cache in CI). Compression is not the bottleneck there, so Node defaults
+    // to one thread while Bun keeps the parallel default. An explicit
+    // FAST_CACHE_ZSTD_WORKERS value always wins; fragment workers set it to 0
+    // so N children do not each spawn N threads.
     const workersEnv = process.env["FAST_CACHE_ZSTD_WORKERS"];
     const workers = workersEnv !== undefined
         ? Math.max(0, parseInt(workersEnv, 10) || 0)
-        : Math.max(0, Math.min(8, cpus().length - 1));
+        : typeof Bun !== "undefined"
+          ? Math.max(0, Math.min(8, cpus().length - 1))
+          : 0;
     const opts: Record<string, unknown> = { level: level ?? 3 };
     if (workers > 0) {
         opts.params = { [zlibConstants.ZSTD_c_nbWorkers]: workers };
