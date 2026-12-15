@@ -37,13 +37,13 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fixtures/tree
-          key: cross-upstream-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: cross-upstream-${{ matrix.os }}-${{ github.run_id }}
 
       - name: Save with fast-cache
         uses: ./save
         with:
           path: fixtures/tree
-          key: cross-fast-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: cross-fast-${{ matrix.os }}-${{ github.run_id }}
 
   cross-compat-restore:
     needs: cross-compat-save
@@ -71,7 +71,7 @@ jobs:
         uses: ./restore
         with:
           path: fixtures/tree
-          key: cross-upstream-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: cross-upstream-${{ matrix.os }}-${{ github.run_id }}
 
       - name: Verify upstream -> fast-cache
         shell: bash
@@ -86,7 +86,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fixtures/tree
-          key: cross-fast-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: cross-fast-${{ matrix.os }}-${{ github.run_id }}
 
       - name: Verify fast-cache -> upstream
         shell: bash
@@ -116,7 +116,7 @@ jobs:
         uses: ./
         with:
           path: fixtures/tree
-          key: root-action-${{ github.run_id }}-${{ github.run_attempt }}
+          key: root-action-${{ github.run_id }}
       - name: Verify miss
         shell: bash
         run: test "${{ steps.cache.outputs.cache-hit }}" != "true"
@@ -139,7 +139,7 @@ jobs:
         uses: ./
         with:
           path: fixtures/tree
-          key: root-action-${{ github.run_id }}-${{ github.run_attempt }}
+          key: root-action-${{ github.run_id }}
       - name: Verify hit and contents
         shell: bash
         run: |
@@ -170,7 +170,7 @@ jobs:
         uses: ./save
         with:
           path: fixtures/large
-          key: large-block-${{ github.run_id }}-${{ github.run_attempt }}
+          key: large-block-${{ github.run_id }}
 
   large-block-upload-restore:
     needs: large-block-upload-save
@@ -196,7 +196,7 @@ jobs:
         uses: ./restore
         with:
           path: fixtures/large
-          key: large-block-${{ github.run_id }}-${{ github.run_attempt }}
+          key: large-block-${{ github.run_id }}
       - name: Verify contents
         shell: bash
         run: |
@@ -231,7 +231,7 @@ jobs:
         uses: ./save
         with:
           path: tree
-          key: packaged-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          key: packaged-linux-${{ github.run_id }}
 
   packaged-linux-roundtrip-restore:
     needs: packaged-linux-roundtrip-save
@@ -265,7 +265,7 @@ jobs:
           FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/fast-cache-metrics.jsonl
         with:
           path: tree
-          key: packaged-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          key: packaged-linux-${{ github.run_id }}
       - name: Verify hit, tree and metrics
         run: |
           test "${{ steps.restore.outputs.cache-hit }}" = true
