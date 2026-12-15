@@ -1607,6 +1607,36 @@ export class TarExtractor {
         return this.stats;
     }
 
+    /**
+     * Re-validate a hardlink source when it is finally resolved.
+     *
+     * The linkname was checked when the entry was parsed, but hardlinks are
+     * created at the end and symlinks may have been extracted after that
+     * check. Resolve the source now so neither an archive-created symlink nor
+     * a pre-existing destination symlink can bridge outside the allowed roots.
+     */
+    private async checkHardlinkSource(linkTarget: string): Promise<"ok" | "missing"> {
+        for (const blocked of [...this.blockedSymlinks, ...this.symlinkParents]) {
+            if (linkTarget !== blocked && isUnderNormalized(linkTarget, blocked)) {
+                throw new ArchiveError(`Hardlink target is below an archive symlink: ${linkTarget}`);
+            }
+        }
+        let real: string;
+        try {
+            real = await realpath(linkTarget);
+        } catch (err) {
+            if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+                return "missing";
+            }
+            throw err;
+        }
+        const canonical = await this.canonicalRoots();
+        if (!canonical.some(root => isUnderNormalized(real, root))) {
+            throw new ArchiveError(`Hardlink target escapes allowed roots: ${linkTarget}`);
+        }
+        return "ok";
+    }
+
     private async resolveHardlinks(): Promise<void> {
         let pending = this.pendingHardlinks;
         let progress = true;
@@ -1615,6 +1645,10 @@ export class TarExtractor {
             const next: PendingHardlink[] = [];
             for (const item of pending) {
                 try {
+                    if ((await this.checkHardlinkSource(item.linkTarget)) === "missing") {
+                        next.push(item);
+                        continue;
+                    }
                     await this.ensureDir(path.dirname(item.target));
                     try {
                         const existing = await lstat(item.target);

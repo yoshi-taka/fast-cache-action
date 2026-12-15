@@ -104,6 +104,60 @@ test("allows a pre-existing symlink that stays inside the workspace", async () =
     expect(await Bun.file(path.join(out, "real", "kept.txt")).text()).toBe("ok");
 });
 
+test("rejects hardlinks whose source goes through an archive-created symlink", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const out = path.join(workspace, "out");
+    const outside = path.join(workspace, "outside");
+    await mkdir(out);
+    await mkdir(outside);
+    await writeFile(path.join(outside, "secret.txt"), "secret");
+    // Hardlinks are created at the end, so both orders must be rejected.
+    for (const archive of [
+        rawTar([
+            { name: "s", type: "symlink", linkname: outside },
+            { name: "stolen", type: "hardlink", linkname: "s/secret.txt" }
+        ]),
+        rawTar([
+            { name: "stolen", type: "hardlink", linkname: "s/secret.txt" },
+            { name: "s", type: "symlink", linkname: outside }
+        ])
+    ]) {
+        await expect(extractRaw(out, archive)).rejects.toThrow(/symlink|escapes allowed roots/);
+        await expect(Bun.file(path.join(out, "stolen")).exists()).resolves.toBe(false);
+    }
+});
+
+test("rejects hardlinks whose source goes through a pre-existing symlink", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const out = path.join(workspace, "out");
+    const outside = path.join(workspace, "outside");
+    await mkdir(out);
+    await mkdir(outside);
+    await writeFile(path.join(outside, "secret.txt"), "secret");
+    await symlink(outside, path.join(out, "pre"));
+    const archive = rawTar([{ name: "stolen", type: "hardlink", linkname: "pre/secret.txt" }]);
+    await expect(extractRaw(out, archive)).rejects.toThrow(/escapes allowed roots/);
+    await expect(Bun.file(path.join(out, "stolen")).exists()).resolves.toBe(false);
+});
+
+test("keeps ordinary hardlinks working", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const out = path.join(workspace, "out");
+    await mkdir(out);
+    const archive = rawTar([
+        { name: "orig.txt", data: "shared" },
+        { name: "copy.txt", type: "hardlink", linkname: "orig.txt" }
+    ]);
+    await extractRaw(out, archive);
+    expect(await Bun.file(path.join(out, "copy.txt")).text()).toBe("shared");
+    const a = await import("node:fs/promises").then(fs => fs.stat(path.join(out, "orig.txt")));
+    const b = await import("node:fs/promises").then(fs => fs.stat(path.join(out, "copy.txt")));
+    expect(b.ino).toBe(a.ino);
+});
+
 test("checks header checksums", async () => {
     const workspace = await tempDir();
     dirs.push(workspace);
