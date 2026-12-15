@@ -125,5 +125,11 @@ Lifecycle ==
   /\ (LookupOnly => ~extracted)
   \* fail-on-cache-miss is the only reason restore fails.
   /\ (failed => ~hit /\ FailOnCacheMiss)
+  \* The matched key is only published when something was hit.
+  /\ (stateResult /= "" => hit)
+  \* The published match is exactly the key the lookup returned.
+  /\ (hit => stateResult = matchedKey)
+  \* Extraction implies a hit.
+  /\ (extracted => hit)
 
 =============================================================================

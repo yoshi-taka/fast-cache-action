@@ -10,7 +10,8 @@ answer different questions from the unit/integration suite.
 | Alloy | `alloy/path_safety.als` | Can an archive-created symlink be used as a parent to write outside an allowed root? Does a lexical prefix check alone stop `..`? | This is the archive-extraction threat model. |
 | TLA+ | `tla/TarParser.tla` | Does the parser consume header/data/padding exactly once and never start a header mid-entry? | Streaming state machines are where truncation and desync bugs live. |
 | TLA+ | `tla/CacheLifecycle.tla` | Are `CACHE_KEY`, `cache-hit`, save-on-exact-hit, lookup-only and fail-on-cache-miss invariants preserved? | These are the observable `actions/cache` lifecycle semantics. |
-| TLA+ | `tla/ExtractLinks.tla` | Can a hardlink source resolve through a symlink to an inode outside the allowed roots? The unsafe config checks only when the entry is parsed; the safe one rechecks at link time. | Tar hardlinks are created at the end, after every symlink entry. |
+| TLA+ | `tla/ExtractLinks.tla` | Can a hardlink source resolve through a symlink to an inode outside the allowed roots? The unsafe config checks only when the entry is parsed; the safe one rechecks at link time and still allows inside links. | Tar hardlinks are created at the end, after every symlink entry. |
+| TLA+ | `tla/RangeWindow.tla` | With a bounded window, out-of-order responses and a blob that changes between requests, are blocks delivered in order and never mixed from two versions? Does a mismatch fail closed? | `ranges.ts` relies on `If-Match` plus ordered delivery for correctness. |
 
 Run:
 
@@ -33,11 +34,15 @@ OpenJDK plus `z3` on `PATH`.
 - TLA+ lifecycle constants model one primary key and one restore key; the real
   action additionally limits the key count to 10 and validates length/commas,
   which is covered by unit tests.
-- `ExtractLinks` abstracts a single hardlink source `s/f`. `ExtractLinksUnsafe`
-  is expected to violate `Contained` (TLC reports it), while
-  `ExtractLinksSafe` must not. It models the policy, not the filesystem:
+- `ExtractLinks` abstracts two hardlink sources `s/f` through one component
+  that can be a real directory or a symlink pointing inside or outside.
+  `ExtractLinksUnsafe` is expected to violate `Contained` (TLC reports it),
+  while `ExtractLinksSafe` must not. It models the policy, not the filesystem:
   `realpath` failures and races are handled in the extractor, with regression
   tests in `test/security.test.ts`.
+- `RangeWindow` models at most four blocks and a window of two. It checks
+  delivery order, version consistency and fail-closed behavior, not HTTP
+  retries or timeouts, which are covered by `test/ranges.test.ts`.
 
 ## Bugs these models/tests found during development
 

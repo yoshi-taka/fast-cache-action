@@ -113,6 +113,15 @@ grep -q 'No error has been found' "$tmp/links-safe.out" || {
     fail=1
 }
 echo "  ExtractLinks (safe): $(grep -o '[0-9]* distinct states found' "$tmp/links-safe.out" | head -1)"
+"$JAVA" -cp tools/tla2tools.jar tlc2.TLC -config tla/RangeWindow.cfg tla/RangeWindow.tla > "$tmp/ranges.out" 2>&1 || {
+    cat "$tmp/ranges.out" >&2
+    exit 1
+}
+grep -q 'No error has been found' "$tmp/ranges.out" || {
+    echo "FAIL: TLC found a RangeWindow invariant violation" >&2
+    fail=1
+}
+echo "  RangeWindow: $(grep -o '[0-9]* distinct states found' "$tmp/ranges.out" | head -1)"
 for cfg in CacheLifecycle.cfg CacheLifecycle.read.cfg; do
     out="$tmp/lifecycle-${cfg%.cfg}.out"
     "$JAVA" -cp tools/tla2tools.jar tlc2.TLC -config "tla/$cfg" tla/CacheLifecycle.tla > "$out" 2>&1 || {
