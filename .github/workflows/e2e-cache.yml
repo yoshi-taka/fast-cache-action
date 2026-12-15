@@ -222,6 +222,11 @@ jobs:
         run: |
           bun bench/gen-fixture.ts --files 12000 --out .
           python3 bench/race/manifest.py | tee "${RUNNER_TEMP}/tree.before"
+      - name: Keep the manifest for the restore job
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaged-tree-manifest
+          path: ${{ runner.temp }}/tree.before
       - name: Save with packaged local action
         uses: ./save
         with:
@@ -245,11 +250,11 @@ jobs:
           echo "filesystem=$(findmnt -no FSTYPE -T .)"
           test "$(findmnt -no FSTYPE -T .)" = ext4
           test -s dist/save-only/index.js && test -s dist/restore-only/index.js
-      - name: Generate the expected tree and digest
-        run: |
-          bun bench/gen-fixture.ts --files 12000 --out .
-          python3 bench/race/manifest.py > "${RUNNER_TEMP}/tree.expected"
-          rm -rf tree
+      - name: Fetch the manifest from the save job
+        uses: actions/download-artifact@v4
+        with:
+          name: packaged-tree-manifest
+          path: ${{ runner.temp }}
       - name: Restore with packaged local action
         id: restore
         uses: ./restore
@@ -264,6 +269,6 @@ jobs:
       - name: Verify hit, tree and metrics
         run: |
           test "${{ steps.restore.outputs.cache-hit }}" = true
-          test "$(python3 bench/race/manifest.py)" = "$(cat "${RUNNER_TEMP}/tree.expected")"
+          test "$(python3 bench/race/manifest.py)" = "$(cat "${RUNNER_TEMP}/tree.before")"
           jq -r '.meta | "inodePrefetchBytes=\(.inodePrefetchBytes) noatimeRoots=\(.noatimeRoots)"' "${RUNNER_TEMP}/fast-cache-metrics.jsonl"
           jq -e '.meta | (.inodePrefetchBytes > 0 and .inodePrefetchBytes <= 117440512 and .noatimeRoots == 1)' "${RUNNER_TEMP}/fast-cache-metrics.jsonl" >/dev/null
