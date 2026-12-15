@@ -92,6 +92,27 @@ grep -q 'No error has been found' "$tmp/parser.out" || {
     echo "FAIL: TLC found a TarParser invariant violation" >&2
     fail=1
 }
+# The unsafe policy must produce the escape counterexample; the recheck must not.
+set +e
+"$JAVA" -cp tools/tla2tools.jar tlc2.TLC -config tla/ExtractLinksUnsafe.cfg tla/ExtractLinks.tla > "$tmp/links-unsafe.out" 2>&1
+unsafe_code=$?
+set -e
+if [ "$unsafe_code" -eq 0 ] || ! grep -q 'Invariant Contained is violated' "$tmp/links-unsafe.out"; then
+    echo "FAIL: ExtractLinks (unsafe) did not find the expected hardlink escape" >&2
+    cat "$tmp/links-unsafe.out" >&2
+    fail=1
+else
+    echo "  ExtractLinks (unsafe): Contained violated as expected"
+fi
+"$JAVA" -cp tools/tla2tools.jar tlc2.TLC -config tla/ExtractLinksSafe.cfg tla/ExtractLinks.tla > "$tmp/links-safe.out" 2>&1 || {
+    cat "$tmp/links-safe.out" >&2
+    exit 1
+}
+grep -q 'No error has been found' "$tmp/links-safe.out" || {
+    echo "FAIL: TLC found an ExtractLinks invariant violation with the link-time recheck" >&2
+    fail=1
+}
+echo "  ExtractLinks (safe): $(grep -o '[0-9]* distinct states found' "$tmp/links-safe.out" | head -1)"
 for cfg in CacheLifecycle.cfg CacheLifecycle.read.cfg; do
     out="$tmp/lifecycle-${cfg%.cfg}.out"
     "$JAVA" -cp tools/tla2tools.jar tlc2.TLC -config "tla/$cfg" tla/CacheLifecycle.tla > "$out" 2>&1 || {

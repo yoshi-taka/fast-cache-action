@@ -10,6 +10,7 @@ answer different questions from the unit/integration suite.
 | Alloy | `alloy/path_safety.als` | Can an archive-created symlink be used as a parent to write outside an allowed root? Does a lexical prefix check alone stop `..`? | This is the archive-extraction threat model. |
 | TLA+ | `tla/TarParser.tla` | Does the parser consume header/data/padding exactly once and never start a header mid-entry? | Streaming state machines are where truncation and desync bugs live. |
 | TLA+ | `tla/CacheLifecycle.tla` | Are `CACHE_KEY`, `cache-hit`, save-on-exact-hit, lookup-only and fail-on-cache-miss invariants preserved? | These are the observable `actions/cache` lifecycle semantics. |
+| TLA+ | `tla/ExtractLinks.tla` | Can a hardlink source resolve through a symlink to an inode outside the allowed roots? The unsafe config checks only when the entry is parsed; the safe one rechecks at link time. | Tar hardlinks are created at the end, after every symlink entry. |
 
 Run:
 
@@ -32,6 +33,11 @@ OpenJDK plus `z3` on `PATH`.
 - TLA+ lifecycle constants model one primary key and one restore key; the real
   action additionally limits the key count to 10 and validates length/commas,
   which is covered by unit tests.
+- `ExtractLinks` abstracts a single hardlink source `s/f`. `ExtractLinksUnsafe`
+  is expected to violate `Contained` (TLC reports it), while
+  `ExtractLinksSafe` must not. It models the policy, not the filesystem:
+  `realpath` failures and races are handled in the extractor, with regression
+  tests in `test/security.test.ts`.
 
 ## Bugs these models/tests found during development
 
