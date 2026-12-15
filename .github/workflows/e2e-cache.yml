@@ -9,7 +9,11 @@ permissions:
   contents: read
 
 jobs:
-  cross-compat:
+  # A save followed by an immediate restore in the same job can race the cache
+  # service: the entry is finalized but not always visible to the next lookup
+  # yet. Keep saving and restoring in separate jobs, like real workflows and
+  # the root-action pair, so the service has time to settle.
+  cross-compat-save:
     strategy:
       fail-fast: false
       matrix:
@@ -27,9 +31,7 @@ jobs:
       - run: bun run build
       - name: Create fixture
         shell: bash
-        run: |
-          bun scripts/make-e2e-tree.ts fixtures/tree
-          bun scripts/make-e2e-tree.ts fixtures/expected
+        run: bun scripts/make-e2e-tree.ts fixtures/tree
 
       - name: Save with upstream actions/cache
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -37,9 +39,32 @@ jobs:
           path: fixtures/tree
           key: cross-upstream-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
 
-      - name: Wipe
+      - name: Save with fast-cache
+        uses: ./save
+        with:
+          path: fixtures/tree
+          key: cross-fast-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+  cross-compat-restore:
+    needs: cross-compat-save
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      FAST_CACHE_E2E_NO_SYMLINK: ${{ matrix.os == 'windows-latest' && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Create expected fixture
         shell: bash
-        run: rm -rf fixtures/tree
+        run: bun scripts/make-e2e-tree.ts fixtures/expected
 
       - name: Restore with fast-cache
         id: fast-restore
@@ -52,13 +77,7 @@ jobs:
         shell: bash
         run: bun scripts/verify-tree.ts fixtures/expected fixtures/tree
 
-      - name: Save with fast-cache
-        uses: ./save
-        with:
-          path: fixtures/tree
-          key: cross-fast-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
-
-      - name: Wipe again
+      - name: Wipe
         shell: bash
         run: rm -rf fixtures/tree
 
@@ -127,7 +146,9 @@ jobs:
           test "${{ steps.cache.outputs.cache-hit }}" = "true"
           bun scripts/verify-tree.ts fixtures/expected fixtures/tree
 
-  large-block-upload:
+  # Same save/restore separation as cross-compat: the block upload path is
+  # tested across two jobs so the entry is not restored microseconds later.
+  large-block-upload-save:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -143,16 +164,34 @@ jobs:
         shell: bash
         run: |
           mkdir -p fixtures/large
-          bun -e 'import {randomBytes} from "node:crypto"; await Bun.write("fixtures/large/blob.bin", randomBytes(6*1024*1024));'
+          bun -e 'let s = 123456789; const b = Buffer.alloc(6*1024*1024); for (let i = 0; i < b.length; i++) { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; b[i] = s & 255; } await Bun.write("fixtures/large/blob.bin", b);'
           sha256sum fixtures/large/blob.bin | cut -d" " -f1 > fixtures/large.sha
       - name: Save through the Azure block path
         uses: ./save
         with:
           path: fixtures/large
           key: large-block-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Wipe
+
+  large-block-upload-restore:
+    needs: large-block-upload-save
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      FAST_CACHE_UPLOAD_BLOCK_SIZE: "4194304"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Recreate the expected contents
         shell: bash
-        run: rm -rf fixtures/large
+        run: |
+          mkdir -p fixtures/large
+          bun -e 'let s = 123456789; const b = Buffer.alloc(6*1024*1024); for (let i = 0; i < b.length; i++) { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; b[i] = s & 255; } await Bun.write("fixtures/large/blob.bin", b);'
+          sha256sum fixtures/large/blob.bin | cut -d" " -f1 > fixtures/large.sha
+          rm -rf fixtures/large
       - name: Restore through the Azure block path
         uses: ./restore
         with:
