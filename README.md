@@ -1,10 +1,56 @@
 # fast-cache-action
 
-A streaming cache action for GitHub Actions, written in TypeScript and
-optimized for Bun. It stores dependencies and build outputs in the GitHub
-Actions cache service and replaces the archive pipeline with a single-pass
-tar/zstd stream. The workflow-facing contract stays the same, so existing
-cache keys, versions, state and outputs keep working.
+A streaming replacement for `actions/cache` that uses the same GitHub Actions
+cache service, workflow inputs, and cache version calculation. It is written
+in TypeScript and optimized for Bun.
+
+## Performance on real repositories
+
+On eight GitHub-hosted Azure Linux runners, Fast Cache Action with Bun
+reduced median time from cache restore through the next build or install:
+
+| Repository and timed workload | Fast Cache Action, default single GET | Fast Cache Action, eight parallel ranges |
+| --- | ---: | ---: |
+| Go 1.25.5 `cmd/go`: restore the Go build cache and run `go build` | 9.1% less time | 11.5% less time |
+| `actions/cache` v6.1.0: restore the npm cache and run offline `npm ci` with scripts disabled | 2.2% less time | 3.4% less time |
+
+Each percentage is the median of the eight per-runner reductions versus
+`actions/cache` v6.1.0. All variants restored the same archive for each
+workload. With the default setting, Go was faster on seven runners and npm
+on six. All Go builds reused cached packages, and all npm installs succeeded.
+Parallel ranges are opt-in and use more memory.
+[Benchmark details](bench/README.md#range-integration-check-against-upstream) ·
+[GitHub Actions run](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49234437579)
+
+## Compatibility with `actions/cache`
+
+The main action and the `restore` and `save` sub-actions accept the same
+workflow inputs and return the same outputs. Both actions use the same cache
+key and version calculation for equivalent inputs and settings. Standard
+tar/zstd and tar/gzip archives allow either action to restore the other's
+cache. See [compatibility details](#compatibility-details) for platform and
+archive behavior.
+
+The [compatibility workflow](.github/workflows/e2e-cache.yml) checks
+save-and-restore in both directions against `actions/cache` v6.1.0. In
+[run 49550134046](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49550134046),
+the bidirectional check passed on macOS and Windows. The Ubuntu job failed
+the upstream-to-Fast-Cache verification.
+
+## Why it is faster
+
+- **Restore while downloading.** The extractor reads a tar stream as zstd or
+  gzip decompresses it, so file creation can start while bytes are still
+  arriving.
+- **Batch small-file writes.** On Linux x64 with Bun, eligible files are
+  written in native batches, reducing per-file JavaScript and worker
+  overhead.
+- **Start uploading while packing.** Cache reservation overlaps archive
+  preparation. For large directory trees, workers compress tar fragments
+  independently and upload can start as frames become ready. The result
+  remains readable by standard zstd and tar tools.
+
+[Architecture and internals](docs/architecture.md)
 
 ## Requirements
 
@@ -85,7 +131,7 @@ The [`restore` sub-action](restore/action.yml) accepts `path`, `key`,
   the job.
 - `lookup-only: true` still sets `cache-hit` and the restore outputs.
 
-## Compatibility
+## Compatibility details
 
 The action keeps the public cache contract, not only the archive layout:
 
@@ -122,7 +168,6 @@ lower-level tuning and keep their built-in defaults unless set.
 
 ## Documentation and benchmarks
 
-- [Architecture and internals](docs/architecture.md)
 - [Benchmarks and measurements](bench/README.md)
 
 ## License
