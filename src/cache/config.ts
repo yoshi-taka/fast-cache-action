@@ -23,6 +23,18 @@ export function getCacheServiceURL(): string {
     return process.env["ACTIONS_CACHE_URL"] || process.env["ACTIONS_RESULTS_URL"] || "";
 }
 
+/** True on a GitHub-hosted Linux runner. */
+export function hostedLinuxRunner(
+    env: Record<string, string | undefined> = process.env,
+    platform: NodeJS.Platform = process.platform
+): boolean {
+    return (
+        platform === "linux" &&
+        env["GITHUB_ACTIONS"] === "true" &&
+        env["RUNNER_ENVIRONMENT"] === "github-hosted"
+    );
+}
+
 export function isFeatureAvailable(): boolean {
     if (getCacheServiceVersion() === "v2") {
         return !!process.env["ACTIONS_RESULTS_URL"];

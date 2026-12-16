@@ -25,6 +25,7 @@ import { detectCompressionMethod } from "./version";
 import {
     getCacheMode,
     getCacheServiceVersion,
+    hostedLinuxRunner,
     isCacheReadable,
     type CacheOptions,
     type RestoreResult
@@ -61,21 +62,6 @@ export function noatimeRootsForPaths(paths: string[], workspace: string): string
     const literals = paths.filter(value => !/[*?[]/.test(value));
     return allowedRootsForPatterns(literals, resolvedWorkspace).filter(
         root => root !== resolvedWorkspace && root !== path.parse(root).root
-    );
-}
-
-/**
- * True on a GitHub-hosted Linux runner. Both directory optimizations default
- * to on there and stay off elsewhere; an explicit 0 always disables them.
- */
-export function hostedLinuxRunner(
-    env: Record<string, string | undefined> = process.env,
-    platform: NodeJS.Platform = process.platform
-): boolean {
-    return (
-        platform === "linux" &&
-        env["GITHUB_ACTIONS"] === "true" &&
-        env["RUNNER_ENVIRONMENT"] === "github-hosted"
     );
 }
 

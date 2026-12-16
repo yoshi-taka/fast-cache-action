@@ -20,9 +20,10 @@ counts archive bytes actually consumed, including the first chunk.
 
 ### Restore
 
-On Linux with Bun, `FAST_CACHE_DOWNLOAD_CONCURRENCY=2`, `4` or `8` opts
-into HTTP byte ranges for HTTPS `*.blob.core.windows.net` cache URLs.
-Other values and hosts use one GET. At 2 or 4 requests, blocks are 4 MiB;
+On GitHub-hosted Linux with Bun, HTTP byte ranges for HTTPS
+`*.blob.core.windows.net` cache URLs are on by default with four requests.
+`FAST_CACHE_DOWNLOAD_CONCURRENCY=1` disables it and `2` or `8` changes the
+window; other values and hosts use one GET. At 2 or 4 requests, blocks are 4 MiB;
 at 8 requests they are 2 MiB. The window covers at most 16 MiB of archive
 payload, not a limit on process RSS. The first block streams immediately.
 The first `Content-Range` supplies the size without a separate HEAD.

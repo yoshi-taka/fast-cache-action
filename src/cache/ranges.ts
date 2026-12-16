@@ -10,6 +10,7 @@ import { USER_AGENT } from "../constants";
 import { HttpError } from "../errors";
 import { addBytes } from "../metrics";
 import { openDownload, streamResponse, type DownloadStream } from "./http";
+import { hostedLinuxRunner } from "./config";
 
 const MiB = 1024 * 1024;
 /** Requested plus buffered payload is capped at this. */
@@ -56,12 +57,24 @@ export function parseDownloadConcurrency(raw: string | undefined): number {
     return raw !== undefined && AllowedConcurrency.has(raw) ? Number(raw) : 1;
 }
 
-/** Linux Bun only, and only for an explicit 2, 4 or 8. */
-export function downloadConcurrency(): number {
-    if (process.platform !== "linux" || typeof Bun === "undefined") {
+/**
+ * Linux Bun only. An explicit FAST_CACHE_DOWNLOAD_CONCURRENCY (2, 4 or 8)
+ * wins; otherwise GitHub-hosted runners use four requests, because the body
+ * wait dominated a real 641 MiB restore there. Elsewhere one GET.
+ */
+export function downloadConcurrency(
+    env: Record<string, string | undefined> = process.env,
+    platform: NodeJS.Platform = process.platform,
+    bun = typeof Bun !== "undefined"
+): number {
+    if (platform !== "linux" || !bun) {
         return 1;
     }
-    return parseDownloadConcurrency(process.env["FAST_CACHE_DOWNLOAD_CONCURRENCY"]);
+    const raw = env["FAST_CACHE_DOWNLOAD_CONCURRENCY"];
+    if (raw !== undefined) {
+        return parseDownloadConcurrency(raw);
+    }
+    return hostedLinuxRunner(env, platform) ? 4 : 1;
 }
 
 /** The cache service hands out signed Azure Blob URLs; other hosts stay single. */
