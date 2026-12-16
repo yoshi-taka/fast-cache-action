@@ -52,7 +52,7 @@ const compiled = spawnSync("cc", ["-O2", "-o", nativeBin, "bench/native-extract.
 });
 const haveNative = compiled.status === 0;
 if (!haveNative) {
-    console.log(`native skipped: cc failed: ${(compiled.stderr ?? "").trim().split("\n").slice(-1)[0]}`);
+    console.log(`native skipped: cc failed:\n${compiled.stderr ?? ""}`);
 }
 
 // ---- filesystems ----

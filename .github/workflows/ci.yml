@@ -23,6 +23,10 @@ jobs:
         run: test "$(bun --version)" = "1.4.5"
       - run: bun run typecheck
       - run: bun test
+      - name: Extraction L2 (native prototype)
+        run: |
+          bun bench/gen-fixture.ts --files 50000 --out "$RUNNER_TEMP/l2"
+          bun run bench:l2 -- --tree "$RUNNER_TEMP/l2/tree" --out "$RUNNER_TEMP/l2-out" --runs 1
       - name: Parser L1 (JS vs native)
         run: |
           bun bench/gen-fixture.ts --files 50000 --out "$RUNNER_TEMP/l1"
