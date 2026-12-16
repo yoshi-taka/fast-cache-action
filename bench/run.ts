@@ -328,7 +328,7 @@ async function main(): Promise<void> {
         if (flag("sweep")) {
             // Write pool concurrency on the same input. "auto" is the
             // platform default; explicit values override it.
-            for (const workers of ["1", "2", "4"]) {
+            for (const workers of ["1", "2", "3", "4"]) {
                 variants.push(
                     restoreVariant(`restore-ww${workers}`, "restore-ours", oursArchive, {
                         FAST_CACHE_WRITE_WORKERS: workers
