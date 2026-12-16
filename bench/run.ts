@@ -399,14 +399,27 @@ async function main(): Promise<void> {
         grouped.set(result.name, list);
     }
 
+    const percentile = (values: number[], p: number): number => {
+        if (values.length === 0) {
+            return 0;
+        }
+        const sorted = [...values].sort((a, b) => a - b);
+        const rank = Math.ceil((p / 100) * sorted.length) - 1;
+        return sorted[Math.min(sorted.length - 1, Math.max(0, rank))];
+    };
     const rows: Array<Record<string, string | number>> = [];
     for (const [name, list] of grouped) {
         const median = (values: number[]) =>
             [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
+        const walls = list.map(x => x.wallMs);
         const row: Record<string, string | number> = {
             name,
             runs: list.length,
-            wallMs: Math.round(median(list.map(x => x.wallMs))),
+            // The first run is the only fresh one; later runs are warm.
+            firstMs: Math.round(list.find(x => x.run === 0)?.wallMs ?? walls[0]),
+            p50Ms: Math.round(percentile(walls, 50)),
+            p95Ms: Math.round(percentile(walls, 95)),
+            wallMs: Math.round(median(walls)),
             cpuMs: Math.round(
                 median(list.map(x => (x.cpuUserMs ?? 0) + (x.cpuSystemMs ?? 0)))
             ),
@@ -427,11 +440,11 @@ async function main(): Promise<void> {
         rows.push(row);
     }
 
-    console.log("\n| benchmark | runs | wall ms | cpu ms | peak RSS MiB | archive MiB |");
-    console.log("|---|---:|---:|---:|---:|---:|");
+    console.log("\n| benchmark | runs | first ms | p50 ms | p95 ms | cpu ms | peak RSS MiB | archive MiB |");
+    console.log("|---|---:|---:|---:|---:|---:|---:|---:|");
     for (const row of rows) {
         console.log(
-            `| ${row.name} | ${row.runs} | ${row.wallMs} | ${row.cpuMs} | ${row.peakRssMiB} | ${row.archiveMiB} |`
+            `| ${row.name} | ${row.runs} | ${row.firstMs} | ${row.p50Ms} | ${row.p95Ms} | ${row.cpuMs} | ${row.peakRssMiB} | ${row.archiveMiB} |`
         );
     }
 
