@@ -262,7 +262,6 @@ async function main(): Promise<void> {
         );
         applyWorkerMetrics(compressOnly, compressOnlyMetrics, await readFile(compressOnlyMetrics, "utf8"));
         results.push(await collect("compress-only", compressOnly));
-        await removeTree(rawTar);
         if (run === 0) {
             framedArchive = await isFramedArchive(oursArchive);
             if (framedArchive && method === "zstd") {
