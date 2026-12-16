@@ -13,7 +13,8 @@
  * Usage: bun run bench:l2 --tree <dir> --out <workdir> [--runs 2]
  */
 import { spawn, spawnSync } from "node:child_process";
-import { lstat, mkdir, readdir, rm, stat } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { lstat, mkdir, readFile, readdir, rm, stat } from "node:fs/promises";
 import * as path from "node:path";
 
 import { resolvePaths } from "../src/archive/paths";
@@ -63,7 +64,7 @@ if (process.platform === "linux" && spawnSync("test", ["-w", "/dev/shm"]).status
 }
 
 interface Timing { wall: number; user: number; sys: number; rss: number }
-interface Sample extends Timing { variant: string; fs: string; run: number; files: number; bytes: number }
+interface Sample extends Timing { variant: string; fs: string; run: number; files: number; bytes: number; digest: string }
 const samples: Sample[] = [];
 
 function timed(command: string[], cwd: string): Promise<Timing> {
@@ -98,23 +99,30 @@ function timed(command: string[], cwd: string): Promise<Timing> {
     });
 }
 
-async function treeStats(dir: string): Promise<{ files: number; bytes: number }> {
+async function treeStats(dir: string): Promise<{ files: number; bytes: number; digest: string }> {
     let files = 0;
     let bytes = 0;
+    const hash = createHash("sha256");
     const walk = async (current: string): Promise<void> => {
-        for (const name of await readdir(current)) {
+        for (const name of (await readdir(current)).sort()) {
             const item = path.join(current, name);
             const info = await lstat(item);
+            const rel = path.relative(dir, item);
             if (info.isDirectory()) {
+                hash.update(`d:${rel}:${info.mode & 0o7777}\n`);
                 await walk(item);
+            } else if (info.isSymbolicLink()) {
+                hash.update(`l:${rel}\n`);
             } else if (info.isFile()) {
                 files++;
                 bytes += info.size;
+                hash.update(`f:${rel}:${info.mode & 0o7777}:${Math.floor(info.mtimeMs / 1000)}:${info.size}:`);
+                hash.update(await readFile(item));
             }
         }
     };
     await walk(dir);
-    return { files, bytes };
+    return { files, bytes, digest: hash.digest("hex").slice(0, 12) };
 }
 
 type Variant = readonly [string, (dir: string) => string[]];
@@ -145,14 +153,14 @@ const median = (values: number[]): number => {
     return sorted[Math.floor(sorted.length / 2)];
 };
 console.log(`\ntar ${(tarBytes / 1024 / 1024).toFixed(1)} MiB, runs=${runs}`);
-console.log("| fs | variant | wall ms | user ms | sys ms | peak RSS MiB | files | MiB |");
-console.log("|---|---|---:|---:|---:|---:|---:|---:|");
+console.log("| fs | variant | wall ms | user ms | sys ms | files | MiB | digest |");
+console.log("|---|---|---:|---:|---:|---:|---:|---|");
 for (const target of targets) {
     for (const variant of ["production", "native", "tar"]) {
         const group = samples.filter(s => s.fs === target.name && s.variant === variant);
         if (group.length === 0) continue;
         console.log(
-            `| ${target.name} | ${variant} | ${median(group.map(s => s.wall)).toFixed(0)} | ${median(group.map(s => s.user)).toFixed(0)} | ${median(group.map(s => s.sys)).toFixed(0)} | ${(median(group.map(s => s.rss)) / 1048576).toFixed(0)} | ${median(group.map(s => s.files))} | ${(median(group.map(s => s.bytes)) / 1048576).toFixed(0)} |`
+            `| ${target.name} | ${variant} | ${median(group.map(s => s.wall)).toFixed(0)} | ${median(group.map(s => s.user)).toFixed(0)} | ${median(group.map(s => s.sys)).toFixed(0)} | ${median(group.map(s => s.files))} | ${(median(group.map(s => s.bytes)) / 1048576).toFixed(0)} | ${group[0].digest} |`
         );
     }
 }

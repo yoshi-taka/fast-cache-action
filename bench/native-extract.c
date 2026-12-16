@@ -137,9 +137,14 @@ int main(int argc, char **argv) {
     char *data = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
     if (data == MAP_FAILED) { perror("mmap"); return 2; }
     const char *dest = argv[2];
+    mode_t mask = umask(0);
+    umask(mask);
 
     long offset = 0, files = 0, directories = 0, skipped = 0, bytes = 0;
     char full[MAX_PATH];
+    char pax_path[MAX_PATH];
+    int pax_path_len = -1;
+    long pax_size = -1;
 
     while (offset + 512 <= st.st_size) {
         const char *h = data + offset;
@@ -160,17 +165,67 @@ int main(int argc, char **argv) {
         unsigned mode = (unsigned)octal(h + 100, 8) & 07777;
         long mtime = octal(h + 136, 12);
         char type = h[156];
-        char name[101];
+        char name[MAX_PATH];
         int n = 0;
         while (n < 100 && h[n]) { name[n] = h[n]; n++; }
         name[n] = 0;
+        /* ustar prefix field */
+        char prefix[156];
+        int pn = 0;
+        while (pn < 155 && h[345 + pn]) { prefix[pn] = h[345 + pn]; pn++; }
+        prefix[pn] = 0;
 
-        int unsafe = name[0] == '/' || strcmp(name, "..") == 0 || strstr(name, "../") ||
-                     strstr(name, "/..") || strlen(name) + strlen(dest) + 2 >= MAX_PATH;
+        long effective_size = pax_size >= 0 ? pax_size : size;
+        const char *effective_name = name;
+        if (type == 'x' || type == 'g') {
+            /* Apply the PAX path/size overrides to the next real entry. */
+            const char *p = h + 512;
+            long left = size;
+            while (left > 0) {
+                long rec = 0;
+                int i = 0;
+                while (i < left && p[i] >= '0' && p[i] <= '9') { rec = rec * 10 + (p[i] - '0'); i++; }
+                if (rec <= 0 || rec > left || i >= rec) break;
+                const char *kv = p + i + 1;
+                long kvlen = rec - i - 2;
+                const char *eq = memchr(kv, '=', (size_t)kvlen);
+                if (eq) {
+                    long keylen = eq - kv;
+                    long vlen = kvlen - keylen - 1;
+                    const char *value = eq + 1;
+                    if (keylen == 4 && strncmp(kv, "path", 4) == 0 && vlen > 0 && vlen < MAX_PATH) {
+                        memcpy(pax_path, value, (size_t)vlen);
+                        pax_path[vlen] = 0;
+                        pax_path_len = (int)vlen;
+                    } else if (keylen == 4 && strncmp(kv, "size", 4) == 0) {
+                        char number[32];
+                        long copy = vlen < 31 ? vlen : 31;
+                        memcpy(number, value, (size_t)copy);
+                        number[copy] = 0;
+                        pax_size = atol(number);
+                    }
+                }
+                p += rec;
+                left -= rec;
+            }
+            offset += 512 + ((size + 511) / 512) * 512;
+            continue;
+        }
+        if (pax_path_len >= 0) {
+            effective_name = pax_path;
+        } else if (pn > 0) {
+            snprintf(name, sizeof(name), "%s/%s", prefix, name);
+        }
+        size = effective_size;
+        pax_path_len = -1;
+        pax_size = -1;
+
+        int unsafe = effective_name[0] == '/' || strcmp(effective_name, "..") == 0 || strstr(effective_name, "../") ||
+                     strstr(effective_name, "/..") || strlen(effective_name) + strlen(dest) + 2 >= MAX_PATH;
         if (type == '5') {
             if (unsafe) { skipped++; }
             else {
-                snprintf(full, sizeof(full), "%s/%s", dest, name);
+                snprintf(full, sizeof(full), "%s/%s", dest, effective_name);
                 /* Drop a trailing slash for mkdir. */
                 size_t len = strlen(full);
                 while (len > 1 && full[len - 1] == '/') full[--len] = 0;
@@ -181,7 +236,7 @@ int main(int argc, char **argv) {
         } else if (type == '0' || type == 0 || type == '7') {
             if (unsafe) { skipped++; }
             else {
-                snprintf(full, sizeof(full), "%s/%s", dest, name);
+                snprintf(full, sizeof(full), "%s/%s", dest, effective_name);
                 if (make_parents(full)) { perror(full); return 4; }
                 int out = open(full, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
                 if (out < 0) {
@@ -212,7 +267,7 @@ int main(int argc, char **argv) {
     for (long i = dir_count - 1; i >= 0; i--) {
         int d = open(dirs[i].path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (d >= 0) {
-            if (dirs[i].mode & 07000) fchmod(d, dirs[i].mode);
+            fchmod(d, dirs[i].mode & ~mask);
             apply_times(d, dirs[i].mtime);
             close(d);
         }
