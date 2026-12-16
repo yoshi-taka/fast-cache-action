@@ -26,7 +26,10 @@ Restore is measured from a local archive and through a local HTTP server, so
 network wait, decompression wait and extractor write time are separate.
 `save-ours` writes the production framed archive on large trees;
 `restore-ours` decodes it as one concatenated stream and `restore-framed`
-decompresses one frame at a time (used on macOS and Node). Frame headers and the
+decompresses one frame at a time (used on macOS and Node). `restore-flat`
+decodes an unframed archive of the same tree and `restore-pipelined` uses the
+larger decode buffers. Restore variants run in rotated order so page-cache
+warmth does not systematically favour one of them. Frame headers and the
 end marker are skippable zstd frames, so upstream `unzstd`/tar output is
 unchanged.
 

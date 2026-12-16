@@ -67,14 +67,14 @@ async function saveOurs(workspace: string, archive: string, method: CompressionM
     }
 }
 
-async function restoreOurs(workspace: string, archive: string, format: "zstd" | "gzip"): Promise<void> {
+async function restoreOurs(workspace: string, archive: string, format: "zstd" | "gzip", pipelined = false): Promise<void> {
     const destination = path.join(workspace, "out");
     await mkdir(destination, { recursive: true });
     const extractor = new TarExtractor({ destination, concurrency: parseInt(Bun.env["FAST_CACHE_EXTRACT_CONCURRENCY"] ?? "64", 10) });
     extractor.setArchiveBytes((await stat(archive)).size);
     metrics.start("restore.stream");
     const source = createReadStream(archive, { highWaterMark: 1024 * 1024 });
-    const decompressor = createDecompressor(format);
+    const decompressor = createDecompressor(format, pipelined);
     let readWaitMs = 0;
     let decompressWaitMs = 0;
     let extractWriteMs = 0;
@@ -263,6 +263,9 @@ try {
             break;
         case "restore-framed":
             await restoreFramed(workspace, archive);
+            break;
+        case "restore-pipelined":
+            await restoreOurs(workspace, archive, method === CompressionMethod.Gzip ? "gzip" : "zstd", true);
             break;
         case "download-ours":
             await downloadOurs(workspace, archive, method === CompressionMethod.Gzip ? "gzip" : "zstd");
