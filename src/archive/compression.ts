@@ -6,7 +6,8 @@ import {
     createZstdDecompress,
     type ZstdOptions
 } from "node:zlib";
-import type { Transform } from "node:stream";
+import { Transform } from "node:stream";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 
 import { CompressionMethod } from "../constants";
 import * as metrics from "../metrics";
@@ -97,6 +98,78 @@ export function createCompressor(
         // Some Bun builds are linked without zstd's multithread support.
         return createZstdCompress({ level: level ?? 3 } as never);
     }
+}
+
+/**
+ * Compress through a separate zstd process, which uses libzstd's own
+ * multithreading. Worker-thread zstd inside this process can end the stream
+ * early on very large saves, so the process path is the way to keep parallel
+ * compression. The child is killed if the stream is destroyed.
+ */
+class ZstdProcessCompressor extends Transform {
+    private readonly child: ChildProcess;
+
+    constructor(args: string[]) {
+        super();
+        this.child = spawn("zstd", args, { stdio: ["pipe", "pipe", "ignore"] });
+        this.child.stdout!.on("data", (chunk: Buffer) => {
+            if (!this.push(chunk)) {
+                this.child.stdout!.pause();
+            }
+        });
+        this.child.on("error", err => this.destroy(err));
+        this.child.stdin!.on("error", err => this.destroy(err));
+    }
+
+    _read(): void {
+        this.child.stdout?.resume();
+    }
+
+    _transform(chunk: Buffer, _encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
+        if (this.child.stdin!.write(chunk)) {
+            callback();
+        } else {
+            this.child.stdin!.once("drain", () => callback());
+        }
+    }
+
+    _flush(callback: (error?: Error | null) => void): void {
+        this.child.stdin!.end();
+        this.child.stdout!.once("end", () => callback());
+    }
+
+    _destroy(error: Error | null, callback: (error?: Error | null) => void): void {
+        try {
+            this.child.kill("SIGTERM");
+        } catch {
+            // already gone
+        }
+        callback(error);
+    }
+}
+
+/** zstd exists and can be executed here. */
+export function zstdProcessAvailable(): boolean {
+    if (process.env["FAST_CACHE_ZSTD_PROCESS"] === "0") {
+        return false;
+    }
+    try {
+        return spawnSync("zstd", ["--version"], { stdio: "ignore", timeout: 5000 }).status === 0;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * The compressor used by the save path: a zstd process when one is available,
+ * otherwise the in-process zlib stream.
+ */
+export function createSaveCompressor(method: CompressionMethod): Transform {
+    if (method !== CompressionMethod.Gzip && zstdProcessAvailable()) {
+        const level = process.env["FAST_CACHE_ZSTD_LEVEL"] ?? "3";
+        return new ZstdProcessCompressor(["-q", `-${level}`, "-T0"]);
+    }
+    return createCompressor(method);
 }
 
 function clampGzipLevel(level: number | undefined): number {

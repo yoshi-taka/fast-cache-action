@@ -10,7 +10,7 @@ import * as metrics from "../metrics";
 import { createArchiveStream, type TarCreateStats } from "../archive/writer";
 import { createFramedArchiveStream } from "../archive/framed";
 import { resolvePaths, workspacePath } from "../archive/paths";
-import { compressIterable } from "../archive/compression";
+import { compressIterable, createSaveCompressor } from "../archive/compression";
 import {
     getCacheMode,
     getCacheServiceVersion,
@@ -198,7 +198,8 @@ async function streamArchive(
         source = compressIterable(
             createArchiveStream(archiveOptions),
             method,
-            bytes => metrics.addBytes("archive.uncompressed", bytes)
+            bytes => metrics.addBytes("archive.uncompressed", bytes),
+            createSaveCompressor
         );
     }
     metrics.start("save.upload");

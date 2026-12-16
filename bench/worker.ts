@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { createArchiveStream } from "../src/archive/writer";
 import { createFramedArchiveStream, isSkippableMagic } from "../src/archive/framed";
 import { feedFramedStream } from "../src/archive/framedRestore";
-import { compressIterable, createDecompressor, waitForDrain } from "../src/archive/compression";
+import { compressIterable, createDecompressor, createSaveCompressor, waitForDrain } from "../src/archive/compression";
 import { TarExtractor } from "../src/archive/reader";
 import { resolvePaths } from "../src/archive/paths";
 import { openDownload } from "../src/cache/http";
@@ -54,7 +54,8 @@ async function saveOurs(workspace: string, archive: string, method: CompressionM
     const source = framed ?? compressIterable(
         createArchiveStream(options),
         method,
-        bytes => metrics.addBytes("archive.uncompressed", bytes)
+        bytes => metrics.addBytes("archive.uncompressed", bytes),
+        createSaveCompressor
     );
     metrics.start("save.write");
     try {
@@ -86,7 +87,7 @@ async function tarOnly(workspace: string, archive: string): Promise<void> {
 async function compressOnly(archive: string): Promise<void> {
     metrics.start("save.pack");
     let bytes = 0;
-    for await (const chunk of compressIterable(createReadStream(archive), CompressionMethod.ZstdWithoutLong)) {
+    for await (const chunk of compressIterable(createReadStream(archive), CompressionMethod.ZstdWithoutLong, undefined, createSaveCompressor)) {
         bytes += chunk.byteLength;
     }
     metrics.end("save.pack", { bytes });
