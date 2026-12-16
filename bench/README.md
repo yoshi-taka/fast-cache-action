@@ -30,35 +30,6 @@ decompresses one frame at a time (used on macOS and Node). Frame headers and the
 end marker are skippable zstd frames, so upstream `unzstd`/tar output is
 unchanged.
 
-## Real repository caches on hosted Linux runners
-
-[Run 49727503087](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49727503087)
-runs the dispatch-only `real-repository-speed` job on `ubuntu-latest` for
-three well-known Go repositories. Each job clones the repository, fills an
-isolated module cache with its real dependencies, saves it once with
-fast-cache, then restores it twice with fast-cache and twice with upstream
-`actions/cache` in rotated order, wiping the cache before every restore.
-Fast-cache times are the action's own `wallMs` metric; upstream times come
-from the step timeline in the job log, which includes the Node launcher.
-The archive is downloaded from the cache service on every restore for both
-clients. Two samples each; treat small differences as noise.
-
-| repository | cache MiB | files | fast restore ms | upstream restore ms |
-|---|---:|---:|---:|---:|
-| prometheus/prometheus | 2827 | 132,337 | 13,999 | 14,079 |
-| hashicorp/terraform | 2406 | 225,463 | 13,896 | 11,188 |
-| kubernetes/kubernetes | 641 | 33,858 | 8,699 | 5,028 |
-
-On these trees the restore is roughly on par for the largest cache and slower
-than GNU tar + unzstd for the other two (1.24x and 1.73x). This matches the
-shape of the workloads: upstream's pipeline is a single C extraction pass,
-while this extractor pays per-entry JavaScript and worker coordination. The
-earlier macOS and synthetic-fixture sections show the opposite direction, so
-restore speed is workload-dependent and should be quoted per scenario.
-The same run also reproduced the multithreaded zstd early-EOF save failure at
-2.4-2.8 GB under Bun; the default is now one thread (see `createCompressor`),
-and all three saves succeeded afterwards.
-
 ## Local Intel restore experiment on Linux
 
 [Run 49112525419](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49112525419)
