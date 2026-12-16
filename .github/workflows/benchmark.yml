@@ -68,6 +68,8 @@ jobs:
         run: bun bench/gen-fixture.ts --files 120000 --out "$RUNNER_TEMP/opt-bench"
       - name: Seed the cache
         uses: ./save
+        env:
+          ACTIONS_CACHE_SERVICE_V2: "true"
         with:
           path: ${{ runner.temp }}/opt-bench/tree
           key: restore-optimizations-${{ github.run_id }}
@@ -75,8 +77,10 @@ jobs:
         shell: bash
         env:
           KEY: restore-optimizations-${{ github.run_id }}
+          ACTIONS_CACHE_SERVICE_V2: "true"
         run: |
           set -euo pipefail
+          env | grep -E '^ACTIONS_(RESULTS|CACHE|RUNTIME)' | sed 's/=.*/=<set>/' || true
           work="$RUNNER_TEMP/opt-bench"
           target="$work/tree"
           metrics="$work/metrics.json"
