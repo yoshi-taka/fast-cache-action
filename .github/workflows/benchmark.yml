@@ -261,6 +261,7 @@ jobs:
   # Runs the same bench matrix on a real repository's dependency cache
   # instead of the generated fixture. The tree is passed with --tree.
   benchmark-real-repository:
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -284,7 +285,7 @@ jobs:
           du -sh "$RUNNER_TEMP/gomodcache"
       - name: Benchmark the real repository cache
         run: |
-          bun run bench --             --workdir "$RUNNER_TEMP/real-bench"             --tree "$RUNNER_TEMP/gomodcache"             --runs 5 --sweep
+          bun run bench --             --workdir "$RUNNER_TEMP/real-bench"             --tree "$RUNNER_TEMP/gomodcache"             --runs 20 --sweep
       - uses: actions/upload-artifact@v4
         if: always()
         with:
