@@ -115,6 +115,17 @@ async function isFramedArchive(archive: string): Promise<boolean> {
     return isSkippableMagic(Buffer.concat(chunks));
 }
 
+/** Remove a tree that may contain read-only directories (Go module caches). */
+async function removeTree(dir: string): Promise<void> {
+    try {
+        await rm(dir, { recursive: true, force: true });
+    } catch {
+        const chmod = Bun.spawn(["chmod", "-R", "u+w", dir], { stdout: "ignore", stderr: "ignore" });
+        await chmod.exited;
+        await rm(dir, { recursive: true, force: true });
+    }
+}
+
 async function prepare(): Promise<void> {
     await mkdir(workdir, { recursive: true });
     if (!explicitTree && !(await Bun.file(path.join(fixture, "fixture.json")).exists())) {
@@ -195,7 +206,7 @@ async function main(): Promise<void> {
     for (let run = 0; run < runs; run++) {
         // Save
         const oursOut = path.join(workdir, "ours-out");
-        await rm(oursOut, { recursive: true, force: true });
+        await removeTree(oursOut);
         await mkdir(oursOut, { recursive: true });
         const oursMetrics = path.join(workdir, `ours-save-${run}.jsonl`);
         await writeFile(oursMetrics, "");
@@ -276,7 +287,7 @@ async function main(): Promise<void> {
             name,
             async () => {
                 const out = path.join(workdir, `extract-${name}-${run}`);
-                await rm(out, { recursive: true, force: true });
+                await removeTree(out);
                 await mkdir(out, { recursive: true });
                 const metricsFile = path.join(workdir, `${name}-${run}.jsonl`);
                 await writeFile(metricsFile, "");
@@ -287,7 +298,7 @@ async function main(): Promise<void> {
                 );
                 applyWorkerMetrics(result, metricsFile, await readFile(metricsFile, "utf8"));
                 const collected = await collect(name, result);
-                await rm(out, { recursive: true, force: true });
+                await removeTree(out);
                 return collected;
             }
         ];
@@ -301,7 +312,7 @@ async function main(): Promise<void> {
             "restore-tar+unzstd",
             async () => {
                 const out = path.join(workdir, `extract-tar-${run}`);
-                await rm(out, { recursive: true, force: true });
+                await removeTree(out);
                 await mkdir(out, { recursive: true });
                 const collected = collect(
                     "restore-tar+unzstd",
@@ -311,7 +322,7 @@ async function main(): Promise<void> {
                         { run }
                     )
                 );
-                await rm(out, { recursive: true, force: true });
+                await removeTree(out);
                 return collected;
             }
         ]);
