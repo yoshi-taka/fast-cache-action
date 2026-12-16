@@ -309,7 +309,6 @@ async function main(): Promise<void> {
             variants.push(restoreVariant("restore-flat", "restore-ours", oursFlatArchive));
         }
         variants.push(restoreVariant("restore-ours", "restore-ours", oursArchive));
-        variants.push(restoreVariant("restore-pipelined", "restore-pipelined", oursArchive));
         variants.push([
             "restore-tar+unzstd",
             async () => {
