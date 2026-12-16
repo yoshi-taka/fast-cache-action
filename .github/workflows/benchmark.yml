@@ -275,8 +275,8 @@ jobs:
             kind: go
           - repo: kubernetes/kubernetes
             kind: go
-          - repo: microsoft/vscode
-            kind: npm
+          - repo: prometheus/prometheus
+            kind: go
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
