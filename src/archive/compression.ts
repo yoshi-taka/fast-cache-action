@@ -167,7 +167,8 @@ export function zstdProcessAvailable(): boolean {
 export function createSaveCompressor(method: CompressionMethod): Transform {
     if (method !== CompressionMethod.Gzip && zstdProcessAvailable()) {
         const level = process.env["FAST_CACHE_ZSTD_LEVEL"] ?? "3";
-        return new ZstdProcessCompressor(["-q", `-${level}`, "-T0"]);
+        const threads = process.env["FAST_CACHE_ZSTD_THREADS"] ?? "0";
+        return new ZstdProcessCompressor(["-q", `-${level}`, `-T${threads}`]);
     }
     return createCompressor(method);
 }

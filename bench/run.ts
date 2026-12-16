@@ -296,6 +296,21 @@ async function main(): Promise<void> {
         );
         applyWorkerMetrics(saveHttp, httpMetrics, await readFile(httpMetrics, "utf8"));
         results.push(await collect("save-http (v2 upload)", saveHttp));
+        if (flag("sweep")) {
+            // zstd thread sweep on the same input. -T0 means "all cores".
+            for (const threads of ["0", "1", "2", "3", "4"]) {
+                const name = `save-http -T${threads}`;
+                const sweepMetrics = path.join(workdir, `save-http-T${threads}-${run}.jsonl`);
+                await writeFile(sweepMetrics, "");
+                const sweep = await runCommand(
+                    name,
+                    [process.execPath, "bench/worker.ts", "--mode", "save-http", "--workspace", fixture, "--archive", oursArchive, "--method", method, "--root", treeName],
+                    { env: { FAST_CACHE_METRICS_FILE: sweepMetrics, FAST_CACHE_ZSTD_THREADS: threads }, run }
+                );
+                applyWorkerMetrics(sweep, sweepMetrics, await readFile(sweepMetrics, "utf8"));
+                results.push(await collect(name, sweep));
+            }
+        }
 
         results.push(
             await collect(
