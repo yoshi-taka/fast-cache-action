@@ -67,6 +67,32 @@ async function saveOurs(workspace: string, archive: string, method: CompressionM
     }
 }
 
+async function tarOnly(workspace: string, archive: string): Promise<void> {
+    const roots = (await resolvePaths([arg("root", "tree")], workspace)).roots;
+    metrics.start("save.pack");
+    const stream = createWriteStream(archive, { highWaterMark: 1024 * 1024 });
+    let bytes = 0;
+    for await (const chunk of createArchiveStream({ workspace, roots })) {
+        bytes += chunk.byteLength;
+        if (!stream.write(chunk)) {
+            await new Promise<void>(resolve => stream.once("drain", resolve));
+        }
+    }
+    await new Promise<void>((resolve, reject) => stream.end(err => (err ? reject(err) : resolve())));
+    metrics.end("save.pack", { bytes });
+    metrics.setMeta("archiveBytes", bytes);
+}
+
+async function compressOnly(archive: string): Promise<void> {
+    metrics.start("save.pack");
+    let bytes = 0;
+    for await (const chunk of compressIterable(createReadStream(archive), CompressionMethod.ZstdWithoutLong)) {
+        bytes += chunk.byteLength;
+    }
+    metrics.end("save.pack", { bytes });
+    metrics.setMeta("compressedBytes", bytes);
+}
+
 async function restoreOurs(workspace: string, archive: string, format: "zstd" | "gzip", pipelined = false): Promise<void> {
     const destination = path.join(workspace, "out");
     await mkdir(destination, { recursive: true });
@@ -263,6 +289,12 @@ try {
             break;
         case "restore-framed":
             await restoreFramed(workspace, archive);
+            break;
+        case "tar-only":
+            await tarOnly(workspace, archive);
+            break;
+        case "compress-only":
+            await compressOnly(archive);
             break;
         case "restore-pipelined":
             await restoreOurs(workspace, archive, method === CompressionMethod.Gzip ? "gzip" : "zstd", true);

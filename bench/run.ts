@@ -239,6 +239,26 @@ async function main(): Promise<void> {
         );
         applyWorkerMetrics(oursSave, oursMetrics, await readFile(oursMetrics, "utf8"));
         results.push(await collect("save-ours", oursSave, oursArchive));
+        const rawTar = path.join(workdir, "raw.tar");
+        const tarOnlyMetrics = path.join(workdir, `tar-only-${run}.jsonl`);
+        await writeFile(tarOnlyMetrics, "");
+        const tarOnly = await runCommand(
+            "tar-only (walk+encode)",
+            [process.execPath, "bench/worker.ts", "--mode", "tar-only", "--workspace", fixture, "--archive", rawTar, "--root", treeName],
+            { env: { FAST_CACHE_METRICS_FILE: tarOnlyMetrics }, run }
+        );
+        applyWorkerMetrics(tarOnly, tarOnlyMetrics, await readFile(tarOnlyMetrics, "utf8"));
+        results.push(await collect("tar-only (walk+encode)", tarOnly, rawTar));
+        const compressOnlyMetrics = path.join(workdir, `compress-only-${run}.jsonl`);
+        await writeFile(compressOnlyMetrics, "");
+        const compressOnly = await runCommand(
+            "compress-only",
+            [process.execPath, "bench/worker.ts", "--mode", "compress-only", "--workspace", fixture, "--archive", rawTar, "--root", treeName],
+            { env: { FAST_CACHE_METRICS_FILE: compressOnlyMetrics }, run }
+        );
+        applyWorkerMetrics(compressOnly, compressOnlyMetrics, await readFile(compressOnlyMetrics, "utf8"));
+        results.push(await collect("compress-only", compressOnly));
+        await removeTree(rawTar);
         if (run === 0) {
             framedArchive = await isFramedArchive(oursArchive);
             if (framedArchive && method === "zstd") {
