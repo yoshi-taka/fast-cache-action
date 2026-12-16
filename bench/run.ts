@@ -210,6 +210,11 @@ async function main(): Promise<void> {
     const refArchive = path.join(workdir, "upstream.tzst");
     const oursFlatArchive = path.join(workdir, `ours-flat.${method === "gzip" ? "tgz" : "tzst"}`);
     let framedArchive: boolean | undefined;
+    const rawTar = path.join(workdir, "raw.tar");
+    await runCommand(
+        "raw-tar",
+        [process.execPath, "bench/worker.ts", "--mode", "tar-only", "--workspace", fixture, "--archive", rawTar, "--root", treeName, "--write"]
+    );
     const results: RunResult[] = [];
 
     for (let run = 0; run < runs; run++) {
@@ -239,16 +244,15 @@ async function main(): Promise<void> {
         );
         applyWorkerMetrics(oursSave, oursMetrics, await readFile(oursMetrics, "utf8"));
         results.push(await collect("save-ours", oursSave, oursArchive));
-        const rawTar = path.join(workdir, "raw.tar");
         const tarOnlyMetrics = path.join(workdir, `tar-only-${run}.jsonl`);
         await writeFile(tarOnlyMetrics, "");
         const tarOnly = await runCommand(
             "tar-only (walk+encode)",
-            [process.execPath, "bench/worker.ts", "--mode", "tar-only", "--workspace", fixture, "--archive", rawTar, "--root", treeName],
+            [process.execPath, "bench/worker.ts", "--mode", "tar-only", "--workspace", fixture, "--archive", path.join(workdir, "raw.tar"), "--root", treeName],
             { env: { FAST_CACHE_METRICS_FILE: tarOnlyMetrics }, run }
         );
         applyWorkerMetrics(tarOnly, tarOnlyMetrics, await readFile(tarOnlyMetrics, "utf8"));
-        results.push(await collect("tar-only (walk+encode)", tarOnly, rawTar));
+        results.push(await collect("tar-only (walk+encode)", tarOnly));
         const compressOnlyMetrics = path.join(workdir, `compress-only-${run}.jsonl`);
         await writeFile(compressOnlyMetrics, "");
         const compressOnly = await runCommand(
