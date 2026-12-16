@@ -1,9 +1,19 @@
 /**
- * L1 parser comparison: JS header parsing vs a native (TCC) scanner on the
- * same in-memory tar. No filesystem or network in the measured loop.
+ * L1 parser comparison on the same in-memory tar, with no filesystem or
+ * network in the measured loop.
+ *
+ * Variants and what they actually do:
+ *   js-min      zero-block check, header checksum, size decode, skip data
+ *   native-*    the same work in C (the only fair JS/native pair)
+ *   js-full     the production cost: parseHeader decodes every numeric field,
+ *               name/prefix/link/uname/gname strings and builds an entry
+ *
+ * The native loop does not handle PAX overrides, path handling or entry
+ * types. That belongs to L2; here it would make the pair inequivalent.
+ * Both loops return the entry count and it is checked to match.
  *
  * Usage: bun run bench:parse --tree <dir> [--runs 5]
- * The native variant is skipped where Bun's bundled TCC is unavailable.
+ * The TCC variant is skipped where Bun's bundled TCC is unavailable.
  */
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -188,13 +198,28 @@ function measure(name: string, fn: (data: Buffer) => number): void {
 }
 
 console.log(`tar: ${(tar.byteLength / 1024 / 1024).toFixed(1)} MiB, runs=${runs}`);
-measure("js-min", parseJsMin);
-measure("js-full", parseJsFull);
+const counts = new Map<string, number>();
+const record = (name: string, fn: (data: Buffer) => number): void => {
+    measure(name, data => {
+        const entries = fn(data);
+        counts.set(name, entries);
+        return entries;
+    });
+};
+record("js-min", parseJsMin);
+record("js-full", parseJsFull);
 if (nativeParse) {
-    measure("native-tcc", nativeParse);
+    record("native-min-tcc", nativeParse);
 } else {
-    console.log("native-tcc   skipped (bun:ffi cc unavailable on this platform)");
+    console.log("native-min-tcc skipped (bun:ffi cc unavailable on this platform)");
 }
 if (optimizedParse) {
-    measure("native-O2", optimizedParse);
+    record("native-min-O2", optimizedParse);
+}
+const distinct = new Set(counts.values());
+if (distinct.size > 1) {
+    console.error(`entry counts disagree: ${JSON.stringify([...counts])}`);
+    process.exitCode = 1;
+} else {
+    console.log(`entry counts agree: ${[...distinct][0]} (fair pair: js-min vs native-min-*)`);
 }
