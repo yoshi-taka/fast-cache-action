@@ -7,6 +7,7 @@
  *   bun run bench --workdir /tmp/fca-bench --runs 3
  */
 import { createReadStream } from "node:fs";
+import { createRequire } from "node:module";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 
@@ -32,6 +33,12 @@ function arg(name: string, fallback: string): string {
 function flag(name: string): boolean {
     return process.argv.includes(`--${name}`);
 }
+
+const require = createRequire(import.meta.url);
+const host = require("./race/host.cjs") as {
+    collectHost: (options?: { dir?: string }) => Record<string, unknown>;
+    formatHost: (host: Record<string, unknown>) => string;
+};
 
 const root = path.resolve(import.meta.dir, "..");
 const workdir = path.resolve(arg("workdir", path.join(Bun.env.TMPDIR ?? "/tmp", "fast-cache-bench")));
@@ -185,6 +192,8 @@ async function collect(name: string, result: RunResult, archive?: string): Promi
 
 async function main(): Promise<void> {
     await prepare();
+    const fingerprint = host.collectHost({ dir: workdir });
+    console.log(host.formatHost(fingerprint));
     const fixtureInfo = explicitTree
         ? { files: 0, bytes: 0 }
         : (JSON.parse(await readFile(path.join(fixture, "fixture.json"), "utf8")) as {
@@ -405,6 +414,8 @@ async function main(): Promise<void> {
 
     const report = {
         fixture: fixtureInfo,
+        tree: explicitTree ? treeRoot : undefined,
+        host: fingerprint,
         method,
         results: rows,
         raw: results
