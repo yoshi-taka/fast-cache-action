@@ -128,7 +128,13 @@ async function treeStats(dir: string): Promise<{ files: number; bytes: number; d
 type Variant = readonly [string, (dir: string) => string[]];
 const variants: Variant[] = [
     ["production", dir => [process.execPath, "bench/worker.ts", "--mode", "extract-only", "--workspace", dir, "--archive", rawTar]],
-    ...(haveNative ? ([["native", (dir: string) => [nativeBin, rawTar, dir]]] as Variant[]) : []),
+    ...(haveNative
+        ? ([
+              ["native-1", (dir: string) => [nativeBin, rawTar, dir, "1"]],
+              ["native-2", (dir: string) => [nativeBin, rawTar, dir, "2"]],
+              ["native-4", (dir: string) => [nativeBin, rawTar, dir, "4"]]
+          ] as Variant[])
+        : []),
     ["tar", dir => ["tar", "-xf", rawTar, "-C", dir]]
 ];
 
@@ -156,7 +162,7 @@ console.log(`\ntar ${(tarBytes / 1024 / 1024).toFixed(1)} MiB, runs=${runs}`);
 console.log("| fs | variant | wall ms | user ms | sys ms | files | MiB | digest |");
 console.log("|---|---|---:|---:|---:|---:|---:|---|");
 for (const target of targets) {
-    for (const variant of ["production", "native", "tar"]) {
+    for (const variant of ["production", "native-1", "native-2", "native-4", "tar"]) {
         const group = samples.filter(s => s.fs === target.name && s.variant === variant);
         if (group.length === 0) continue;
         console.log(

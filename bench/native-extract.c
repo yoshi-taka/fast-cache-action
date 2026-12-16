@@ -14,6 +14,7 @@
  * Build: cc -O2 -o native-extract native-extract.c
  */
 #include <errno.h>
+#include <pthread.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +35,83 @@ static long octal(const char *p, int n) {
         value = value * 8 + (c - '0');
     }
     return value;
+}
+
+/*
+ * Bounded single-producer ring. The producer writes the path directly into a
+ * free slot (it is the only writer of the tail) and publishes metadata after,
+ * so neither the path nor the payload is copied.
+ */
+#define RING_SLOTS 256
+
+struct job {
+    char path[MAX_PATH];
+    unsigned mode;
+    long mtime;
+    const char *data;
+    long size;
+};
+
+static struct job ring[RING_SLOTS];
+static int ring_head, ring_tail, ring_count;
+static pthread_mutex_t ring_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t ring_ready = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t ring_space = PTHREAD_COND_INITIALIZER;
+static int producers_done;
+static long worker_failures;
+
+static int write_job(const struct job *job) {
+    int out = open(job->path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, job->mode);
+    if (out < 0) return -1;
+    const char *p = job->data;
+    long left = job->size;
+    while (left > 0) {
+        ssize_t w = write(out, p, (size_t)left);
+        if (w <= 0) break;
+        p += w;
+        left -= w;
+    }
+    if (job->mode & 07000) fchmod(out, job->mode);
+    struct timespec ts[2];
+    ts[0].tv_sec = job->mtime; ts[0].tv_nsec = 0;
+    ts[1].tv_sec = job->mtime; ts[1].tv_nsec = 0;
+    futimens(out, ts);
+    close(out);
+    return left > 0 ? -1 : 0;
+}
+
+static void *worker_main(void *unused) {
+    (void)unused;
+    for (;;) {
+        pthread_mutex_lock(&ring_mu);
+        while (ring_count == 0 && !producers_done) pthread_cond_wait(&ring_ready, &ring_mu);
+        if (ring_count == 0 && producers_done) {
+            pthread_mutex_unlock(&ring_mu);
+            return NULL;
+        }
+        struct job job = ring[ring_head];
+        ring_head = (ring_head + 1) % RING_SLOTS;
+        ring_count--;
+        pthread_cond_signal(&ring_space);
+        pthread_mutex_unlock(&ring_mu);
+        if (write_job(&job)) __sync_fetch_and_add(&worker_failures, 1);
+    }
+}
+
+static struct job *reserve_slot(void) {
+    pthread_mutex_lock(&ring_mu);
+    while (ring_count == RING_SLOTS) pthread_cond_wait(&ring_space, &ring_mu);
+    struct job *slot = &ring[ring_tail];
+    pthread_mutex_unlock(&ring_mu);
+    return slot;
+}
+
+static void publish_slot(void) {
+    pthread_mutex_lock(&ring_mu);
+    ring_tail = (ring_tail + 1) % RING_SLOTS;
+    ring_count++;
+    pthread_cond_signal(&ring_ready);
+    pthread_mutex_unlock(&ring_mu);
 }
 
 struct dirmeta {
@@ -137,6 +215,13 @@ int main(int argc, char **argv) {
     char *data = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
     if (data == MAP_FAILED) { perror("mmap"); return 2; }
     const char *dest = argv[2];
+    int threads = argc > 3 ? atoi(argv[3]) : 1;
+    if (threads < 1) threads = 1;
+    pthread_t pool[64];
+    if (threads > 1) {
+        if (threads > 64) threads = 64;
+        for (int i = 0; i < threads; i++) pthread_create(&pool[i], NULL, worker_main, NULL);
+    }
     mode_t mask = umask(0);
     umask(mask);
 
@@ -236,31 +321,52 @@ int main(int argc, char **argv) {
         } else if (type == '0' || type == 0 || type == '7') {
             if (unsafe) { skipped++; }
             else {
-                snprintf(full, sizeof(full), "%s/%s", dest, effective_name);
-                if (make_parents(full)) { perror(full); return 4; }
-                int out = open(full, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
-                if (out < 0) {
-                    skipped++;
-                } else {
-                    const char *p = h + 512;
-                    long left = size;
-                    while (left > 0) {
-                        ssize_t w = write(out, p, (size_t)left);
-                        if (w <= 0) break;
-                        p += w;
-                        left -= w;
-                    }
-                    if (mode & 07000) fchmod(out, mode);
-                    apply_times(out, mtime);
-                    close(out);
+                if (threads > 1) {
+                    struct job *slot = reserve_slot();
+                    snprintf(slot->path, MAX_PATH, "%s/%s", dest, effective_name);
+                    if (make_parents(slot->path)) { perror(slot->path); return 4; }
+                    slot->mode = mode;
+                    slot->mtime = mtime;
+                    slot->data = h + 512;
+                    slot->size = size;
+                    publish_slot();
                     files++;
                     bytes += size;
+                } else {
+                    snprintf(full, sizeof(full), "%s/%s", dest, effective_name);
+                    if (make_parents(full)) { perror(full); return 4; }
+                    int out = open(full, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
+                    if (out < 0) {
+                        skipped++;
+                    } else {
+                        const char *p = h + 512;
+                        long left = size;
+                        while (left > 0) {
+                            ssize_t w = write(out, p, (size_t)left);
+                            if (w <= 0) break;
+                            p += w;
+                            left -= w;
+                        }
+                        if (mode & 07000) fchmod(out, mode);
+                        apply_times(out, mtime);
+                        close(out);
+                        files++;
+                        bytes += size;
+                    }
                 }
             }
         } else {
             skipped++;
         }
         offset += 512 + ((size + 511) / 512) * 512;
+    }
+
+    if (threads > 1) {
+        pthread_mutex_lock(&ring_mu);
+        producers_done = 1;
+        pthread_cond_broadcast(&ring_ready);
+        pthread_mutex_unlock(&ring_mu);
+        for (int i = 0; i < threads; i++) pthread_join(pool[i], NULL);
     }
 
     /* Children were recorded after their parents, so reverse order is safe. */
