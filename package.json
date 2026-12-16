@@ -13,7 +13,8 @@
     "typecheck": "bun check --no-script",
     "bench": "bun run bench/run.ts",
     "bench:fixture": "bun run bench/gen-fixture.ts",
-    "formal": "bash formal/run.sh"
+    "formal": "bash formal/run.sh",
+    "bench:parse": "bun run bench/parse-l1.ts"
   },
   "repository": {
     "type": "git",
