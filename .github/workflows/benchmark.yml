@@ -280,7 +280,7 @@ jobs:
           du -sh "$RUNNER_TEMP/gomodcache"
       - name: Benchmark the real repository cache
         run: |
-          bun run bench --             --workdir "$RUNNER_TEMP/real-bench"             --tree "$RUNNER_TEMP/gomodcache"             --runs 2
+          bun run bench --             --workdir "$RUNNER_TEMP/real-bench"             --tree "$RUNNER_TEMP/gomodcache"             --runs 5
       - uses: actions/upload-artifact@v4
         if: always()
         with:
