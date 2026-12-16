@@ -312,10 +312,11 @@ export class TarExtractor {
                 : undefined;
         this.noatimeSpawn = options.noatimeSpawn ?? defaultNoatimeSpawn;
         this.onDirectoryCreated = options.onDirectoryCreated;
-        // Leave CPU for parsing and decompression on smaller Linux runners.
+        // Eight hosted VMs put two and four writers at the same median and the
+        // old three was slower than both; two leaves CPU for parsing and
+        // decompression.
         const defaultWriteWorkers =
-            process.platform === "darwin" ? 4 : process.platform === "linux"
-                ? (process.arch === "x64" && typeof Bun !== "undefined" ? 3 : 2) : 0;
+            process.platform === "darwin" ? 4 : process.platform === "linux" ? 2 : 0;
         const writeWorkersEnv = process.env["FAST_CACHE_WRITE_WORKERS"];
         this.writeWorkersAuto = writeWorkersEnv === undefined || writeWorkersEnv === "auto";
         const writeWorkers = Math.max(
