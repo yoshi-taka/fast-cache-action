@@ -296,42 +296,11 @@ async function main(): Promise<void> {
         );
         applyWorkerMetrics(saveHttp, httpMetrics, await readFile(httpMetrics, "utf8"));
         results.push(await collect("save-http (v2 upload)", saveHttp));
-        if (flag("sweep")) {
-            // zstd thread sweep on the same input. -T0 means "all cores".
-            for (const threads of ["0", "1", "2", "3", "4"]) {
-                const name = `save-http -T${threads}`;
-                const sweepMetrics = path.join(workdir, `save-http-T${threads}-${run}.jsonl`);
-                await writeFile(sweepMetrics, "");
-                const sweep = await runCommand(
-                    name,
-                    [process.execPath, "bench/worker.ts", "--mode", "save-http", "--workspace", fixture, "--archive", oursArchive, "--method", method, "--root", treeName],
-                    { env: { FAST_CACHE_METRICS_FILE: sweepMetrics, FAST_CACHE_ZSTD_THREADS: threads }, run }
-                );
-                applyWorkerMetrics(sweep, sweepMetrics, await readFile(sweepMetrics, "utf8"));
-                results.push(await collect(name, sweep));
-            }
-        }
-
-        results.push(
-            await collect(
-                "save-tar+zstd",
-                await runCommand(
-                    "save-tar+zstd",
-                    timeWrapper(
-                        `rm -f '${path.join(workdir, "upstream-run.tzst")}'; tar --posix -cf - -C '${fixture}' -P --files-from '${path.join(workdir, "manifest.txt")}' | zstd -q -T0 -o '${path.join(workdir, "upstream-run.tzst")}'`
-                    ),
-                    { run }
-                ),
-                path.join(workdir, "upstream-run.tzst")
-            )
-        );
-
-        // Restore variants run in rotated order so page-cache warmth does not
-        // systematically favour one implementation.
         const restoreVariant = (
             name: string,
             mode: string,
-            archive: string
+            archive: string,
+            extraEnv: Record<string, string> = {}
         ): [string, () => Promise<RunResult>] => [
             name,
             async () => {
@@ -343,7 +312,7 @@ async function main(): Promise<void> {
                 const result = await runCommand(
                     name,
                     [process.execPath, "bench/worker.ts", "--mode", mode, "--workspace", out, "--archive", archive, "--method", method],
-                    { env: { FAST_CACHE_METRICS_FILE: metricsFile }, run }
+                    { env: { FAST_CACHE_METRICS_FILE: metricsFile, ...extraEnv }, run }
                 );
                 applyWorkerMetrics(result, metricsFile, await readFile(metricsFile, "utf8"));
                 const collected = await collect(name, result);
@@ -356,6 +325,17 @@ async function main(): Promise<void> {
             variants.push(restoreVariant("restore-flat", "restore-ours", oursFlatArchive));
         }
         variants.push(restoreVariant("restore-ours", "restore-ours", oursArchive));
+        if (flag("sweep")) {
+            // Write pool concurrency on the same input. "auto" is the
+            // platform default; explicit values override it.
+            for (const workers of ["1", "2", "4"]) {
+                variants.push(
+                    restoreVariant(`restore-ww${workers}`, "restore-ours", oursArchive, {
+                        FAST_CACHE_WRITE_WORKERS: workers
+                    })
+                );
+            }
+        }
         variants.push([
             "restore-tar+unzstd",
             async () => {
