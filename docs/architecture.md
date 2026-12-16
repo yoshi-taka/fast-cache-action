@@ -63,9 +63,9 @@ entry-aligned byte-range experiment was also removed (36.2 s versus 9.8 s).
 
 ### Inode table prefetch
 
-`FAST_CACHE_INODE_PREFETCH=1` opts into an experimental Linux x64 Bun
-optimization on GitHub-hosted runners. It targets first-time creation of
-large trees on the root ext4 filesystem. A lookup-only hit or miss never
+Inode prefetch runs by default on GitHub-hosted Linux x64 runners with Bun
+(`FAST_CACHE_INODE_PREFETCH=0` disables it). It targets first-time creation
+of large trees on the root ext4 filesystem. A lookup-only hit or miss never
 starts the helper. It is independent of `FAST_CACHE_NOATIME`.
 
 The extractor reports newly created literal cache roots and immediate
@@ -243,8 +243,9 @@ are low-risk to skip, but their saving is small compared with open/write/close.
   `utimesSync`. Larger files use async handles and are flushed every 4 MiB. A
   global 128 MiB budget applies backpressure to the decompressor.
   `FAST_CACHE_WRITE_WORKERS` overrides the count.
-- Linux: set `FAST_CACHE_NOATIME=1` on the restore step to reduce metadata
-  updates when the next step reads many small files. After creating a new
+- Linux: on GitHub-hosted runners no-atime marking is on by default
+  (`FAST_CACHE_NOATIME=0` disables it, `1` forces it elsewhere) to reduce
+  metadata updates when the next step reads many small files. After creating a new
   directory matching a literal cache path, the extractor tries
   `/usr/bin/chattr +A` before populating it (up to eight calls per restore).
   It skips pre-existing directories, glob prefixes, the workspace itself

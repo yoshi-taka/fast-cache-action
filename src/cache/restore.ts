@@ -64,9 +64,37 @@ export function noatimeRootsForPaths(paths: string[], workspace: string): string
     );
 }
 
-/** The same roots, but only when FAST_CACHE_NOATIME=1 opts in. */
-export function noatimeRootsFromEnv(paths: string[], workspace: string): string[] {
-    if (process.platform !== "linux" || process.env["FAST_CACHE_NOATIME"] !== "1") {
+/**
+ * True on a GitHub-hosted Linux runner. Both directory optimizations default
+ * to on there and stay off elsewhere; an explicit 0 always disables them.
+ */
+export function hostedLinuxRunner(
+    env: Record<string, string | undefined> = process.env,
+    platform: NodeJS.Platform = process.platform
+): boolean {
+    return (
+        platform === "linux" &&
+        env["GITHUB_ACTIONS"] === "true" &&
+        env["RUNNER_ENVIRONMENT"] === "github-hosted"
+    );
+}
+
+/**
+ * The no-atime roots. FAST_CACHE_NOATIME=1 forces them on, 0 turns them off,
+ * and unset means "on for a GitHub-hosted Linux runner".
+ */
+export function noatimeRootsFromEnv(
+    paths: string[],
+    workspace: string,
+    env: Record<string, string | undefined> = process.env,
+    platform: NodeJS.Platform = process.platform
+): string[] {
+    if (platform !== "linux") {
+        return [];
+    }
+    const setting = env["FAST_CACHE_NOATIME"];
+    const enabled = setting === "1" || (setting === undefined && hostedLinuxRunner(env, platform));
+    if (!enabled) {
         return [];
     }
     return noatimeRootsForPaths(paths, workspace);
@@ -365,9 +393,9 @@ export async function restoreCache(
     const workspace = workspacePath();
     const allowedRoots = allowedRootsForPatterns(paths, workspace);
     const noatimeRoots = noatimeRootsFromEnv(paths, workspace);
-    const prefetch = process.env["FAST_CACHE_INODE_PREFETCH"] === "1"
-        ? startInodePrefetch(noatimeRootsForPaths(paths, workspace))
-        : undefined;
+    // startInodePrefetch applies the hosted-runner gate itself and honors an
+    // explicit FAST_CACHE_INODE_PREFETCH=0.
+    const prefetch = startInodePrefetch(noatimeRootsForPaths(paths, workspace));
     const extractor = new TarExtractor({
         destination: workspace,
         allowedRoots,

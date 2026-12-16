@@ -19,7 +19,6 @@ afterEach(async () => {
 });
 
 const BASE_ENV = {
-    FAST_CACHE_INODE_PREFETCH: "1",
     GITHUB_ACTIONS: "true",
     RUNNER_ENVIRONMENT: "github-hosted"
 };
@@ -105,13 +104,13 @@ async function cacheRoot(): Promise<string> {
     return root;
 }
 
-test("enables only for an explicit opt-in on a GitHub-hosted Linux x64 Bun runner", async () => {
+test("is on by default for a GitHub-hosted Linux x64 Bun runner", async () => {
     const enabled = startInodePrefetch(["/cache"], hooks());
     expect(enabled).toBeDefined();
     expect(await enabled!.stop()).toBe(0);
 
     const cases: Array<[string, Partial<InodePrefetchHooks>]> = [
-        ["opt-in", { env: { ...BASE_ENV, FAST_CACHE_INODE_PREFETCH: "0" } }],
+        ["explicit off", { env: { ...BASE_ENV, FAST_CACHE_INODE_PREFETCH: "0" } }],
         ["github actions", { env: { ...BASE_ENV, GITHUB_ACTIONS: "false" } }],
         ["hosted runner", { env: { ...BASE_ENV, RUNNER_ENVIRONMENT: "self-hosted" } }],
         ["linux", { platform: "darwin" }],
@@ -121,6 +120,11 @@ test("enables only for an explicit opt-in on a GitHub-hosted Linux x64 Bun runne
     for (const [name, override] of cases) {
         expect(startInodePrefetch(["/cache"], hooks(override)), name).toBeUndefined();
     }
+});
+
+test("an explicit opt-in does not bypass the hosted-runner gate", () => {
+    const env = { ...BASE_ENV, RUNNER_ENVIRONMENT: "self-hosted", FAST_CACHE_INODE_PREFETCH: "1" };
+    expect(startInodePrefetch(["/cache"], hooks({ env }))).toBeUndefined();
 });
 
 test("spawns lazily for an exact root or immediate child and returns advised bytes", async () => {

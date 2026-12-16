@@ -105,14 +105,16 @@ The action keeps the public cache contract, not only the archive layout:
 
 ## Experimental and performance settings
 
-These are environment variables on the cache step. They are independent
-and off by default.
+These are environment variables on the cache step. They are independent.
+`FAST_CACHE_NOATIME` and `FAST_CACHE_INODE_PREFETCH` are on by default on
+GitHub-hosted Linux runners (the latter needs x64 and Bun); set them to `0`
+to disable.
 
 | Variable | Effect |
 | --- | --- |
 | `FAST_CACHE_DOWNLOAD_CONCURRENCY` | `2`, `4` or `8` requests HTTP byte ranges for HTTPS Azure Blob cache URLs on Linux with Bun. `2`/`4` use 4 MiB blocks, `8` uses 2 MiB blocks, with a 16 MiB window. Other values and hosts use one GET. |
-| `FAST_CACHE_NOATIME` | `1` applies `chattr +A` to new literal cache directories on Linux, so reads in the next step do not update access times. No mount or root access is needed. It does not speed up restore itself and is not for caches that use atime for eviction. |
-| `FAST_CACHE_INODE_PREFETCH` | `1` opts into non-interactive sudo for a bundled helper on GitHub-hosted Linux x64 runners with Bun. It advises the kernel to prefetch up to 112 MiB of ext4 inode tables read-only. It can increase disk traffic and page-cache use; restore continues if it is unavailable. |
+| `FAST_CACHE_NOATIME` | On Linux, applies `chattr +A` to new literal cache directories, so reads in the next step do not update access times. Default on for GitHub-hosted Linux runners; `1` forces it, `0` disables it. No mount or root access is needed. It does not speed up restore itself and is not for caches that use atime for eviction. |
+| `FAST_CACHE_INODE_PREFETCH` | On GitHub-hosted Linux x64 runners with Bun, runs a bundled helper through non-interactive sudo. It advises the kernel to prefetch up to 112 MiB of ext4 inode tables read-only. Default on there; `0` disables it. It can increase disk traffic and page-cache use; restore continues if it is unavailable. |
 | `FAST_CACHE_METRICS_FILE` | Write phase metrics to the given file. `FAST_CACHE_METRICS=1` or `RUNNER_DEBUG` also enables metrics output. |
 
 `FAST_CACHE_WRITE_WORKERS`, `FAST_CACHE_GC_EVERY`, `FAST_CACHE_PARALLEL_SAVE`,

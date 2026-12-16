@@ -136,20 +136,17 @@ test("no-atime roots are literal positive cache paths only", () => {
     ]);
 });
 
-test("no-atime opt-in is environment gated", () => {
-    const restoreEnv = captureEnv(["FAST_CACHE_NOATIME"]);
-    try {
-        delete process.env["FAST_CACHE_NOATIME"];
-        expect(noatimeRootsFromEnv(["tree"], "/work")).toEqual([]);
-        process.env["FAST_CACHE_NOATIME"] = "0";
-        expect(noatimeRootsFromEnv(["tree"], "/work")).toEqual([]);
-        process.env["FAST_CACHE_NOATIME"] = "1";
-        expect(noatimeRootsFromEnv(["tree"], "/work")).toEqual(
-            process.platform === "linux" ? [path.resolve("/work", "tree")] : []
-        );
-    } finally {
-        restoreEnv();
-    }
+test("no-atime defaults on for hosted Linux and honors explicit settings", () => {
+    const hosted = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" };
+    expect(noatimeRootsFromEnv(["tree"], "/work", hosted, "linux")).toEqual([path.resolve("/work", "tree")]);
+    expect(noatimeRootsFromEnv(["tree"], "/work", { ...hosted, FAST_CACHE_NOATIME: "0" }, "linux")).toEqual([]);
+    expect(
+        noatimeRootsFromEnv(["tree"], "/work", { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "self-hosted" }, "linux")
+    ).toEqual([]);
+    expect(noatimeRootsFromEnv(["tree"], "/work", hosted, "darwin")).toEqual([]);
+    expect(noatimeRootsFromEnv(["tree"], "/work", { ...hosted, FAST_CACHE_NOATIME: "1" }, "linux")).toEqual([
+        path.resolve("/work", "tree")
+    ]);
 });
 
 const linuxAttrTools =
