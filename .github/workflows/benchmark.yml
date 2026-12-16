@@ -156,17 +156,98 @@ jobs:
           find "$WORK/tree" -type f -print0 | xargs -0 cat > /dev/null
           echo "both $(( ($(date +%s%N) - start) / 1000000 ))" >> "$WORK/reads.txt"
 
+      - name: Both 2 - wipe
+        run: |
+          WORK="$RUNNER_TEMP/opt-bench"
+          rm -rf "$WORK/tree"
+      - name: Both 2 - restore
+        uses: ./restore
+        env:
+          FAST_CACHE_NOATIME: "1"
+          FAST_CACHE_INODE_PREFETCH: "1"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/opt-bench/both2.jsonl
+        with:
+          path: ${{ runner.temp }}/opt-bench/tree
+          key: restore-optimizations-${{ github.run_id }}
+      - name: Both 2 - read
+        run: |
+          WORK="$RUNNER_TEMP/opt-bench"
+          start=$(date +%s%N)
+          find "$WORK/tree" -type f -print0 | xargs -0 cat > /dev/null
+          echo "both $(( ($(date +%s%N) - start) / 1000000 ))" >> "$WORK/reads.txt"
+
+      - name: Inode prefetch 2 - wipe
+        run: |
+          WORK="$RUNNER_TEMP/opt-bench"
+          rm -rf "$WORK/tree"
+      - name: Inode prefetch 2 - restore
+        uses: ./restore
+        env:
+          FAST_CACHE_NOATIME: "0"
+          FAST_CACHE_INODE_PREFETCH: "1"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/opt-bench/prefetch2.jsonl
+        with:
+          path: ${{ runner.temp }}/opt-bench/tree
+          key: restore-optimizations-${{ github.run_id }}
+      - name: Inode prefetch 2 - read
+        run: |
+          WORK="$RUNNER_TEMP/opt-bench"
+          start=$(date +%s%N)
+          find "$WORK/tree" -type f -print0 | xargs -0 cat > /dev/null
+          echo "prefetch $(( ($(date +%s%N) - start) / 1000000 ))" >> "$WORK/reads.txt"
+
+      - name: No-atime 2 - wipe
+        run: |
+          WORK="$RUNNER_TEMP/opt-bench"
+          rm -rf "$WORK/tree"
+      - name: No-atime 2 - restore
+        uses: ./restore
+        env:
+          FAST_CACHE_NOATIME: "1"
+          FAST_CACHE_INODE_PREFETCH: "0"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/opt-bench/noatime2.jsonl
+        with:
+          path: ${{ runner.temp }}/opt-bench/tree
+          key: restore-optimizations-${{ github.run_id }}
+      - name: No-atime 2 - read
+        run: |
+          WORK="$RUNNER_TEMP/opt-bench"
+          start=$(date +%s%N)
+          find "$WORK/tree" -type f -print0 | xargs -0 cat > /dev/null
+          echo "noatime $(( ($(date +%s%N) - start) / 1000000 ))" >> "$WORK/reads.txt"
+
+      - name: Baseline 2 - wipe
+        run: |
+          WORK="$RUNNER_TEMP/opt-bench"
+          rm -rf "$WORK/tree"
+      - name: Baseline 2 - restore
+        uses: ./restore
+        env:
+          FAST_CACHE_NOATIME: "0"
+          FAST_CACHE_INODE_PREFETCH: "0"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/opt-bench/baseline2.jsonl
+        with:
+          path: ${{ runner.temp }}/opt-bench/tree
+          key: restore-optimizations-${{ github.run_id }}
+      - name: Baseline 2 - read
+        run: |
+          WORK="$RUNNER_TEMP/opt-bench"
+          start=$(date +%s%N)
+          find "$WORK/tree" -type f -print0 | xargs -0 cat > /dev/null
+          echo "baseline $(( ($(date +%s%N) - start) / 1000000 ))" >> "$WORK/reads.txt"
+
       - name: Summary
         run: |
           WORK="$RUNNER_TEMP/opt-bench"
+          median() { sort -n | awk '{a[NR]=$1} END { if (NR==0) print 0; else if (NR%2) print a[(NR+1)/2]; else print (a[NR/2]+a[NR/2+1])/2 }'; }
           {
-            echo "| variant | restore wall ms | read ms | noatimeRoots | inodePrefetchBytes |"
+            echo "| variant | restore wall ms (median) | read ms (median) | noatimeRoots | inodePrefetchBytes |"
             echo "|---|---:|---:|---:|---:|"
             for variant in baseline noatime prefetch both; do
-              wall=$(tail -1 "$WORK/$variant.jsonl" | jq -r '.wallMs | round')
-              roots=$(tail -1 "$WORK/$variant.jsonl" | jq -r '.meta.noatimeRoots // 0')
-              inode=$(tail -1 "$WORK/$variant.jsonl" | jq -r '.meta.inodePrefetchBytes // 0')
-              read=$(awk -v v="$variant" '$1 == v { print $2 }' "$WORK/reads.txt")
+              wall=$(cat "$WORK/$variant.jsonl" "$WORK/${variant}2.jsonl" | jq -r '.wallMs | round' | median)
+              roots=$(cat "$WORK/$variant.jsonl" "$WORK/${variant}2.jsonl" | jq -r '.meta.noatimeRoots // 0' | sort -n | tail -1)
+              inode=$(cat "$WORK/$variant.jsonl" "$WORK/${variant}2.jsonl" | jq -r '.meta.inodePrefetchBytes // 0' | sort -n | tail -1)
+              read=$(awk -v v="$variant" '$1 == v { print $2 }' "$WORK/reads.txt" | median)
               echo "| $variant | $wall | $read | $roots | $inode |"
             done
           } | tee -a "$GITHUB_STEP_SUMMARY"
