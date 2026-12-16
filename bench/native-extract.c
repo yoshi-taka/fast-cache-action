@@ -69,7 +69,11 @@ static int make_parents(char *path) {
 }
 
 static void apply_times(int fd, long mtime) {
-    long ts[4] = { mtime, 0, mtime, 0 };
+    struct timespec ts[2];
+    ts[0].tv_sec = mtime;
+    ts[0].tv_nsec = 0;
+    ts[1].tv_sec = mtime;
+    ts[1].tv_nsec = 0;
     futimens(fd, ts);
 }
 

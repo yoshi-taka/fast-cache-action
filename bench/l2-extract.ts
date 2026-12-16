@@ -84,12 +84,14 @@ function timed(command: string[], cwd: string): Promise<Timing> {
                 return;
             }
             const cpu = /([\d.]+)\s+user\s+([\d.]+)\s+sys/i.exec(stderr);
+            const linuxUser = /User time \(seconds\):\s*([\d.]+)/i.exec(stderr);
+            const linuxSys = /System time \(seconds\):\s*([\d.]+)/i.exec(stderr);
             const macRss = /(\d+)\s+maximum resident set size/i.exec(stderr);
             const linuxRss = /Maximum resident set size \(kbytes\):\s*(\d+)/i.exec(stderr);
             resolve({
                 wall,
-                user: cpu ? Number(cpu[1]) * 1000 : 0,
-                sys: cpu ? Number(cpu[2]) * 1000 : 0,
+                user: cpu ? Number(cpu[1]) * 1000 : linuxUser ? Number(linuxUser[1]) * 1000 : 0,
+                sys: cpu ? Number(cpu[2]) * 1000 : linuxSys ? Number(linuxSys[1]) * 1000 : 0,
                 rss: macRss ? Number(macRss[1]) : linuxRss ? Number(linuxRss[1]) * 1024 : 0
             });
         });
