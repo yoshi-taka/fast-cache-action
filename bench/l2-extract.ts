@@ -14,7 +14,7 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, readdir, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, readlink, rm, stat } from "node:fs/promises";
 import * as path from "node:path";
 
 import { resolvePaths } from "../src/archive/paths";
@@ -103,6 +103,7 @@ async function treeStats(dir: string): Promise<{ files: number; bytes: number; d
     let files = 0;
     let bytes = 0;
     const hash = createHash("sha256");
+    const inodes = new Map<string, string[]>();
     const walk = async (current: string): Promise<void> => {
         for (const name of (await readdir(current)).sort()) {
             const item = path.join(current, name);
@@ -112,16 +113,23 @@ async function treeStats(dir: string): Promise<{ files: number; bytes: number; d
                 hash.update(`d:${rel}:${info.mode & 0o7777}\n`);
                 await walk(item);
             } else if (info.isSymbolicLink()) {
-                hash.update(`l:${rel}\n`);
+                hash.update(`l:${rel}:${await readlink(item)}\n`);
             } else if (info.isFile()) {
                 files++;
                 bytes += info.size;
+                if (info.nlink > 1) {
+                    const key = `${info.dev}:${info.ino}`;
+                    inodes.set(key, [...(inodes.get(key) ?? []), rel]);
+                }
                 hash.update(`f:${rel}:${info.mode & 0o7777}:${Math.floor(info.mtimeMs / 1000)}:${info.size}:`);
                 hash.update(await readFile(item));
             }
         }
     };
     await walk(dir);
+    for (const members of [...inodes.values()].sort()) {
+        hash.update(`h:${[...members].sort().join("+")}\n`);
+    }
     return { files, bytes, digest: hash.digest("hex").slice(0, 12) };
 }
 
