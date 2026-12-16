@@ -304,7 +304,11 @@ jobs:
             GOMODCACHE="$WORK/cache" go mod download
           else
             cd "$WORK/repo"
-            npm_config_cache="$WORK/cache" npm ci --ignore-scripts --no-audit --no-fund
+            if [ -f package-lock.json ]; then
+              npm_config_cache="$WORK/cache" npm ci --ignore-scripts --no-audit --no-fund
+            else
+              npm_config_cache="$WORK/cache" npm install --ignore-scripts --no-audit --no-fund
+            fi
           fi
           du -sm "$WORK/cache" | cut -f1 > "$WORK/size.txt"
           find "$WORK/cache" -type f | wc -l > "$WORK/files.txt"
