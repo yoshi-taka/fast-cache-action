@@ -221,6 +221,8 @@ async function main(): Promise<void> {
                 fixture,
                 "--archive",
                 oursArchive,
+                "--root",
+                treeName,
                 "--method",
                 method
             ],
@@ -237,7 +239,7 @@ async function main(): Promise<void> {
                 await writeFile(flatMetrics, "");
                 await runCommand(
                     "save-ours-flat",
-                    [process.execPath, "bench/worker.ts", "--mode", "save-ours", "--workspace", fixture, "--archive", oursFlatArchive, "--method", method],
+                    [process.execPath, "bench/worker.ts", "--mode", "save-ours", "--workspace", fixture, "--archive", oursFlatArchive, "--root", treeName, "--method", method],
                     { env: { FAST_CACHE_METRICS_FILE: flatMetrics, FAST_CACHE_PARALLEL_SAVE: "0" } }
                 );
             }

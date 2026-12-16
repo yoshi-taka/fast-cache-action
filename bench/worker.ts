@@ -46,8 +46,8 @@ async function writeAll(iterable: AsyncIterable<Uint8Array>, file: string): Prom
     return bytes;
 }
 
-async function saveOurs(workspace: string, archive: string, method: CompressionMethod): Promise<void> {
-    const roots = (await resolvePaths(["tree"], workspace)).roots;
+async function saveOurs(workspace: string, archive: string, method: CompressionMethod, rootName: string): Promise<void> {
+    const roots = (await resolvePaths([rootName], workspace)).roots;
     metrics.start("save.pack");
     const options = { workspace, roots };
     const framed = createFramedArchiveStream(options, method);
@@ -256,7 +256,7 @@ metrics.begin();
 try {
     switch (mode) {
         case "save-ours":
-            await saveOurs(workspace, archive, method);
+            await saveOurs(workspace, archive, method, arg("root", "tree"));
             break;
         case "restore-ours":
             await restoreOurs(workspace, archive, method === CompressionMethod.Gzip ? "gzip" : "zstd");
