@@ -154,7 +154,7 @@ async function restoreFramed(workspace: string, archive: string): Promise<void> 
     metrics.setMeta("files", stats.files);
 }
 
-async function saveHttp(workspace: string): Promise<void> {
+async function saveHttp(workspace: string, rootName: string): Promise<void> {
     const base = () => `http://127.0.0.1:${server.port}`;
     const server = Bun.serve({
         port: 0,
@@ -180,7 +180,7 @@ async function saveHttp(workspace: string): Promise<void> {
     process.env["ACTIONS_RESULTS_URL"] = base();
     process.env["ACTIONS_RUNTIME_TOKEN"] = "bench";
     try {
-        await saveCache(["tree"], `bench-${Date.now()}`);
+        await saveCache([rootName], `bench-${Date.now()}`);
     } finally {
         server.stop(true);
     }
@@ -271,7 +271,7 @@ try {
             await downloadOurs(workspace, archive, method === CompressionMethod.Gzip ? "gzip" : "zstd");
             break;
         case "save-http":
-            await saveHttp(workspace);
+            await saveHttp(workspace, arg("root", "tree"));
             break;
         default:
             throw new Error(`unknown mode ${mode}`);

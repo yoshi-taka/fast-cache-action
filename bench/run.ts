@@ -6,10 +6,12 @@
  *   bun run bench:fixture --files 200000 --out /tmp/fca-bench
  *   bun run bench --workdir /tmp/fca-bench --runs 3
  */
+import { createReadStream } from "node:fs";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 
 import { resolvePaths } from "../src/archive/paths";
+import { isSkippableMagic } from "../src/archive/framed";
 
 interface RunResult {
     name: string;
@@ -34,8 +36,10 @@ function flag(name: string): boolean {
 const root = path.resolve(import.meta.dir, "..");
 const workdir = path.resolve(arg("workdir", path.join(Bun.env.TMPDIR ?? "/tmp", "fast-cache-bench")));
 const runs = parseInt(arg("runs", "3"), 10);
-const fixture = path.join(workdir, "fixture");
-const tree = path.join(fixture, "tree");
+const explicitTree = arg("tree", "");
+const treeRoot = explicitTree ? path.resolve(explicitTree) : path.join(workdir, "fixture", "tree");
+const fixture = path.dirname(treeRoot);
+const treeName = path.basename(treeRoot);
 const method = arg("method", "zstd");
 
 async function runCommand(
@@ -103,9 +107,17 @@ function timeWrapper(script: string): string[] {
     return process.platform === "darwin" ? [time, "-l", "bash", "-c", script] : [time, "-v", "bash", "-c", script];
 }
 
+async function isFramedArchive(archive: string): Promise<boolean> {
+    const chunks: Buffer[] = [];
+    for await (const chunk of createReadStream(archive, { start: 0, end: 3 })) {
+        chunks.push(chunk as Buffer);
+    }
+    return isSkippableMagic(Buffer.concat(chunks));
+}
+
 async function prepare(): Promise<void> {
     await mkdir(workdir, { recursive: true });
-    if (!(await Bun.file(path.join(fixture, "fixture.json")).exists())) {
+    if (!explicitTree && !(await Bun.file(path.join(fixture, "fixture.json")).exists())) {
         console.log("generating fixture...");
         const proc = Bun.spawn(
             [process.execPath, "bench/gen-fixture.ts", "--out", fixture, "--files", arg("files", "120000")],
@@ -116,7 +128,7 @@ async function prepare(): Promise<void> {
             throw new Error("fixture generation failed");
         }
     }
-    const resolved = await resolvePaths(["tree"], fixture);
+    const resolved = await resolvePaths([treeName], fixture);
     const manifest = path.join(workdir, "manifest.txt");
     await writeFile(manifest, resolved.names.join("\n"));
     const refArchive = path.join(workdir, "upstream.tzst");
@@ -162,28 +174,22 @@ async function collect(name: string, result: RunResult, archive?: string): Promi
 
 async function main(): Promise<void> {
     await prepare();
-    const fixtureInfo = JSON.parse(await readFile(path.join(fixture, "fixture.json"), "utf8")) as {
-        files: number;
-        bytes: number;
-    };
+    const fixtureInfo = explicitTree
+        ? { files: 0, bytes: 0 }
+        : (JSON.parse(await readFile(path.join(fixture, "fixture.json"), "utf8")) as {
+              files: number;
+              bytes: number;
+          });
     console.log(
-        `fixture: ${fixtureInfo.files} files, ${(fixtureInfo.bytes / 1024 / 1024).toFixed(1)} MiB`
+        explicitTree
+            ? `tree: ${treeRoot}`
+            : `fixture: ${fixtureInfo.files} files, ${(fixtureInfo.bytes / 1024 / 1024).toFixed(1)} MiB`
     );
 
     const oursArchive = path.join(workdir, `ours.${method === "gzip" ? "tgz" : "tzst"}`);
     const refArchive = path.join(workdir, "upstream.tzst");
     const oursFlatArchive = path.join(workdir, `ours-flat.${method === "gzip" ? "tgz" : "tzst"}`);
-    if (method === "zstd") {
-        // Same tree and content as oursArchive, but one unframed zstd stream,
-        // so the restore variants can be compared on identical input.
-        const flatMetrics = path.join(workdir, "ours-flat-save.jsonl");
-        await writeFile(flatMetrics, "");
-        await runCommand(
-            "save-ours-flat",
-            [process.execPath, "bench/worker.ts", "--mode", "save-ours", "--workspace", fixture, "--archive", oursFlatArchive, "--method", method],
-            { env: { FAST_CACHE_METRICS_FILE: flatMetrics, FAST_CACHE_PARALLEL_SAVE: "0" } }
-        );
-    }
+    let framedArchive: boolean | undefined;
     const results: RunResult[] = [];
 
     for (let run = 0; run < runs; run++) {
@@ -211,6 +217,20 @@ async function main(): Promise<void> {
         );
         applyWorkerMetrics(oursSave, oursMetrics, await readFile(oursMetrics, "utf8"));
         results.push(await collect("save-ours", oursSave, oursArchive));
+        if (run === 0) {
+            framedArchive = await isFramedArchive(oursArchive);
+            if (framedArchive && method === "zstd") {
+                // Same tree and content, but one unframed zstd stream, so the
+                // restore variants can be compared on identical input.
+                const flatMetrics = path.join(workdir, "ours-flat-save.jsonl");
+                await writeFile(flatMetrics, "");
+                await runCommand(
+                    "save-ours-flat",
+                    [process.execPath, "bench/worker.ts", "--mode", "save-ours", "--workspace", fixture, "--archive", oursFlatArchive, "--method", method],
+                    { env: { FAST_CACHE_METRICS_FILE: flatMetrics, FAST_CACHE_PARALLEL_SAVE: "0" } }
+                );
+            }
+        }
         const httpMetrics = path.join(workdir, `save-http-${run}.jsonl`);
         await writeFile(httpMetrics, "");
         const saveHttp = await runCommand(
@@ -222,6 +242,8 @@ async function main(): Promise<void> {
                 "save-http",
                 "--workspace",
                 fixture,
+                "--root",
+                treeName,
                 "--archive",
                 oursArchive
             ],
@@ -264,32 +286,36 @@ async function main(): Promise<void> {
                     { env: { FAST_CACHE_METRICS_FILE: metricsFile }, run }
                 );
                 applyWorkerMetrics(result, metricsFile, await readFile(metricsFile, "utf8"));
-                return collect(name, result);
+                const collected = await collect(name, result);
+                await rm(out, { recursive: true, force: true });
+                return collected;
             }
         ];
-        const flatArchive = method === "zstd" ? oursFlatArchive : oursArchive;
-        const variants: Array<[string, () => Promise<RunResult>]> = [
-            restoreVariant("restore-flat", "restore-ours", flatArchive),
-            restoreVariant("restore-ours", "restore-ours", oursArchive),
-            restoreVariant("restore-pipelined", "restore-pipelined", oursArchive),
-            [
-                "restore-tar+unzstd",
-                async () => {
-                    const out = path.join(workdir, `extract-tar-${run}`);
-                    await rm(out, { recursive: true, force: true });
-                    await mkdir(out, { recursive: true });
-                    return collect(
+        const variants: Array<[string, () => Promise<RunResult>]> = [];
+        if (framedArchive && method === "zstd") {
+            variants.push(restoreVariant("restore-flat", "restore-ours", oursFlatArchive));
+        }
+        variants.push(restoreVariant("restore-ours", "restore-ours", oursArchive));
+        variants.push(restoreVariant("restore-pipelined", "restore-pipelined", oursArchive));
+        variants.push([
+            "restore-tar+unzstd",
+            async () => {
+                const out = path.join(workdir, `extract-tar-${run}`);
+                await rm(out, { recursive: true, force: true });
+                await mkdir(out, { recursive: true });
+                const collected = collect(
+                    "restore-tar+unzstd",
+                    await runCommand(
                         "restore-tar+unzstd",
-                        await runCommand(
-                            "restore-tar+unzstd",
-                            timeWrapper(restoreTarCommand(refArchive, out)),
-                            { run }
-                        )
-                    );
-                }
-            ]
-        ];
-        if (method === "zstd") {
+                        timeWrapper(restoreTarCommand(refArchive, out)),
+                        { run }
+                    )
+                );
+                await rm(out, { recursive: true, force: true });
+                return collected;
+            }
+        ]);
+        if (framedArchive && method === "zstd") {
             variants.push(restoreVariant("restore-framed", "restore-framed", oursArchive));
         }
         for (const [, measure] of run % 2 === 0 ? variants : [...variants].reverse()) {

@@ -8,6 +8,8 @@ upstream `actions/cache` through the real cache service on one VM.
 ```sh
 bun run bench:fixture --files 300000 --out /tmp/fast-cache-bench/fixture
 bun run bench -- --workdir /tmp/fast-cache-bench --files 300000 --runs 3 --strict
+# or any real tree, e.g. a Go module cache:
+bun run bench -- --workdir /tmp/real-bench --tree ~/go/pkg/mod --runs 2
 ```
 
 Each measured process is isolated. `results.json` contains per-run wall time,

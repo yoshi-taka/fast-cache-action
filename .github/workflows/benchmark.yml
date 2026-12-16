@@ -258,6 +258,36 @@ jobs:
           path: ${{ runner.temp }}/opt-bench/*.jsonl
           if-no-files-found: ignore
 
+  # Runs the same bench matrix on a real repository's dependency cache
+  # instead of the generated fixture. The tree is passed with --tree.
+  benchmark-real-repository:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: bun install --frozen-lockfile
+      - name: Prepare a real repository cache
+        run: |
+          git clone --depth 1 https://github.com/etcd-io/etcd "$RUNNER_TEMP/etcd"
+          cd "$RUNNER_TEMP/etcd"
+          GOMODCACHE="$RUNNER_TEMP/gomodcache" go mod download
+          du -sh "$RUNNER_TEMP/gomodcache"
+      - name: Benchmark the real repository cache
+        run: |
+          bun run bench --             --workdir "$RUNNER_TEMP/real-bench"             --tree "$RUNNER_TEMP/gomodcache"             --runs 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark-real-repository
+          path: ${{ runner.temp }}/real-bench/results.json
+          if-no-files-found: ignore
+
   benchmark:
     strategy:
       fail-fast: false
