@@ -160,12 +160,14 @@ export interface CompressedArchiveStats {
 export async function* compressIterable(
     source: AsyncIterable<Uint8Array>,
     method: CompressionMethod,
-    onUncompressed?: (bytes: number) => void
+    onUncompressed?: (bytes: number) => void,
+    compressorFactory: (method: CompressionMethod) => Transform = createCompressor
 ): AsyncGenerator<Uint8Array> {
-    const compressor = createCompressor(method);
+    const compressor = compressorFactory(method);
     const chunks: Uint8Array[] = [];
     let wake: (() => void) | undefined;
     let ended = false;
+    let writeDone = false;
     let failure: Error | undefined;
     compressor.on("data", (chunk: Buffer) => {
         chunks.push(chunk);
@@ -177,6 +179,12 @@ export async function* compressIterable(
         wake?.();
     });
     compressor.on("end", () => {
+        // A readable side that ends while the producer is still writing loses
+        // the rest of the archive (multithreaded zstd did this in CI). Never
+        // finalize a truncated cache silently.
+        if (!writeDone && !failure) {
+            failure = new Error("compression stream ended before the input was fully written");
+        }
         ended = true;
         wake?.();
     });
@@ -200,6 +208,7 @@ export async function* compressIterable(
                 }
                 compressWriteMs += performance.now() - writeStart;
             }
+            writeDone = true;
             compressor.end();
             metrics.setMeta("compressSourceWaitMs", sourceWaitMs);
             metrics.setMeta("compressWriteMs", compressWriteMs);
