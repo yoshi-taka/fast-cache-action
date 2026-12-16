@@ -51,6 +51,85 @@ permissions:
   contents: read
 
 jobs:
+  # Measures the two restore-side directory optimizations on a real hosted
+  # Linux runner by restoring the same 120k-file tree four ways (2 rounds,
+  # rotated order) and timing both the restore and a full read afterwards.
+  restore-optimizations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Create the fixture
+        run: bun bench/gen-fixture.ts --files 120000 --out "$RUNNER_TEMP/opt-bench"
+      - name: Seed the cache
+        uses: ./save
+        with:
+          path: ${{ runner.temp }}/opt-bench/tree
+          key: restore-optimizations-${{ github.run_id }}
+      - name: Measure noatime and inode prefetch
+        shell: bash
+        env:
+          KEY: restore-optimizations-${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/opt-bench"
+          target="$work/out"
+          metrics="$work/metrics.json"
+          results="$work/variants.tsv"
+          : > "$results"
+          for round in 1 2; do
+            if [ "$round" = 1 ]; then variants="baseline noatime prefetch both"; else variants="both prefetch noatime baseline"; fi
+            for variant in $variants; do
+              noatime=0; prefetch=0
+              case "$variant" in
+                noatime) noatime=1 ;;
+                prefetch) prefetch=1 ;;
+                both) noatime=1; prefetch=1 ;;
+              esac
+              rm -rf "$target" "$metrics"
+              : > "$work/step-output"; : > "$work/step-state"
+              start=$(date +%s%N)
+              INPUT_PATH="$target" INPUT_KEY="$KEY" \
+              FAST_CACHE_NOATIME="$noatime" FAST_CACHE_INODE_PREFETCH="$prefetch" \
+              FAST_CACHE_METRICS_FILE="$metrics" \
+              GITHUB_OUTPUT="$work/step-output" GITHUB_STATE="$work/step-state" \
+                bun dist/bun/index.js restore > /dev/null
+              restore_ms=$(( ($(date +%s%N) - start) / 1000000 ))
+              start=$(date +%s%N)
+              find "$target" -type f -print0 | xargs -0 cat > /dev/null
+              read_ms=$(( ($(date +%s%N) - start) / 1000000 ))
+              noatime_roots=$(jq -r '.meta.noatimeRoots // 0' "$metrics" 2>/dev/null || echo 0)
+              inode_bytes=$(jq -r '.meta.inodePrefetchBytes // 0' "$metrics" 2>/dev/null || echo 0)
+              printf '%s\t%s\t%s\t%s\t%s\n' "$variant" "$restore_ms" "$read_ms" "$noatime_roots" "$inode_bytes" >> "$results"
+            done
+          done
+          python3 - "$results" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import statistics, sys
+          rows = [line.split("\t") for line in open(sys.argv[1]) if line.strip()]
+          by = {}
+          for variant, restore, read, roots, inode in rows:
+              by.setdefault(variant, []).append((int(restore), int(read), int(roots), int(inode)))
+          print("| variant | restore ms (median) | read ms (median) | noatimeRoots | inodePrefetchBytes |")
+          print("|---|---:|---:|---:|---:|")
+          for variant in ["baseline", "noatime", "prefetch", "both"]:
+              values = by.get(variant, [])
+              if not values:
+                  continue
+              print(f"| {variant} | {statistics.median(v[0] for v in values)} | {statistics.median(v[1] for v in values)} | "
+                    f"{max(v[2] for v in values)} | {max(v[3] for v in values)} |")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: restore-optimizations
+          path: ${{ runner.temp }}/opt-bench/variants.tsv
+          if-no-files-found: ignore
+
   benchmark:
     strategy:
       fail-fast: false
