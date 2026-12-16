@@ -78,7 +78,7 @@ jobs:
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/opt-bench"
-          target="$work/out"
+          target="$work/tree"
           metrics="$work/metrics.json"
           results="$work/variants.tsv"
           : > "$results"
@@ -94,12 +94,20 @@ jobs:
               rm -rf "$target" "$metrics"
               : > "$work/step-output"; : > "$work/step-state"
               start=$(date +%s%N)
-              INPUT_PATH="$target" INPUT_KEY="$KEY" \
-              FAST_CACHE_NOATIME="$noatime" FAST_CACHE_INODE_PREFETCH="$prefetch" \
-              FAST_CACHE_METRICS_FILE="$metrics" \
-              GITHUB_OUTPUT="$work/step-output" GITHUB_STATE="$work/step-state" \
-                bun dist/bun/index.js restore > /dev/null
+              if ! INPUT_PATH="$target" INPUT_KEY="$KEY" \
+                FAST_CACHE_NOATIME="$noatime" FAST_CACHE_INODE_PREFETCH="$prefetch" \
+                FAST_CACHE_METRICS_FILE="$metrics" \
+                GITHUB_OUTPUT="$work/step-output" GITHUB_STATE="$work/step-state" \
+                  bun dist/bun/index.js restore > "$work/restore.log" 2>&1; then
+                cat "$work/restore.log"
+                exit 1
+              fi
               restore_ms=$(( ($(date +%s%N) - start) / 1000000 ))
+              if ! grep -q '^cache-hit=true' "$work/step-output"; then
+                cat "$work/restore.log" "$work/step-output"
+                echo "restore did not hit for $variant" >&2
+                exit 1
+              fi
               start=$(date +%s%N)
               find "$target" -type f -print0 | xargs -0 cat > /dev/null
               read_ms=$(( ($(date +%s%N) - start) / 1000000 ))
