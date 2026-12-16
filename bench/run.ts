@@ -326,6 +326,10 @@ async function main(): Promise<void> {
         }
         variants.push(restoreVariant("restore-ours", "restore-ours", oursArchive));
         if (flag("sweep")) {
+            // A/A control: identical configuration under two labels, run
+            // next to each other. The paired difference is the noise floor.
+            variants.push(restoreVariant("restore-aa1", "restore-ours", oursArchive));
+            variants.push(restoreVariant("restore-aa2", "restore-ours", oursArchive));
             // Write pool concurrency on the same input. "auto" is the
             // platform default; explicit values override it.
             for (const workers of ["1", "2", "3", "4"]) {
