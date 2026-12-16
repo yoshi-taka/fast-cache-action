@@ -52,11 +52,16 @@ permissions:
 
 jobs:
   # Measures the two restore-side directory optimizations on a real hosted
-  # Linux runner by restoring the same 120k-file tree four ways (2 rounds,
-  # rotated order) and timing both the restore and a full read afterwards.
+  # Linux runner: four restores of the same 120k-file tree (each into a fresh
+  # directory) plus a full read after each. The action writes metrics with its
+  # own wall time; the read is timed by bash. One sample per variant, so treat
+  # small differences as noise.
   restore-optimizations:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      KEY: restore-optimizations-${{ github.run_id }}
+      WORK: ${{ runner.temp }}/opt-bench
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -65,81 +70,99 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run build
       - name: Create the fixture
-        run: bun bench/gen-fixture.ts --files 120000 --out "$RUNNER_TEMP/opt-bench"
+        run: bun bench/gen-fixture.ts --files 120000 --out "$WORK"
       - name: Seed the cache
         uses: ./save
-        env:
-          ACTIONS_CACHE_SERVICE_V2: "true"
         with:
           path: ${{ runner.temp }}/opt-bench/tree
           key: restore-optimizations-${{ github.run_id }}
-      - name: Measure noatime and inode prefetch
-        shell: bash
+
+      - name: Baseline - wipe
+        run: rm -rf "$WORK/tree"
+      - name: Baseline - restore
+        uses: ./restore
         env:
-          KEY: restore-optimizations-${{ github.run_id }}
-          ACTIONS_CACHE_SERVICE_V2: "true"
+          FAST_CACHE_NOATIME: "0"
+          FAST_CACHE_INODE_PREFETCH: "0"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/opt-bench/baseline.jsonl
+        with:
+          path: ${{ runner.temp }}/opt-bench/tree
+          key: restore-optimizations-${{ github.run_id }}
+      - name: Baseline - read
         run: |
-          set -euo pipefail
-          env | grep -E '^ACTIONS_(RESULTS|CACHE|RUNTIME)' | sed 's/=.*/=<set>/' || true
-          work="$RUNNER_TEMP/opt-bench"
-          target="$work/tree"
-          metrics="$work/metrics.json"
-          results="$work/variants.tsv"
-          : > "$results"
-          for round in 1 2; do
-            if [ "$round" = 1 ]; then variants="baseline noatime prefetch both"; else variants="both prefetch noatime baseline"; fi
-            for variant in $variants; do
-              noatime=0; prefetch=0
-              case "$variant" in
-                noatime) noatime=1 ;;
-                prefetch) prefetch=1 ;;
-                both) noatime=1; prefetch=1 ;;
-              esac
-              rm -rf "$target" "$metrics"
-              : > "$work/step-output"; : > "$work/step-state"
-              start=$(date +%s%N)
-              if ! INPUT_PATH="$target" INPUT_KEY="$KEY" \
-                FAST_CACHE_NOATIME="$noatime" FAST_CACHE_INODE_PREFETCH="$prefetch" \
-                FAST_CACHE_METRICS_FILE="$metrics" \
-                GITHUB_OUTPUT="$work/step-output" GITHUB_STATE="$work/step-state" \
-                  bun dist/bun/index.js restore > "$work/restore.log" 2>&1; then
-                cat "$work/restore.log"
-                exit 1
-              fi
-              restore_ms=$(( ($(date +%s%N) - start) / 1000000 ))
-              if ! grep -q '^cache-hit=true' "$work/step-output"; then
-                cat "$work/restore.log" "$work/step-output"
-                echo "restore did not hit for $variant" >&2
-                exit 1
-              fi
-              start=$(date +%s%N)
-              find "$target" -type f -print0 | xargs -0 cat > /dev/null
-              read_ms=$(( ($(date +%s%N) - start) / 1000000 ))
-              noatime_roots=$(jq -r '.meta.noatimeRoots // 0' "$metrics" 2>/dev/null || echo 0)
-              inode_bytes=$(jq -r '.meta.inodePrefetchBytes // 0' "$metrics" 2>/dev/null || echo 0)
-              printf '%s\t%s\t%s\t%s\t%s\n' "$variant" "$restore_ms" "$read_ms" "$noatime_roots" "$inode_bytes" >> "$results"
+          start=$(date +%s%N)
+          find "$WORK/tree" -type f -print0 | xargs -0 cat > /dev/null
+          echo "baseline $(( ($(date +%s%N) - start) / 1000000 ))" >> "$WORK/reads.txt"
+
+      - name: No-atime - wipe
+        run: rm -rf "$WORK/tree"
+      - name: No-atime - restore
+        uses: ./restore
+        env:
+          FAST_CACHE_NOATIME: "1"
+          FAST_CACHE_INODE_PREFETCH: "0"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/opt-bench/noatime.jsonl
+        with:
+          path: ${{ runner.temp }}/opt-bench/tree
+          key: restore-optimizations-${{ github.run_id }}
+      - name: No-atime - read
+        run: |
+          start=$(date +%s%N)
+          find "$WORK/tree" -type f -print0 | xargs -0 cat > /dev/null
+          echo "noatime $(( ($(date +%s%N) - start) / 1000000 ))" >> "$WORK/reads.txt"
+
+      - name: Inode prefetch - wipe
+        run: rm -rf "$WORK/tree"
+      - name: Inode prefetch - restore
+        uses: ./restore
+        env:
+          FAST_CACHE_NOATIME: "0"
+          FAST_CACHE_INODE_PREFETCH: "1"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/opt-bench/prefetch.jsonl
+        with:
+          path: ${{ runner.temp }}/opt-bench/tree
+          key: restore-optimizations-${{ github.run_id }}
+      - name: Inode prefetch - read
+        run: |
+          start=$(date +%s%N)
+          find "$WORK/tree" -type f -print0 | xargs -0 cat > /dev/null
+          echo "prefetch $(( ($(date +%s%N) - start) / 1000000 ))" >> "$WORK/reads.txt"
+
+      - name: Both - wipe
+        run: rm -rf "$WORK/tree"
+      - name: Both - restore
+        uses: ./restore
+        env:
+          FAST_CACHE_NOATIME: "1"
+          FAST_CACHE_INODE_PREFETCH: "1"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/opt-bench/both.jsonl
+        with:
+          path: ${{ runner.temp }}/opt-bench/tree
+          key: restore-optimizations-${{ github.run_id }}
+      - name: Both - read
+        run: |
+          start=$(date +%s%N)
+          find "$WORK/tree" -type f -print0 | xargs -0 cat > /dev/null
+          echo "both $(( ($(date +%s%N) - start) / 1000000 ))" >> "$WORK/reads.txt"
+
+      - name: Summary
+        run: |
+          {
+            echo "| variant | restore wall ms | read ms | noatimeRoots | inodePrefetchBytes |"
+            echo "|---|---:|---:|---:|---:|"
+            for variant in baseline noatime prefetch both; do
+              wall=$(tail -1 "$WORK/$variant.jsonl" | jq -r '.wallMs | round')
+              roots=$(tail -1 "$WORK/$variant.jsonl" | jq -r '.meta.noatimeRoots // 0')
+              inode=$(tail -1 "$WORK/$variant.jsonl" | jq -r '.meta.inodePrefetchBytes // 0')
+              read=$(awk -v v="$variant" '$1 == v { print $2 }' "$WORK/reads.txt")
+              echo "| $variant | $wall | $read | $roots | $inode |"
             done
-          done
-          python3 - "$results" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
-          import statistics, sys
-          rows = [line.split("\t") for line in open(sys.argv[1]) if line.strip()]
-          by = {}
-          for variant, restore, read, roots, inode in rows:
-              by.setdefault(variant, []).append((int(restore), int(read), int(roots), int(inode)))
-          print("| variant | restore ms (median) | read ms (median) | noatimeRoots | inodePrefetchBytes |")
-          print("|---|---:|---:|---:|---:|")
-          for variant in ["baseline", "noatime", "prefetch", "both"]:
-              values = by.get(variant, [])
-              if not values:
-                  continue
-              print(f"| {variant} | {statistics.median(v[0] for v in values)} | {statistics.median(v[1] for v in values)} | "
-                    f"{max(v[2] for v in values)} | {max(v[3] for v in values)} |")
-          PY
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: restore-optimizations
-          path: ${{ runner.temp }}/opt-bench/variants.tsv
+          path: ${{ runner.temp }}/opt-bench/*.jsonl
           if-no-files-found: ignore
 
   benchmark:
