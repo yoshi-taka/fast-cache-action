@@ -102,6 +102,21 @@ async function compressOnly(archive: string): Promise<void> {
     metrics.setMeta("compressedBytes", bytes);
 }
 
+/** Production extractor fed by an uncompressed tar, for L2 comparisons. */
+async function extractOnly(workspace: string, archive: string): Promise<void> {
+    const extractor = new TarExtractor({
+        destination: workspace,
+        concurrency: parseInt(Bun.env["FAST_CACHE_EXTRACT_CONCURRENCY"] ?? "64", 10)
+    });
+    const source = createReadStream(archive, { highWaterMark: 1024 * 1024 });
+    for await (const chunk of source) {
+        await extractor.write(chunk);
+    }
+    const stats = await extractor.finish();
+    metrics.setMeta("entries", stats.entries);
+    metrics.setMeta("files", stats.files);
+}
+
 async function restoreOurs(workspace: string, archive: string, format: "zstd" | "gzip", pipelined = false): Promise<void> {
     const destination = path.join(workspace, "out");
     await mkdir(destination, { recursive: true });
@@ -298,6 +313,9 @@ try {
             break;
         case "restore-framed":
             await restoreFramed(workspace, archive);
+            break;
+        case "extract-only":
+            await extractOnly(workspace, archive);
             break;
         case "tar-only":
             await tarOnly(workspace, archive, process.argv.includes("--write"));

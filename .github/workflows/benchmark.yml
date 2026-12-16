@@ -358,6 +358,9 @@ jobs:
             --files "${{ github.event.inputs.files || matrix.files }}" \
             --runs "${{ github.event.inputs.runs || '3' }}" \
             --strict
+      - name: Extraction L2 (native prototype)
+        if: runner.os == 'Linux'
+        run: bun run bench:l2 -- --tree "$RUNNER_TEMP/fast-cache-bench/fixture/tree" --out "$RUNNER_TEMP/l2" --runs 2
       - name: Write job summary
         if: always()
         run: |

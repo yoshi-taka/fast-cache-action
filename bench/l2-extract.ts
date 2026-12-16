@@ -1,0 +1,157 @@
+/**
+ * L2 extraction comparison on an uncompressed tar of a real tree.
+ *
+ * Variants, all writing the same archive into a fresh directory:
+ *   production  current TarExtractor through bench/worker.ts extract-only
+ *   native      fused native prototype (bench/native-extract.c, cc -O2)
+ *   tar         GNU/BSD tar -xf
+ *
+ * Runs on a normal ext4/APFS directory and, when available, tmpfs. Every
+ * command runs through /usr/bin/time so user/sys CPU and peak RSS are
+ * recorded next to wall time.
+ *
+ * Usage: bun run bench:l2 --tree <dir> --out <workdir> [--runs 2]
+ */
+import { spawn, spawnSync } from "node:child_process";
+import { lstat, mkdir, readdir, rm, stat } from "node:fs/promises";
+import * as path from "node:path";
+
+import { resolvePaths } from "../src/archive/paths";
+import { createArchiveStream } from "../src/archive/writer";
+
+function arg(name: string, fallback: string): string {
+    const index = process.argv.indexOf(`--${name}`);
+    return index >= 0 ? process.argv[index + 1] : fallback;
+}
+
+const root = path.resolve(import.meta.dir, "..");
+const tree = path.resolve(arg("tree", "."));
+const out = path.resolve(arg("out", path.join(process.env["TMPDIR"] ?? "/tmp", "fast-cache-l2")));
+const runs = parseInt(arg("runs", "2"), 10);
+
+await mkdir(out, { recursive: true });
+
+// ---- raw tar of the tree ----
+const workspace = path.dirname(tree);
+const { roots } = await resolvePaths([path.basename(tree)], workspace);
+const rawTar = path.join(out, "raw.tar");
+{
+    const stream = Bun.file(rawTar).writer();
+    for await (const chunk of createArchiveStream({ workspace, roots })) {
+        stream.write(chunk);
+    }
+    await stream.end();
+}
+const tarBytes = (await stat(rawTar)).size;
+
+// ---- native prototype ----
+const nativeBin = path.join(out, "native-extract");
+const compiled = spawnSync("cc", ["-O2", "-o", nativeBin, "bench/native-extract.c"], {
+    cwd: root,
+    encoding: "utf8"
+});
+const haveNative = compiled.status === 0;
+if (!haveNative) {
+    console.log(`native skipped: cc failed: ${(compiled.stderr ?? "").trim().split("\n").slice(-1)[0]}`);
+}
+
+// ---- filesystems ----
+interface FsTarget { name: string; root: string }
+const targets: FsTarget[] = [{ name: "work", root: path.join(out, "fs") }];
+if (process.platform === "linux" && spawnSync("test", ["-w", "/dev/shm"]).status === 0) {
+    targets.push({ name: "tmpfs", root: path.join("/dev/shm", `fast-cache-l2-${process.pid}`) });
+}
+
+interface Timing { wall: number; user: number; sys: number; rss: number }
+interface Sample extends Timing { variant: string; fs: string; run: number; files: number; bytes: number }
+const samples: Sample[] = [];
+
+function timed(command: string[], cwd: string): Promise<Timing> {
+    const started = performance.now();
+    const time = process.platform === "darwin" ? ["/usr/bin/time", "-l"] : ["/usr/bin/time", "-v"];
+    const child = spawn(time[0], [...time.slice(1), command[0], ...command.slice(1)], {
+        cwd,
+        stdio: ["ignore", "ignore", "pipe"]
+    });
+    let stderr = "";
+    child.stderr.on("data", chunk => (stderr += chunk));
+    return new Promise((resolve, reject) => {
+        child.on("error", reject);
+        child.on("exit", exitCode => {
+            const wall = performance.now() - started;
+            if (exitCode !== 0) {
+                reject(new Error(`${command.join(" ")} exited ${exitCode}\n${stderr.slice(-2000)}`));
+                return;
+            }
+            const cpu = /([\d.]+)\s+user\s+([\d.]+)\s+sys/i.exec(stderr);
+            const macRss = /(\d+)\s+maximum resident set size/i.exec(stderr);
+            const linuxRss = /Maximum resident set size \(kbytes\):\s*(\d+)/i.exec(stderr);
+            resolve({
+                wall,
+                user: cpu ? Number(cpu[1]) * 1000 : 0,
+                sys: cpu ? Number(cpu[2]) * 1000 : 0,
+                rss: macRss ? Number(macRss[1]) : linuxRss ? Number(linuxRss[1]) * 1024 : 0
+            });
+        });
+    });
+}
+
+async function treeStats(dir: string): Promise<{ files: number; bytes: number }> {
+    let files = 0;
+    let bytes = 0;
+    const walk = async (current: string): Promise<void> => {
+        for (const name of await readdir(current)) {
+            const item = path.join(current, name);
+            const info = await lstat(item);
+            if (info.isDirectory()) {
+                await walk(item);
+            } else if (info.isFile()) {
+                files++;
+                bytes += info.size;
+            }
+        }
+    };
+    await walk(dir);
+    return { files, bytes };
+}
+
+type Variant = readonly [string, (dir: string) => string[]];
+const variants: Variant[] = [
+    ["production", dir => [process.execPath, "bench/worker.ts", "--mode", "extract-only", "--workspace", dir, "--archive", rawTar]],
+    ...(haveNative ? ([["native", (dir: string) => [nativeBin, rawTar, dir]]] as Variant[]) : []),
+    ["tar", dir => ["tar", "-xf", rawTar, "-C", dir]]
+];
+
+for (let run = 0; run < runs; run++) {
+    const order = run % 2 === 0 ? variants : [...variants].reverse();
+    for (const target of targets) {
+        await rm(target.root, { recursive: true, force: true });
+        for (const [variant, command] of order) {
+            const dir = path.join(target.root, `${variant}-${run}`);
+            await mkdir(dir, { recursive: true });
+            const timing = await timed(command(dir), root);
+            const stats = await treeStats(dir);
+            samples.push({ variant, fs: target.name, run, ...timing, ...stats });
+            await rm(dir, { recursive: true, force: true });
+        }
+        await rm(target.root, { recursive: true, force: true });
+    }
+}
+
+const median = (values: number[]): number => {
+    const sorted = [...values].sort((a, b) => a - b);
+    return sorted[Math.floor(sorted.length / 2)];
+};
+console.log(`\ntar ${(tarBytes / 1024 / 1024).toFixed(1)} MiB, runs=${runs}`);
+console.log("| fs | variant | wall ms | user ms | sys ms | peak RSS MiB | files | MiB |");
+console.log("|---|---|---:|---:|---:|---:|---:|---:|");
+for (const target of targets) {
+    for (const variant of ["production", "native", "tar"]) {
+        const group = samples.filter(s => s.fs === target.name && s.variant === variant);
+        if (group.length === 0) continue;
+        console.log(
+            `| ${target.name} | ${variant} | ${median(group.map(s => s.wall)).toFixed(0)} | ${median(group.map(s => s.user)).toFixed(0)} | ${median(group.map(s => s.sys)).toFixed(0)} | ${(median(group.map(s => s.rss)) / 1048576).toFixed(0)} | ${median(group.map(s => s.files))} | ${(median(group.map(s => s.bytes)) / 1048576).toFixed(0)} |`
+        );
+    }
+}
+await Bun.write(path.join(out, "samples.json"), JSON.stringify(samples, null, 2));

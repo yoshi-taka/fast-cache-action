@@ -14,7 +14,8 @@
     "bench": "bun run bench/run.ts",
     "bench:fixture": "bun run bench/gen-fixture.ts",
     "formal": "bash formal/run.sh",
-    "bench:parse": "bun run bench/parse-l1.ts"
+    "bench:parse": "bun run bench/parse-l1.ts",
+    "bench:l2": "bun run bench/l2-extract.ts"
   },
   "repository": {
     "type": "git",
