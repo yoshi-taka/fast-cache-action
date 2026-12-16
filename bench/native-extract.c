@@ -57,13 +57,61 @@ static void record_dir(const char *path, unsigned mode, long mtime) {
     dir_count++;
 }
 
+/*
+ * Bounded set of directories already created in this run. Without it every
+ * file re-issues mkdir() for every ancestor and eats EEXIST, which dominated
+ * system time in the first L2 measurement.
+ */
+#define DIR_SLOTS (1 << 17)
+static char *dir_table[DIR_SLOTS];
+
+static unsigned str_hash(const char *s) {
+    unsigned h = 2166136261u;
+    while (*s) {
+        h ^= (unsigned char)*s++;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static int dir_seen(const char *path) {
+    unsigned slot = str_hash(path) & (DIR_SLOTS - 1);
+    for (int i = 0; i < DIR_SLOTS; i++) {
+        char *entry = dir_table[(slot + i) & (DIR_SLOTS - 1)];
+        if (!entry) return 0;
+        if (strcmp(entry, path) == 0) return 1;
+    }
+    return 0;
+}
+
+static void dir_remember(const char *path) {
+    unsigned slot = str_hash(path) & (DIR_SLOTS - 1);
+    for (int i = 0; i < DIR_SLOTS; i++) {
+        char **entry = &dir_table[(slot + i) & (DIR_SLOTS - 1)];
+        if (!*entry) {
+            *entry = strdup(path);
+            return;
+        }
+        if (strcmp(*entry, path) == 0) return;
+    }
+    /* Table full: stop remembering, correctness is kept by mkdir/EEXIST. */
+}
+
+static int ensure_dir(const char *path) {
+    if (dir_seen(path)) return 0;
+    if (mkdir(path, 0777) && errno != EEXIST) return -1;
+    dir_remember(path);
+    return 0;
+}
+
 /* Create every component of path except the last one. */
 static int make_parents(char *path) {
     for (char *s = path + 1; *s; s++) {
         if (*s != '/') continue;
         *s = 0;
-        if (mkdir(path, 0777) && errno != EEXIST) return -1;
+        int status = ensure_dir(path);
         *s = '/';
+        if (status) return status;
     }
     return 0;
 }
@@ -126,7 +174,7 @@ int main(int argc, char **argv) {
                 /* Drop a trailing slash for mkdir. */
                 size_t len = strlen(full);
                 while (len > 1 && full[len - 1] == '/') full[--len] = 0;
-                if (mkdir(full, 0777) && errno != EEXIST) { perror(full); return 4; }
+                if (ensure_dir(full)) { perror(full); return 4; }
                 record_dir(full, mode, mtime);
                 directories++;
             }
