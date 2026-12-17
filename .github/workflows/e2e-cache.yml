@@ -119,6 +119,7 @@ jobs:
           cc -O2 -pthread -DHAVE_ZSTD -o bin/linux-x64/fast-cache-stream bench/native-stream.c -lzstd
       - name: Create a fixture large enough to time
         run: |
+          mkdir -p fixtures
           bun bench/gen-fixture.ts --files 50000 --out "$RUNNER_TEMP/fx"
           mv "$RUNNER_TEMP/fx/tree" fixtures/tree
           bun bench/gen-fixture.ts --files 50000 --out "$RUNNER_TEMP/fx2"
