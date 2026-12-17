@@ -45,8 +45,9 @@ function actionRoot(): string {
 }
 
 /**
- * Experimental opt-in extraction path: stream the archive into the native
- * streaming engine instead of the JS parser and write pool.
+ * Native extraction path: stream the archive into the native streaming
+ * engine instead of the JS parser and write pool. Used by default on Linux
+ * x64 when the binary exists; FAST_CACHE_NATIVE_STREAM=0 falls back.
  */
 async function feedNativeStream(
     binary: string,
@@ -475,7 +476,7 @@ export async function restoreCache(
             process.env["FAST_CACHE_NATIVE_STREAM_BIN"] ??
             path.join(actionRoot(), "bin", `${process.platform}-${process.arch}`, "fast-cache-stream");
         if (
-            process.env["FAST_CACHE_NATIVE_STREAM"] === "1" &&
+            process.env["FAST_CACHE_NATIVE_STREAM"] !== "0" &&
             process.platform === "linux" &&
             format !== "gzip" &&
             existsSync(nativeBinary)
