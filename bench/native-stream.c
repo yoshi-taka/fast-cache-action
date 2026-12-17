@@ -119,51 +119,91 @@ static void defer_link(const char *path, const char *target) {
 }
 
 /* ---- fixed segment input ---- */
-#define SEG_COUNT 64
+#define SEG_COUNT 128
 #define SEG_SIZE (256 * 1024)
 
 /*
  * Fixed segment pool. The parser holds one reference on every queued
- * segment; a dispatched job holds one more per segment it references, so a
+ * segment; a dispatched batch holds one more per segment it references, so a
  * segment returns to the pool only after both are done with it.
+ *
+ * The free list is a tagged Treiber stack: the low 8 bits hold a segment
+ * index (0xff = empty) and the upper bits a tag that changes on every
+ * operation, so ABA cannot recycle a stale next pointer. Writers release
+ * concurrently; only the parser acquires.
  */
 struct segment { char data[SEG_SIZE]; size_t len, read; int refs; };
 static struct segment segments[SEG_COUNT];
-static int free_list[SEG_COUNT], free_top;
+static unsigned long free_top;
+static unsigned seg_next[SEG_COUNT];
 static int queue[SEG_COUNT], q_head, q_tail, q_count;
 static int input_eof;
+static int pool_waiters;
+static long stat_pushes, stat_cas_failures, stat_pool_waits;
 static pthread_mutex_t pool_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t pool_free = PTHREAD_COND_INITIALIZER;
 
+static int pop_free(void) {
+    unsigned long old = free_top;
+    for (;;) {
+        int index = (int)(old & 0xff);
+        if (index == 0xff) return -1;
+        unsigned long next = (((old >> 8) + 1UL) << 8) | (unsigned long)seg_next[index];
+        if (__sync_bool_compare_and_swap(&free_top, old, next)) return index;
+        __sync_fetch_and_add(&stat_cas_failures, 1);
+        old = free_top;
+    }
+}
+
+static void push_free(int index) {
+    unsigned long old = free_top;
+    for (;;) {
+        seg_next[index] = (int)(old & 0xff);
+        unsigned long next = (((old >> 8) + 1UL) << 8) | (unsigned long)index;
+        if (__sync_bool_compare_and_swap(&free_top, old, next)) {
+            __sync_fetch_and_add(&stat_pushes, 1);
+            return;
+        }
+        __sync_fetch_and_add(&stat_cas_failures, 1);
+        old = free_top;
+    }
+}
+
 static void pool_init(void) {
-    for (int i = 0; i < SEG_COUNT; i++) free_list[i] = SEG_COUNT - 1 - i;
-    free_top = SEG_COUNT;
+    for (int i = 0; i < SEG_COUNT; i++) seg_next[i] = i + 1;
+    seg_next[SEG_COUNT - 1] = 0xff;
+    free_top = 0; /* tag 0, index 0 */
 }
 
 static int acquire_segment(void) {
-    pthread_mutex_lock(&pool_mu);
-    while (free_top == 0) pthread_cond_wait(&pool_free, &pool_mu);
-    int index = free_list[--free_top];
-#ifdef DEBUG_REFS
-    if (segments[index].refs != 0) { fprintf(stderr, "ACQUIRE DIRTY seg=%d refs=%d\n", index, segments[index].refs); abort(); }
-#endif
+    int index = pop_free();
+    if (index < 0) {
+        pthread_mutex_lock(&pool_mu);
+        pool_waiters++;
+        while ((index = pop_free()) < 0) {
+            __sync_fetch_and_add(&stat_pool_waits, 1);
+            pthread_cond_wait(&pool_free, &pool_mu);
+        }
+        pool_waiters--;
+        pthread_mutex_unlock(&pool_mu);
+    }
     segments[index].refs = 1; /* parser reference */
-    pthread_mutex_unlock(&pool_mu);
     return index;
 }
 
 static void release_segment(int index) {
-    /* The parser increments chunk references atomically, so the decrement
-     * must be atomic too; the free list stays mutex-protected. */
+    /* Increments are atomic, so the decrement must be atomic too. */
     int remaining = __sync_sub_and_fetch(&segments[index].refs, 1);
 #ifdef DEBUG_REFS
     if (remaining < 0) { fprintf(stderr, "RELEASE UNDERFLOW seg=%d refs=%d\n", index, remaining); abort(); }
 #endif
     if (remaining == 0) {
-        pthread_mutex_lock(&pool_mu);
-        free_list[free_top++] = index;
-        pthread_cond_signal(&pool_free);
-        pthread_mutex_unlock(&pool_mu);
+        push_free(index);
+        if (__sync_fetch_and_add(&pool_waiters, 0) > 0) {
+            pthread_mutex_lock(&pool_mu);
+            pthread_cond_signal(&pool_free);
+            pthread_mutex_unlock(&pool_mu);
+        }
     }
 }
 
@@ -396,7 +436,7 @@ static void apply_times(int fd, long mtime) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s <dest> (tar on stdin)\\n", argv[0]);
+        fprintf(stderr, "usage: %s <dest> (tar on stdin)\n", argv[0]);
         return 2;
     }
     const char *dest = argv[1];
@@ -434,7 +474,7 @@ int main(int argc, char **argv) {
         }
         if (!nonzero) break;
         if ((unsigned long)octal(h + 148, 8) != sum) {
-            fprintf(stderr, "checksum mismatch\\n");
+            fprintf(stderr, "checksum mismatch\n");
             return 3;
         }
         long header_size = octal(h + 124, 12);
@@ -459,7 +499,7 @@ int main(int argc, char **argv) {
         if (type == 'x' || type == 'g' || type == 'L' || type == 'K') {
             long padded = ((header_size + 511) / 512) * 512;
             if (header_size >= (long)sizeof(meta_scratch)) {
-                fprintf(stderr, "metadata entry too large: %ld\\n", header_size);
+                fprintf(stderr, "metadata entry too large: %ld\n", header_size);
                 return 3;
             }
             if (ensure(header_size) < header_size) return 3;
@@ -662,7 +702,7 @@ int main(int argc, char **argv) {
         }
         pending_count = kept;
     }
-    if (pending_count > 0) { fprintf(stderr, "unresolved hardlinks: %ld\\n", pending_count); return 5; }
+    if (pending_count > 0) { fprintf(stderr, "unresolved hardlinks: %ld\n", pending_count); return 5; }
 
     for (long i = dir_count - 1; i >= 0; i--) {
         int d = open(dirs[i].path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -672,7 +712,8 @@ int main(int argc, char **argv) {
             close(d);
         }
     }
-    printf("files=%ld dirs=%ld symlinks=%ld hardlinks=%ld skipped=%ld bytes=%ld\\n",
-           files, directories, symlinks, hardlinks, skipped, bytes);
+    printf("files=%ld dirs=%ld symlinks=%ld hardlinks=%ld skipped=%ld bytes=%ld zero_copy=%ld batches=%ld entries_batched=%ld\n",
+           files, directories, symlinks, hardlinks, skipped, bytes, zero_copy_bytes, batches_published, entries_published);
+    printf("pool_pushes=%ld cas_failures=%ld pool_waits=%ld\n", stat_pushes, stat_cas_failures, stat_pool_waits);
     return batch_failures ? 6 : 0;
 }
