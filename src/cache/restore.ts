@@ -6,6 +6,7 @@
  * the second read that upstream's tar pipeline performs.
  */
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -471,15 +472,22 @@ export async function restoreCache(
             throw new Error("Downloaded cache archive is empty");
         }
         if (process.env["FAST_CACHE_DOWNLOAD_ONLY"] === "1") {
+            const hashing = process.env["FAST_CACHE_DOWNLOAD_HASH"] === "1";
+            const hash = hashing ? createHash("sha256") : undefined;
             let bytes = stream.first.byteLength;
+            hash?.update(stream.first);
             for await (const chunk of stream.rest) {
                 bytes += chunk.byteLength;
+                hash?.update(chunk);
             }
             if (stream.contentLength !== undefined && bytes !== stream.contentLength) {
                 throw new Error(`Incomplete download. Expected ${stream.contentLength} bytes, got ${bytes}`);
             }
             metrics.setMeta("downloadOnlyBytes", bytes);
             core.info(`Downloaded ${bytes} bytes (download only)`);
+            if (hash) {
+                core.info(`Download sha256: ${hash.digest("hex")}`);
+            }
             return entry.cacheKey;
         }
         const format = detectArchiveFormat(stream.first);

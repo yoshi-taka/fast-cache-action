@@ -344,7 +344,10 @@ test("range policy: explicit 2/4/8 on Linux Bun, Azure HTTPS hosts only", () => 
     expect(parseDownloadConcurrency("2")).toBe(2);
     expect(parseDownloadConcurrency("4")).toBe(4);
     expect(parseDownloadConcurrency("8")).toBe(8);
-    expect(parseDownloadConcurrency("3")).toBe(1);
+    expect(parseDownloadConcurrency("3")).toBe(3);
+    expect(parseDownloadConcurrency("16")).toBe(16);
+    expect(parseDownloadConcurrency("32")).toBe(32);
+    expect(parseDownloadConcurrency("33")).toBe(1);
     expect(parseDownloadConcurrency("nope")).toBe(1);
     expect(rangeBlockBytes(8)).toBe(2 * 1024 * 1024);
     expect(rangeBlockBytes(4)).toBe(4 * 1024 * 1024);

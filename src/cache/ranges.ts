@@ -15,8 +15,7 @@ import { hostedLinuxRunner } from "./config";
 const MiB = 1024 * 1024;
 /** Requested plus buffered payload is capped at this. */
 const MaxWindowBytes = 16 * MiB;
-const MaxConcurrency = 8;
-const AllowedConcurrency = new Set(["2", "4", "8"]);
+const MaxConcurrency = 32;
 
 export interface RangeOptions {
     concurrency?: number;
@@ -50,11 +49,17 @@ function parseContentRange(value: string | null): ContentRange {
 
 /** 8 workers use 2 MiB blocks; 2 and 4 use 4 MiB, keeping at most 16 MiB in flight. */
 export function rangeBlockBytes(concurrency: number): number {
-    return concurrency >= MaxConcurrency ? 2 * MiB : 4 * MiB;
+    const configured = Number(process.env["FAST_CACHE_RANGE_BLOCK_BYTES"]);
+    if (Number.isInteger(configured) && configured >= 64 * 1024 && configured <= 128 * MiB) {
+        return configured;
+    }
+    return concurrency >= 8 ? 2 * MiB : 4 * MiB;
 }
 
 export function parseDownloadConcurrency(raw: string | undefined): number {
-    return raw !== undefined && AllowedConcurrency.has(raw) ? Number(raw) : 1;
+    if (raw === undefined) return 1;
+    const value = Number(raw);
+    return Number.isInteger(value) && value >= 1 && value <= MaxConcurrency ? value : 1;
 }
 
 /**
@@ -116,7 +121,13 @@ function fetchRange(
 export async function openRanges(url: string, options: RangeOptions = {}): Promise<DownloadStream> {
     const idleTimeoutMs = options.idleTimeoutMs ?? 30_000;
     const concurrency = Math.min(MaxConcurrency, Math.max(1, Math.floor(options.concurrency ?? 1)));
-    const blockBytes = Math.min(MaxWindowBytes, Math.max(1, Math.floor(options.blockBytes ?? rangeBlockBytes(concurrency))));
+    const blockBytes = Math.max(1, Math.floor(options.blockBytes ?? rangeBlockBytes(concurrency)));
+    const windowBytes = (() => {
+        const configured = Number(process.env["FAST_CACHE_RANGE_WINDOW_BYTES"]);
+        return Number.isInteger(configured) && configured >= blockBytes && configured <= 1024 * MiB
+            ? configured
+            : MaxWindowBytes;
+    })();
 
     const controller = new AbortController();
     const onAbort = () => controller.abort();
@@ -174,7 +185,7 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
     const totalBlocks = Math.ceil(total / blockBytes);
     const window = Math.max(
         1,
-        Math.min(concurrency, totalBlocks, Math.floor(MaxWindowBytes / blockBytes) || 1)
+        Math.min(concurrency, totalBlocks, Math.floor(windowBytes / blockBytes) || 1)
     );
     const blocks = new Map<number, Promise<Uint8Array>>();
     let next = 1;

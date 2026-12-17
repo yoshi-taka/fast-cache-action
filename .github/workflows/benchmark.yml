@@ -368,59 +368,328 @@ jobs:
         with:
           path: ${{ runner.temp }}/modcache
           key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
-      - name: Wipe for range 1
-        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
-        run: |
-          chmod -R u+w "$RUNNER_TEMP/modcache" 2>/dev/null || true
-          rm -rf "$RUNNER_TEMP/modcache"
-      - name: Restore with 1 range(s)
+      - name: Range 4 MiB x 1
         if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
         uses: ./restore
         env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
           FAST_CACHE_DOWNLOAD_CONCURRENCY: "1"
-          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-1.jsonl
+          FAST_CACHE_RANGE_BLOCK_BYTES: "4194304"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "4194304"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-4MiB-1.jsonl
         with:
           path: ${{ runner.temp }}/modcache
           key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
-      - name: Wipe for range 2
-        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
-        run: |
-          chmod -R u+w "$RUNNER_TEMP/modcache" 2>/dev/null || true
-          rm -rf "$RUNNER_TEMP/modcache"
-      - name: Restore with 2 range(s)
+      - name: Range 4 MiB x 4
         if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
         uses: ./restore
         env:
-          FAST_CACHE_DOWNLOAD_CONCURRENCY: "2"
-          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-2.jsonl
-        with:
-          path: ${{ runner.temp }}/modcache
-          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
-      - name: Wipe for range 4
-        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
-        run: |
-          chmod -R u+w "$RUNNER_TEMP/modcache" 2>/dev/null || true
-          rm -rf "$RUNNER_TEMP/modcache"
-      - name: Restore with 4 range(s)
-        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
-        uses: ./restore
-        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
           FAST_CACHE_DOWNLOAD_CONCURRENCY: "4"
-          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-4.jsonl
+          FAST_CACHE_RANGE_BLOCK_BYTES: "4194304"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "16777216"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-4MiB-4.jsonl
         with:
           path: ${{ runner.temp }}/modcache
           key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
-      - name: Wipe for range 8
-        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
-        run: |
-          chmod -R u+w "$RUNNER_TEMP/modcache" 2>/dev/null || true
-          rm -rf "$RUNNER_TEMP/modcache"
-      - name: Restore with 8 range(s)
+      - name: Range 4 MiB x 8
         if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
         uses: ./restore
         env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
           FAST_CACHE_DOWNLOAD_CONCURRENCY: "8"
-          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-8.jsonl
+          FAST_CACHE_RANGE_BLOCK_BYTES: "4194304"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "33554432"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-4MiB-8.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Range 4 MiB x 16
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "16"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "4194304"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "67108864"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-4MiB-16.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Range 4 MiB x 32
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "32"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "4194304"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "134217728"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-4MiB-32.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Range 8 MiB x 1
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "1"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "8388608"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "8388608"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-8MiB-1.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Range 8 MiB x 4
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "4"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "8388608"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "33554432"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-8MiB-4.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Range 8 MiB x 8
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "8"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "8388608"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "67108864"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-8MiB-8.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Range 8 MiB x 16
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "16"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "8388608"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "134217728"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-8MiB-16.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Range 8 MiB x 32
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "32"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "8388608"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "268435456"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-8MiB-32.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Range 16 MiB x 1
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "1"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "16777216"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "16777216"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-16MiB-1.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Range 16 MiB x 4
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "4"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "16777216"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "67108864"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-16MiB-4.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Range 16 MiB x 8
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "8"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "16777216"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "134217728"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-16MiB-8.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Range 16 MiB x 16
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "16"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "16777216"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "268435456"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-16MiB-16.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Range 16 MiB x 32
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "32"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "16777216"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "536870912"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-16MiB-32.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Range 32 MiB x 1
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "1"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "33554432"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "33554432"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-32MiB-1.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Range 32 MiB x 4
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "4"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "33554432"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "134217728"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-32MiB-4.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Range 32 MiB x 8
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "8"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "33554432"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "268435456"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-32MiB-8.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Range 32 MiB x 16
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "16"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "33554432"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "536870912"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-32MiB-16.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Range 32 MiB x 32
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "32"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "33554432"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "1073741824"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-32MiB-32.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Range 64 MiB x 1
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "1"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "67108864"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "67108864"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-64MiB-1.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Range 64 MiB x 4
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "4"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "67108864"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "268435456"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-64MiB-4.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Range 64 MiB x 8
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "8"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "67108864"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "536870912"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-64MiB-8.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Range 64 MiB x 16
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "16"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "67108864"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "1073741824"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-64MiB-16.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Range 64 MiB x 32
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "32"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "67108864"
+          FAST_CACHE_RANGE_WINDOW_BYTES: "2147483648"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-64MiB-32.jsonl
         with:
           path: ${{ runner.temp }}/modcache
           key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
