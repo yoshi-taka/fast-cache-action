@@ -74,11 +74,21 @@ static void set_add(char **table, const char *path) {
 
 static char *dir_table[SET_SLOTS];
 static char canonical_dest[MAX_PATH];
+#define MAX_ROOTS 16
+static char allowed_roots[MAX_ROOTS][MAX_PATH];
+static int allowed_count;
 
 static int under_root(const char *child, const char *root) {
     size_t len = strlen(root);
     if (strncmp(child, root, len) != 0) return 0;
     return child[len] == 0 || child[len] == '/';
+}
+
+static int under_allowed(const char *resolved) {
+    for (int i = 0; i < allowed_count; i++) {
+        if (under_root(resolved, allowed_roots[i])) return 1;
+    }
+    return 0;
 }
 static char *link_table[SET_SLOTS];
 
@@ -94,7 +104,7 @@ static int ensure_dir(const char *path) {
     if (S_ISLNK(info.st_mode)) {
         /* A pre-existing symlink is only a bridge if it leaves the root. */
         char resolved[MAX_PATH];
-        if (!realpath(path, resolved) || !under_root(resolved, canonical_dest)) return -1;
+        if (!realpath(path, resolved) || !under_allowed(resolved)) return -1;
     } else if (!S_ISDIR(info.st_mode)) {
         return -1;
     }
@@ -521,6 +531,15 @@ int main(int argc, char **argv) {
     }
     const char *dest = argv[1];
     if (!realpath(dest, canonical_dest)) snprintf(canonical_dest, sizeof(canonical_dest), "%s", dest);
+    snprintf(allowed_roots[allowed_count++], MAX_PATH, "%s", canonical_dest);
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--allow") == 0 && i + 1 < argc && allowed_count < MAX_ROOTS) {
+            char resolved[MAX_PATH];
+            if (realpath(argv[i + 1], resolved)) {
+                snprintf(allowed_roots[allowed_count++], MAX_PATH, "%s", resolved);
+            }
+        }
+    }
     int threads = argc > 2 ? atoi(argv[2]) : 1;
     if (threads < 1) threads = 1;
     int batch_limit = argc > 3 && strcmp(argv[3], "batch") == 0 ? BATCH_ENTRIES : 1;

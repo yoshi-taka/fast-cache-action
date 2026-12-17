@@ -5,7 +5,10 @@
  * libzstd and into the tar extractor. This removes the download temp file and
  * the second read that upstream's tar pipeline performs.
  */
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import * as core from "../runtime/core";
 import { CacheReadDeniedMessagePrefix, CompressionMethod } from "../constants";
@@ -35,6 +38,56 @@ import { v2Client } from "./v2";
 import { openDownload, type DownloadStream } from "./http";
 import { downloadConcurrency, isAzureBlobUrl, openRanges } from "./ranges";
 import { startInodePrefetch } from "./inodePrefetch";
+
+/** The action root, both from src/ and from the bundled dist/ layout. */
+function actionRoot(): string {
+    return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+}
+
+/**
+ * Experimental opt-in extraction path: stream the archive into the native
+ * streaming engine instead of the JS parser and write pool.
+ */
+async function feedNativeStream(
+    binary: string,
+    stream: DownloadStream,
+    format: ArchiveFormat,
+    destination: string,
+    allowedRoots: string[]
+): Promise<void> {
+    const args = [destination, "4", "batch"];
+    if (format === "zstd") {
+        args.push("--zstd");
+    }
+    for (const root of allowedRoots) {
+        args.push("--allow", root);
+    }
+    const child = spawn(binary, args, { stdio: ["pipe", "inherit", "inherit"] });
+    const exited = new Promise<number>((resolve, reject) => {
+        child.on("error", reject);
+        child.on("exit", code => resolve(code ?? 1));
+    });
+    const send = (chunk: Uint8Array): Promise<void> | undefined => {
+        if (!child.stdin!.write(chunk)) {
+            return new Promise(resolve => child.stdin!.once("drain", () => resolve()));
+        }
+        return undefined;
+    };
+    try {
+        await send(stream.first);
+        for await (const chunk of stream.rest) {
+            await send(chunk);
+        }
+        child.stdin!.end();
+        const code = await exited;
+        if (code !== 0) {
+            throw new Error(`native extractor exited with ${code}`);
+        }
+    } catch (error) {
+        child.kill("SIGTERM");
+        throw error;
+    }
+}
 
 function checkPaths(paths: string[]): void {
     if (!paths || paths.length === 0) {
@@ -418,6 +471,22 @@ export async function restoreCache(
         }
         const format = detectArchiveFormat(stream.first);
         const framed = isSkippableMagic(stream.first);
+        const nativeBinary =
+            process.env["FAST_CACHE_NATIVE_STREAM_BIN"] ??
+            path.join(actionRoot(), "bin", `${process.platform}-${process.arch}`, "fast-cache-stream");
+        if (
+            process.env["FAST_CACHE_NATIVE_STREAM"] === "1" &&
+            process.platform === "linux" &&
+            format !== "gzip" &&
+            existsSync(nativeBinary)
+        ) {
+            metrics.start("restore.extract");
+            await feedNativeStream(nativeBinary, download, format, workspace, allowedRoots);
+            if (body) reportBodyTiming(body.timing);
+            metrics.end("restore.extract", { meta: { format, native: true } });
+            core.info("Cache restored successfully (native streaming engine)");
+            return entry.cacheKey;
+        }
         if (framed) {
             extractor.setFastTar(true);
         }

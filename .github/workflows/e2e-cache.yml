@@ -100,6 +100,66 @@ jobs:
           test "${{ steps.fast-restore.outputs.cache-hit }}" = "true"
           test "${{ steps.upstream-restore.outputs.cache-hit }}" = "true"
 
+  # Opt-in native streaming restore against the real cache service, next to
+  # the JS restore of the same entry in the same job (paired, same VM).
+  native-restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Build the native streaming engine
+        run: |
+          sudo apt-get update && sudo apt-get install -y libzstd-dev
+          mkdir -p bin/linux-x64
+          cc -O2 -pthread -DHAVE_ZSTD -o bin/linux-x64/fast-cache-stream bench/native-stream.c -lzstd
+      - name: Create fixture
+        run: |
+          bun scripts/make-e2e-tree.ts fixtures/tree
+          bun scripts/make-e2e-tree.ts fixtures/expected
+      - name: Save with upstream actions/cache
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fixtures/tree
+          key: native-restore-${{ github.run_id }}
+
+      - name: Wipe
+        run: rm -rf fixtures/tree
+      - name: Restore with the JS engine
+        id: js
+        uses: ./restore
+        env:
+          RUNNER_DEBUG: "1"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/js-restore.jsonl
+        with:
+          path: fixtures/tree
+          key: native-restore-${{ github.run_id }}
+      - name: Verify JS
+        run: bun scripts/verify-tree.ts fixtures/expected fixtures/tree
+
+      - name: Wipe again
+        run: rm -rf fixtures/tree
+      - name: Restore with the native streaming engine
+        id: native
+        uses: ./restore
+        env:
+          RUNNER_DEBUG: "1"
+          FAST_CACHE_NATIVE_STREAM: "1"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/native-restore.jsonl
+        with:
+          path: fixtures/tree
+          key: native-restore-${{ github.run_id }}
+      - name: Verify native
+        run: bun scripts/verify-tree.ts fixtures/expected fixtures/tree
+      - name: Compare metrics
+        run: |
+          echo "js:     $(tail -1 "$RUNNER_TEMP/js-restore.jsonl" | jq -c '{wallMs, spans}')"
+          echo "native: $(tail -1 "$RUNNER_TEMP/native-restore.jsonl" | jq -c '{wallMs, spans}')"
+
   root-action-save:
     runs-on: ubuntu-latest
     timeout-minutes: 20
