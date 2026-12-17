@@ -140,6 +140,7 @@ static int queue[SEG_COUNT], q_head, q_tail, q_count;
 static int input_eof;
 static int pool_waiters;
 static long stat_pushes, stat_cas_failures, stat_pool_waits;
+static long stat_eexist;
 static pthread_mutex_t pool_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t pool_free = PTHREAD_COND_INITIALIZER;
 
@@ -335,6 +336,7 @@ static void release_segment(int index);
 static void write_entry(const struct bentry *entry, const struct bchunk *chunks) {
     int out = open(entry->path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, entry->mode);
     if (out < 0 && errno == EEXIST) {
+        __sync_fetch_and_add(&stat_eexist, 1);
         struct stat existing;
         if (!lstat(entry->path, &existing) && !S_ISDIR(existing.st_mode)) {
             unlink(entry->path);
@@ -591,17 +593,6 @@ int main(int argc, char **argv) {
             snprintf(full, sizeof(full), "%s/%s", dest, effective_name);
             int may_write = !unsafe && !under_archive_symlink(full);
             if (may_write && make_parents(full)) return 4;
-            int out = -1;
-            if (may_write) {
-                out = open(full, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
-                if (out < 0 && errno == EEXIST) {
-                    struct stat existing;
-                    if (!lstat(full, &existing) && !S_ISDIR(existing.st_mode)) {
-                        unlink(full);
-                        out = open(full, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
-                    }
-                }
-            }
             if (threads > 1 && size > 0) {
                 int needed_chunks = 0;
                 long probe = size;
@@ -659,6 +650,17 @@ int main(int argc, char **argv) {
                     zero_copy_bytes += size;
                     if (batch_limit == 1) flush_batch();
                     continue;
+                }
+            }
+            int out = -1;
+            if (may_write) {
+                out = open(full, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
+                if (out < 0 && errno == EEXIST) {
+                    struct stat existing;
+                    if (!lstat(full, &existing) && !S_ISDIR(existing.st_mode)) {
+                        unlink(full);
+                        out = open(full, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
+                    }
                 }
             }
             long left = size;
@@ -724,6 +726,6 @@ int main(int argc, char **argv) {
     }
     printf("files=%ld dirs=%ld symlinks=%ld hardlinks=%ld skipped=%ld bytes=%ld zero_copy=%ld batches=%ld entries_batched=%ld\n",
            files, directories, symlinks, hardlinks, skipped, bytes, zero_copy_bytes, batches_published, entries_published);
-    printf("pool_pushes=%ld cas_failures=%ld pool_waits=%ld\n", stat_pushes, stat_cas_failures, stat_pool_waits);
+    printf("pool_pushes=%ld cas_failures=%ld pool_waits=%ld eexist=%ld\n", stat_pushes, stat_cas_failures, stat_pool_waits, stat_eexist);
     return batch_failures ? 6 : 0;
 }
