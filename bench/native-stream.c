@@ -773,7 +773,10 @@ int main(int argc, char **argv) {
         int unsafe = effective_name[0] == '/' || !strcmp(effective_name, "..") || strstr(effective_name, "../") ||
                      strstr(effective_name, "/..") || strlen(effective_name) + strlen(dest) + 2 >= MAX_PATH;
         int stripe = stripe_of(effective_name);
-        if (type == '5' || type == '2' || type == '1') {
+        /* Only operations that can replace an existing path need to wait.
+         * Directories usually just create a new one, and hardlinks resolve
+         * after every writer anyway. */
+        if (type == '2') {
             order_drain(stripe);
         }
         if (type == '5') {
@@ -782,7 +785,12 @@ int main(int argc, char **argv) {
             size_t len = strlen(full);
             while (len > 1 && full[len - 1] == '/') full[--len] = 0;
             if (!unsafe && !under_archive_symlink(full)) {
-                if (make_parents(full) || ensure_dir(full)) { perror(full); return 4; }
+                if (make_parents(full)) return 4;
+                if (ensure_dir(full)) {
+                    /* A writer may still be turning this path into a file. */
+                    order_drain(stripe);
+                    if (ensure_dir(full)) { perror(full); return 4; }
+                }
                 record_dir(full, mode, mtime);
                 directories++;
             } else skipped++;
