@@ -809,6 +809,11 @@ int main(int argc, char **argv) {
             snprintf(full, sizeof(full), "%s/%s", dest, effective_name);
             snprintf(target, sizeof(target), "%s/%s", dest, effective_link);
             normalize_path(target);
+#ifdef DEBUG_REFS
+            fprintf(stderr, "HARDLINK name=%s link=%s unsafe=%d abs=%d dotdot=%d underFull=%d underTarget=%d\n",
+                    full, target, unsafe, effective_link[0] == '/', strstr(effective_link, "..") != 0,
+                    under_archive_symlink(full), under_archive_symlink(target));
+#endif
             if (unsafe || effective_link[0] == '/' || strstr(effective_link, "..") ||
                 under_archive_symlink(full) || under_archive_symlink(target)) skipped++;
             else if (make_parents(full)) return 4;
@@ -949,9 +954,31 @@ int main(int argc, char **argv) {
         progress = 0;
         long kept = 0;
         for (long i = 0; i < pending_count; i++) {
-            if (link(pending[i].target, pending[i].path) == 0) { progress = 1; hardlinks++; }
-            else if (errno == ENOENT) pending[kept++] = pending[i];
-            else skipped++;
+            /* The source may have become a symlink bridge since it was
+             * queued, so resolve it again before linking. */
+            char resolved[MAX_PATH];
+            if (!realpath(pending[i].target, resolved)) {
+                if (errno == ENOENT) { pending[kept++] = pending[i]; continue; }
+                skipped++;
+                continue;
+            }
+            if (!under_allowed(resolved)) { skipped++; continue; }
+            if (link(pending[i].target, pending[i].path) == 0) { progress = 1; hardlinks++; continue; }
+            if (errno == ENOENT) { pending[kept++] = pending[i]; continue; }
+            if (errno == EEXIST) {
+                /* A duplicate entry may have created the path already; the
+                 * production extractor replaces it too. */
+                struct stat existing;
+                if (!lstat(pending[i].path, &existing)) {
+                    if (S_ISDIR(existing.st_mode)) {
+                        rmdir(pending[i].path);
+                    } else {
+                        unlink(pending[i].path);
+                    }
+                    if (link(pending[i].target, pending[i].path) == 0) { progress = 1; hardlinks++; continue; }
+                }
+            }
+            skipped++;
         }
         pending_count = kept;
     }
