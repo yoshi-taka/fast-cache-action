@@ -614,6 +614,16 @@ int main(int argc, char **argv) {
                     needed_chunks++;
                 }
                 if (probe == 0 && needed_chunks > 0 && needed_chunks <= BATCH_CHUNKS) {
+                    /* Keep one directory per batch so writers do not contend
+                     * on the same ext4 directory (the mmap pool does this). */
+                    if (current && current->entries > 0) {
+                        const char *previous = current->entry[current->entries - 1].path;
+                        const char *slash = strrchr(previous, '/');
+                        size_t parent_len = slash ? (size_t)(slash - previous) : 0;
+                        if (strncmp(previous, full, parent_len) != 0 || full[parent_len] != '/') {
+                            flush_batch();
+                        }
+                    }
                     if (!current || current->entries >= BATCH_ENTRIES ||
                         current->chunks + needed_chunks > BATCH_CHUNKS ||
                         current->bytes + size > BATCH_BYTES) {
