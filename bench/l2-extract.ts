@@ -115,8 +115,19 @@ if (!trace && process.platform === "linux" && spawnSync("test", ["-w", "/dev/shm
     targets.push({ name: "tmpfs", root: path.join("/dev/shm", `fast-cache-l2-${process.pid}`) });
 }
 
-interface Timing { wall: number; user: number; sys: number; rss: number }
-interface Sample extends Timing { variant: string; fs: string; run: number; files: number; bytes: number; digest: string }
+interface Timing { wall: number; user: number; sys: number; rss: number; text: string }
+interface Sample extends Timing {
+    variant: string;
+    fs: string;
+    run: number;
+    files: number;
+    bytes: number;
+    digest: string;
+    batches: number;
+    batchedEntries: number;
+    poolWaits: number;
+    casFailures: number;
+}
 const samples: Sample[] = [];
 
 function timed(command: string[], cwd: string): Promise<Timing> {
@@ -145,7 +156,8 @@ function timed(command: string[], cwd: string): Promise<Timing> {
                 wall,
                 user: cpu ? Number(cpu[1]) * 1000 : linuxUser ? Number(linuxUser[1]) * 1000 : 0,
                 sys: cpu ? Number(cpu[2]) * 1000 : linuxSys ? Number(linuxSys[1]) * 1000 : 0,
-                rss: macRss ? Number(macRss[1]) : linuxRss ? Number(linuxRss[1]) * 1024 : 0
+                rss: macRss ? Number(macRss[1]) : linuxRss ? Number(linuxRss[1]) * 1024 : 0,
+                text: stderr
             });
         });
     });
@@ -222,7 +234,18 @@ for (let run = 0; run < runs; run++) {
                 root
             );
             const stats = await treeStats(dir);
-            samples.push({ variant, fs: target.name, run, ...timing, ...stats });
+            const counter = (name: string): number => Number(new RegExp(`${name}=(\\d+)`).exec(timing.text)?.[1] ?? 0);
+            samples.push({
+                variant,
+                fs: target.name,
+                run,
+                ...timing,
+                ...stats,
+                batches: counter("batches"),
+                batchedEntries: counter("entries_batched"),
+                poolWaits: counter("pool_waits"),
+                casFailures: counter("cas_failures")
+            });
             await rm(dir, { recursive: true, force: true });
         }
         await rm(target.root, { recursive: true, force: true });
@@ -234,14 +257,17 @@ const median = (values: number[]): number => {
     return sorted[Math.floor(sorted.length / 2)];
 };
 console.log(`\ntar ${(tarBytes / 1024 / 1024).toFixed(1)} MiB, runs=${runs}`);
-console.log("| fs | variant | wall ms | user ms | sys ms | files | MiB | digest |");
-console.log("|---|---|---:|---:|---:|---:|---:|---|");
+console.log("| fs | variant | wall ms | user ms | sys ms | files | MiB | q-ops/entry | pool waits | digest |");
+console.log("|---|---|---:|---:|---:|---:|---:|---:|---:|---|");
 for (const target of targets) {
     for (const variant of ["production", "native-1", "native-2", "native-4", "stream-zero-1", "stream-zero-4", "stream-batch-1", "stream-batch-4", "stream-zstd-batch-4", "tar"]) {
         const group = samples.filter(s => s.fs === target.name && s.variant === variant);
         if (group.length === 0) continue;
+        const batches = median(group.map(s => s.batches));
+        const entries = median(group.map(s => s.batchedEntries));
+        const queueOps = entries > 0 ? (batches / entries).toFixed(3) : "-";
         console.log(
-            `| ${target.name} | ${variant} | ${median(group.map(s => s.wall)).toFixed(0)} | ${median(group.map(s => s.user)).toFixed(0)} | ${median(group.map(s => s.sys)).toFixed(0)} | ${median(group.map(s => s.files))} | ${(median(group.map(s => s.bytes)) / 1048576).toFixed(0)} | ${group[0].digest} |`
+            `| ${target.name} | ${variant} | ${median(group.map(s => s.wall)).toFixed(0)} | ${median(group.map(s => s.user)).toFixed(0)} | ${median(group.map(s => s.sys)).toFixed(0)} | ${median(group.map(s => s.files))} | ${(median(group.map(s => s.bytes)) / 1048576).toFixed(0)} | ${queueOps} | ${median(group.map(s => s.poolWaits))} | ${group[0].digest} |`
         );
     }
 }

@@ -29,6 +29,11 @@ jobs:
         run: |
           bun bench/gen-fixture.ts --files 50000 --out "$RUNNER_TEMP/l2"
           bun run bench:l2 -- --tree "$RUNNER_TEMP/l2/tree" --out "$RUNNER_TEMP/l2-out" --runs 1
+      - name: Extraction L2 at 1M entries
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          bun bench/gen-fixture.ts --files 1000000 --out "$RUNNER_TEMP/l2m"
+          bun run bench:l2 -- --tree "$RUNNER_TEMP/l2m/tree" --out "$RUNNER_TEMP/l2m-out" --runs 1
       - name: Extraction L2 syscall profile
         run: bun run bench:l2 -- --tree "$RUNNER_TEMP/l2/tree" --out "$RUNNER_TEMP/l2-trace" --runs 1 --trace
       - name: Parser L1 (JS vs native)
