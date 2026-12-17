@@ -119,30 +119,68 @@ static void defer_link(const char *path, const char *target) {
 }
 
 /* ---- fixed segment input ---- */
-#define SEG_COUNT 4
+#define SEG_COUNT 64
 #define SEG_SIZE (256 * 1024)
 
-static char seg_data[SEG_COUNT][SEG_SIZE];
-static size_t seg_len[SEG_COUNT], seg_pos[SEG_COUNT];
-static int seg_head, seg_tail, seg_count, input_eof;
+/*
+ * Fixed segment pool. The parser holds one reference on every queued
+ * segment; a dispatched job holds one more per segment it references, so a
+ * segment returns to the pool only after both are done with it.
+ */
+struct segment { char data[SEG_SIZE]; size_t len, read; int refs; };
+static struct segment segments[SEG_COUNT];
+static int free_list[SEG_COUNT], free_top;
+static int queue[SEG_COUNT], q_head, q_tail, q_count;
+static int input_eof;
+static pthread_mutex_t pool_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pool_free = PTHREAD_COND_INITIALIZER;
+
+static void pool_init(void) {
+    for (int i = 0; i < SEG_COUNT; i++) free_list[i] = SEG_COUNT - 1 - i;
+    free_top = SEG_COUNT;
+}
+
+static int acquire_segment(void) {
+    pthread_mutex_lock(&pool_mu);
+    while (free_top == 0) pthread_cond_wait(&pool_free, &pool_mu);
+    int index = free_list[--free_top];
+    segments[index].refs = 1; /* parser reference */
+    pthread_mutex_unlock(&pool_mu);
+    return index;
+}
+
+static void release_segment(int index) {
+    pthread_mutex_lock(&pool_mu);
+    if (--segments[index].refs == 0) {
+        free_list[free_top++] = index;
+        pthread_cond_signal(&pool_free);
+    }
+    pthread_mutex_unlock(&pool_mu);
+}
 
 static int fill_one(void) {
-    if (seg_count == SEG_COUNT) return 0;
-    ssize_t n = read(0, seg_data[seg_tail], SEG_SIZE);
-    if (n < 0) { perror("read"); exit(2); }
-    seg_len[seg_tail] = (size_t)n;
-    seg_pos[seg_tail] = 0;
-    if (n == 0) { input_eof = 1; return 0; }
-    seg_tail = (seg_tail + 1) % SEG_COUNT;
-    seg_count++;
+    if (q_count == SEG_COUNT) return 0;
+    int index = acquire_segment();
+    ssize_t n = read(0, segments[index].data, SEG_SIZE);
+    if (n <= 0) {
+        release_segment(index);
+        if (n < 0) { perror("read"); exit(2); }
+        input_eof = 1;
+        return 0;
+    }
+    segments[index].len = (size_t)n;
+    segments[index].read = 0;
+    queue[q_tail] = index;
+    q_tail = (q_tail + 1) % SEG_COUNT;
+    q_count++;
     return 1;
 }
 
 static long available(void) {
     long total = 0;
-    for (int i = 0; i < seg_count; i++) {
-        int s = (seg_head + i) % SEG_COUNT;
-        total += (long)(seg_len[s] - seg_pos[s]);
+    for (int i = 0; i < q_count; i++) {
+        int s = queue[(q_head + i) % SEG_COUNT];
+        total += (long)(segments[s].len - segments[s].read);
     }
     return total;
 }
@@ -155,19 +193,21 @@ static long ensure(long n) {
 }
 
 static void drop_head(void) {
-    seg_head = (seg_head + 1) % SEG_COUNT;
-    seg_count--;
+    release_segment(queue[q_head]);
+    q_head = (q_head + 1) % SEG_COUNT;
+    q_count--;
 }
 
 static const char *peek(long n, char *scratch) {
-    int head_left = (int)(seg_len[seg_head] - seg_pos[seg_head]);
-    if (head_left >= n) return seg_data[seg_head] + seg_pos[seg_head];
+    int head = queue[q_head];
+    int head_left = (int)(segments[head].len - segments[head].read);
+    if (head_left >= n) return segments[head].data + segments[head].read;
     long copied = 0;
     for (int i = 0; copied < n; i++) {
-        int s = (seg_head + i) % SEG_COUNT;
-        long take = (long)(seg_len[s] - seg_pos[s]);
+        int s = queue[(q_head + i) % SEG_COUNT];
+        long take = (long)(segments[s].len - segments[s].read);
         if (take > n - copied) take = n - copied;
-        memcpy(scratch + copied, seg_data[s] + seg_pos[s], (size_t)take);
+        memcpy(scratch + copied, segments[s].data + segments[s].read, (size_t)take);
         copied += take;
     }
     return scratch;
@@ -175,20 +215,22 @@ static const char *peek(long n, char *scratch) {
 
 static void consume(long n) {
     while (n > 0) {
-        long take = (long)(seg_len[seg_head] - seg_pos[seg_head]);
+        int head = queue[q_head];
+        long take = (long)(segments[head].len - segments[head].read);
         if (take > n) take = n;
-        seg_pos[seg_head] += (size_t)take;
+        segments[head].read += (size_t)take;
         n -= take;
-        if (seg_pos[seg_head] == seg_len[seg_head]) drop_head();
+        if (segments[head].read == segments[head].len) drop_head();
     }
 }
 
 static int discard_bytes(long n) {
     while (n > 0) {
-        if (seg_count == 0) {
+        if (q_count == 0) {
             if (input_eof || !fill_one()) return -1;
         }
-        long take = (long)(seg_len[seg_head] - seg_pos[seg_head]);
+        int head = queue[q_head];
+        long take = (long)(segments[head].len - segments[head].read);
         if (take > n) take = n;
         consume(take);
         n -= take;
@@ -202,11 +244,17 @@ static void apply_times(int fd, long mtime);
 #define SJOB_SLOTS 64
 #define SJOB_PAYLOAD (256 * 1024)
 
+#define MAX_CHUNKS 16
+
+struct chunk { int seg; size_t offset, length; };
+
 struct sjob {
     char path[MAX_PATH];
     unsigned mode;
     long mtime;
     long size;
+    int chunks;
+    struct chunk chunk[MAX_CHUNKS];
     char payload[SJOB_PAYLOAD];
 };
 
@@ -215,6 +263,8 @@ static int sj_head, sj_tail, sj_count, sj_done, sj_failures;
 static pthread_mutex_t sj_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t sj_ready = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t sj_space = PTHREAD_COND_INITIALIZER;
+
+static void release_segment(int index);
 
 static void write_sjob(const struct sjob *j) {
     int out = open(j->path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, j->mode);
@@ -226,13 +276,28 @@ static void write_sjob(const struct sjob *j) {
         }
     }
     if (out < 0) { __sync_fetch_and_add(&sj_failures, 1); return; }
-    long left = j->size;
-    const char *p = j->payload;
-    while (left > 0) {
-        ssize_t w = write(out, p, (size_t)left);
-        if (w <= 0) break;
-        p += w;
-        left -= w;
+    if (j->chunks > 0) {
+        for (int c = 0; c < j->chunks; c++) {
+            const struct chunk *chunk = &j->chunk[c];
+            const char *p = segments[chunk->seg].data + chunk->offset;
+            long left = (long)chunk->length;
+            while (left > 0) {
+                ssize_t w = write(out, p, (size_t)left);
+                if (w <= 0) break;
+                p += w;
+                left -= w;
+            }
+            release_segment(chunk->seg);
+        }
+    } else {
+        long left = j->size;
+        const char *p = j->payload;
+        while (left > 0) {
+            ssize_t w = write(out, p, (size_t)left);
+            if (w <= 0) break;
+            p += w;
+            left -= w;
+        }
     }
     if (j->mode & 07000) fchmod(out, j->mode);
     apply_times(out, j->mtime);
@@ -302,6 +367,8 @@ int main(int argc, char **argv) {
     const char *dest = argv[1];
     int threads = argc > 2 ? atoi(argv[2]) : 1;
     if (threads < 1) threads = 1;
+    int zero_copy = argc > 3 && strcmp(argv[3], "copy") != 0;
+    pool_init();
     pthread_t pool[64];
     if (threads > 1) {
         if (threads > 64) threads = 64;
@@ -314,7 +381,7 @@ int main(int argc, char **argv) {
     char pax_path[MAX_PATH], pax_link[MAX_PATH], long_name[MAX_PATH], long_link[MAX_PATH];
     int pax_path_len = -1, pax_link_len = -1, long_name_len = -1, long_link_len = -1;
     long pax_size = -1;
-    long files = 0, directories = 0, symlinks = 0, hardlinks = 0, skipped = 0, bytes = 0;
+    long files = 0, directories = 0, symlinks = 0, hardlinks = 0, skipped = 0, bytes = 0, zero_copy_bytes = 0;
     char header_scratch[512];
     char meta_scratch[64 * 1024];
 
@@ -458,17 +525,46 @@ int main(int argc, char **argv) {
                     }
                 }
             }
-            if (threads > 1 && size <= SJOB_PAYLOAD && out < 0) {
+            if (threads > 1 && zero_copy && size <= MAX_CHUNKS * SEG_SIZE && out < 0 && size + (padded - size) <= available()) {
+                struct sjob *slot = reserve_sjob();
+                snprintf(slot->path, MAX_PATH, "%s", full);
+                long needed = size;
+                slot->chunks = 0;
+                for (int i = 0; i < q_count && needed > 0; i++) {
+                    int index = queue[(q_head + i) % SEG_COUNT];
+                    long off = i == 0 ? (long)segments[index].read : 0;
+                    long take = (long)segments[index].len - off;
+                    if (take > needed) take = needed;
+                    if (slot->chunks >= MAX_CHUNKS) return 3;
+                    slot->chunk[slot->chunks].seg = index;
+                    slot->chunk[slot->chunks].offset = (size_t)off;
+                    slot->chunk[slot->chunks].length = (size_t)take;
+                    __sync_fetch_and_add(&segments[index].refs, 1);
+                    slot->chunks++;
+                    needed -= take;
+                }
+                slot->mode = mode;
+                slot->mtime = mtime;
+                slot->size = size;
+                publish_sjob();
+                consume(padded);
+                files++;
+                bytes += size;
+                zero_copy_bytes += size;
+                continue;
+            }
+            if (threads > 1 && !zero_copy && size <= SJOB_PAYLOAD && out < 0) {
                 close(out);
                 struct sjob *slot = reserve_sjob();
                 snprintf(slot->path, MAX_PATH, "%s", full);
                 long copied = 0;
                 while (copied < size) {
-                    if (seg_count == 0 && !input_eof) fill_one();
-                    if (seg_count == 0) return 3;
-                    long take = (long)(seg_len[seg_head] - seg_pos[seg_head]);
+                    if (q_count == 0 && !input_eof) fill_one();
+                    if (q_count == 0) return 3;
+                    int head = queue[q_head];
+                    long take = (long)(segments[head].len - segments[head].read);
                     if (take > size - copied) take = size - copied;
-                    memcpy(slot->payload + copied, seg_data[seg_head] + seg_pos[seg_head], (size_t)take);
+                    memcpy(slot->payload + copied, segments[head].data + segments[head].read, (size_t)take);
                     consume(take);
                     copied += take;
                 }
@@ -483,12 +579,13 @@ int main(int argc, char **argv) {
             }
             long left = size;
             while (left > 0) {
-                if (seg_count == 0 && !input_eof && !fill_one()) break;
-                if (seg_count == 0) break;
-                long take = (long)(seg_len[seg_head] - seg_pos[seg_head]);
+                if (q_count == 0 && !input_eof && !fill_one()) break;
+                if (q_count == 0) break;
+                int head = queue[q_head];
+                long take = (long)(segments[head].len - segments[head].read);
                 if (take > left) take = left;
                 if (out >= 0) {
-                    ssize_t w = write(out, seg_data[seg_head] + seg_pos[seg_head], (size_t)take);
+                    ssize_t w = write(out, segments[head].data + segments[head].read, (size_t)take);
                     if (w <= 0) { close(out); out = -1; continue; }
                     take = w;
                 }
