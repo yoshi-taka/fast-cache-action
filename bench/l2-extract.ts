@@ -14,7 +14,8 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, readdir, readlink, rm, stat } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { lstat, mkdir, readFile, readdir, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 
 import { resolvePaths } from "../src/archive/paths";
@@ -66,6 +67,23 @@ if (!haveStream) {
 }
 if (!haveNative) {
     console.log(`native skipped: cc failed:\n${compiled.stderr ?? ""}`);
+}
+
+// ---- security: a pre-existing symlink ancestor must not be a bridge ----
+if (haveNative) {
+    const source = path.join(out, "evil-src");
+    const victim = path.join(out, "victim");
+    const outside = path.join(out, "outside");
+    await mkdir(path.join(source, "pre"), { recursive: true });
+    await writeFile(path.join(source, "pre", "pwn.txt"), "pwned");
+    await mkdir(victim, { recursive: true });
+    await mkdir(outside, { recursive: true });
+    await symlink(outside, path.join(victim, "pre"));
+    const evilTar = path.join(out, "evil.tar");
+    spawnSync("tar", ["-cf", evilTar, "-C", source, "pre"]);
+    const attempt = spawnSync(nativeBin, [victim], { input: await readFile(evilTar) });
+    const leaked = existsSync(path.join(outside, "pwn.txt"));
+    console.log(`security: pre-existing symlink ancestor ${attempt.status !== 0 && !leaked ? "ok (rejected)" : "FAIL"}`);
 }
 
 // ---- filesystems ----

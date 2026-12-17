@@ -16,6 +16,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,11 +69,31 @@ static void set_add(char **table, const char *path) {
 }
 
 static char *dir_table[SET_SLOTS];
+static char canonical_dest[MAX_PATH];
+
+static int under_root(const char *child, const char *root) {
+    size_t len = strlen(root);
+    if (strncmp(child, root, len) != 0) return 0;
+    return child[len] == 0 || child[len] == '/';
+}
 static char *link_table[SET_SLOTS];
 
 static int ensure_dir(const char *path) {
     if (set_contains(dir_table, path)) return 0;
-    if (mkdir(path, 0777) && errno != EEXIST) return -1;
+    if (mkdir(path, 0777) == 0) {
+        set_add(dir_table, path);
+        return 0;
+    }
+    if (errno != EEXIST) return -1;
+    struct stat info;
+    if (lstat(path, &info)) return -1;
+    if (S_ISLNK(info.st_mode)) {
+        /* A pre-existing symlink is only a bridge if it leaves the root. */
+        char resolved[MAX_PATH];
+        if (!realpath(path, resolved) || !under_root(resolved, canonical_dest)) return -1;
+    } else if (!S_ISDIR(info.st_mode)) {
+        return -1;
+    }
     set_add(dir_table, path);
     return 0;
 }
@@ -442,6 +463,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     const char *dest = argv[1];
+    if (!realpath(dest, canonical_dest)) snprintf(canonical_dest, sizeof(canonical_dest), "%s", dest);
     int threads = argc > 2 ? atoi(argv[2]) : 1;
     if (threads < 1) threads = 1;
     int batch_limit = argc > 3 && strcmp(argv[3], "batch") == 0 ? BATCH_ENTRIES : 1;
