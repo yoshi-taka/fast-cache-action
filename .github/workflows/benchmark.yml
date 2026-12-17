@@ -424,6 +424,36 @@ jobs:
         with:
           path: ${{ runner.temp }}/modcache
           key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Download only with the bun client
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_HTTP_CLIENT: "bun"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/dl-bun.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Download only with the node client
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_HTTP_CLIENT: "node"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/dl-node.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Download only with the curl client
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_HTTP_CLIENT: "curl"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/dl-curl.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
       - name: Check the restored cache
         run: |
           du -sm "$RUNNER_TEMP/modcache" | cut -f1
@@ -443,6 +473,7 @@ jobs:
             ${{ runner.temp }}/fast-save.jsonl
             ${{ runner.temp }}/fast-restore.jsonl
             ${{ runner.temp }}/range-*.jsonl
+            ${{ runner.temp }}/dl-*.jsonl
             ${{ runner.temp }}/size.txt
             ${{ runner.temp }}/files.txt
           if-no-files-found: ignore

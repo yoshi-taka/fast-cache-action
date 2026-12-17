@@ -470,6 +470,18 @@ export async function restoreCache(
         if (stream.first.byteLength === 0) {
             throw new Error("Downloaded cache archive is empty");
         }
+        if (process.env["FAST_CACHE_DOWNLOAD_ONLY"] === "1") {
+            let bytes = stream.first.byteLength;
+            for await (const chunk of stream.rest) {
+                bytes += chunk.byteLength;
+            }
+            if (stream.contentLength !== undefined && bytes !== stream.contentLength) {
+                throw new Error(`Incomplete download. Expected ${stream.contentLength} bytes, got ${bytes}`);
+            }
+            metrics.setMeta("downloadOnlyBytes", bytes);
+            core.info(`Downloaded ${bytes} bytes (download only)`);
+            return entry.cacheKey;
+        }
         const format = detectArchiveFormat(stream.first);
         const framed = isSkippableMagic(stream.first);
         const nativeBinary =

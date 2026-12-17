@@ -5,6 +5,10 @@
  * buffered in full. The only retry loop here is idempotent metadata/block
  * requests; a body stream that dies mid-flight is reported to the caller.
  */
+import { spawn } from "node:child_process";
+import * as http from "node:http";
+import * as https from "node:https";
+
 import * as core from "./../runtime/core";
 import {
     DefaultRetryAttempts,
@@ -250,10 +254,106 @@ export async function streamResponse(
  * Open a cache download and read the first chunk so the caller can sniff the
  * compression format before choosing a decompressor.
  */
+/**
+ * Turn any async chunk source into a DownloadStream: read until the archive
+ * magic is complete, then hand the rest to the idle-timeout iterator.
+ */
+async function fromSource(
+    url: string,
+    status: number,
+    contentLength: number | undefined,
+    source: AsyncIterable<Uint8Array>,
+    onChunk: (chunk: Uint8Array) => void
+): Promise<DownloadStream> {
+    const iterator = source[Symbol.asyncIterator]();
+    let first: Uint8Array = new Uint8Array(0);
+    while (first.byteLength < 4) {
+        const next = await iterator.next();
+        if (next.done) break;
+        const chunk = next.value;
+        onChunk(chunk);
+        first = first.byteLength ? Buffer.concat([first, chunk]) : chunk;
+    }
+    const controller = new AbortController();
+    const rest: AsyncIterable<Uint8Array> = {
+        [Symbol.asyncIterator]() {
+            return (async function* () {
+                try {
+                    while (true) {
+                        const next = await iterator.next();
+                        if (next.done) return;
+                        onChunk(next.value);
+                        yield next.value;
+                    }
+                } finally {
+                    await iterator.return?.();
+                }
+            })();
+        }
+    };
+    void controller;
+    return { status, contentLength, first, rest, bytesRead: () => 0, url };
+}
+
+async function openNodeDownload(url: string, idleTimeoutMs: number): Promise<DownloadStream> {
+    const requester = url.startsWith("https:") ? https : http;
+    return new Promise((resolve, reject) => {
+        const request = requester.get(url, { headers: { "User-Agent": USER_AGENT } }, response => {
+            const length = response.headers["content-length"]
+                ? parseInt(String(response.headers["content-length"]), 10)
+                : undefined;
+            fromSource(url, response.statusCode ?? 0, length, response, chunk => addBytes("download", chunk.byteLength))
+                .then(resolve, reject);
+        });
+        request.on("error", reject);
+        request.setTimeout(idleTimeoutMs, () => request.destroy(new Error("download idle timeout")));
+    });
+}
+
+async function openCurlDownload(url: string, idleTimeoutMs: number): Promise<DownloadStream> {
+    const child = spawn("curl", ["-sSL", "--http1.1", url], { stdio: ["ignore", "pipe", "inherit"] });
+    let failure: Error | undefined;
+    child.on("error", error => (failure = error));
+    void idleTimeoutMs;
+    const stream = await fromSource(
+        url,
+        200,
+        undefined,
+        child.stdout as AsyncIterable<Uint8Array>,
+        chunk => addBytes("download", chunk.byteLength)
+    );
+    return {
+        ...stream,
+        rest: {
+            [Symbol.asyncIterator]() {
+                const inner = stream.rest[Symbol.asyncIterator]();
+                return {
+                    async next() {
+                        const result = await inner.next();
+                        if (result.done && failure) throw failure;
+                        return result;
+                    },
+                    async return() {
+                        child.kill("SIGTERM");
+                        return inner.return?.() ?? { done: true, value: undefined };
+                    }
+                };
+            }
+        }
+    };
+}
+
 export async function openDownload(
     url: string,
     options: { signal?: AbortSignal; idleTimeoutMs?: number; headers?: Record<string, string> } = {}
 ): Promise<DownloadStream> {
+    const client = (process.env["FAST_CACHE_HTTP_CLIENT"] ?? "bun").toLowerCase();
+    if (client === "node") {
+        return openNodeDownload(url, options.idleTimeoutMs ?? 30_000);
+    }
+    if (client === "curl") {
+        return openCurlDownload(url, options.idleTimeoutMs ?? 30_000);
+    }
     const controller = new AbortController();
     const onAbort = () => controller.abort();
     options.signal?.addEventListener("abort", onAbort, { once: true });
