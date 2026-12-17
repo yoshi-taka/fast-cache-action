@@ -117,10 +117,12 @@ jobs:
           sudo apt-get update && sudo apt-get install -y libzstd-dev
           mkdir -p bin/linux-x64
           cc -O2 -pthread -DHAVE_ZSTD -o bin/linux-x64/fast-cache-stream bench/native-stream.c -lzstd
-      - name: Create fixture
+      - name: Create a fixture large enough to time
         run: |
-          bun scripts/make-e2e-tree.ts fixtures/tree
-          bun scripts/make-e2e-tree.ts fixtures/expected
+          bun bench/gen-fixture.ts --files 50000 --out "$RUNNER_TEMP/fx"
+          mv "$RUNNER_TEMP/fx/tree" fixtures/tree
+          bun bench/gen-fixture.ts --files 50000 --out "$RUNNER_TEMP/fx2"
+          mv "$RUNNER_TEMP/fx2/tree" fixtures/expected
       - name: Save with upstream actions/cache
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -155,6 +157,17 @@ jobs:
           path: fixtures/tree
           key: native-restore-${{ github.run_id }}
       - name: Verify native
+        run: bun scripts/verify-tree.ts fixtures/expected fixtures/tree
+
+      - name: Wipe for upstream
+        run: rm -rf fixtures/tree
+      - name: Restore with upstream actions/cache
+        id: upstream
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fixtures/tree
+          key: native-restore-${{ github.run_id }}
+      - name: Verify upstream
         run: bun scripts/verify-tree.ts fixtures/expected fixtures/tree
       - name: Compare metrics
         run: |
