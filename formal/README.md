@@ -46,6 +46,17 @@ OpenJDK plus `z3` on `PATH`.
   delivery order, version consistency and fail-closed behavior, not HTTP
   retries or timeouts, which are covered by `test/ranges.test.ts`.
 
+## How StreamOrdering maps to the implementation
+
+| Model | Code |
+|---|---|
+| `NoReuse` | `release_segment` returns a segment only when its refcount reaches zero; parser and batch each hold a reference. |
+| `DependentOrder` | `order_enter`/`order_leave` around batched writes, `order_drain` before symlink creation and on repeated paths, and hardlink resolution after every writer joins. |
+| `Finished` | Directory metadata is applied last-wins after the join, mirroring the sequential archive semantics. |
+| Deadlock check | The bounded batch ring plus the segment pool is exactly the backpressure the model exercises. |
+
+`DrainStripe = FALSE` in `StreamOrderingBuggy.cfg` is the negative control.
+
 ## Bugs these models/tests found during development
 
 - The PAX extended header was emitted with type `0` instead of `x`, so system

@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 /*
  * Streaming native extraction prototype.
  *
@@ -26,6 +27,22 @@
 
 #ifdef HAVE_ZSTD
 #include <zstd.h>
+#endif
+
+#if defined(__linux__)
+#include <sys/syscall.h>
+#ifndef RESOLVE_BENEATH
+#define RESOLVE_BENEATH 0x08
+#define RESOLVE_NO_MAGICLINKS 0x02
+#endif
+#ifndef SYS_openat2
+#define SYS_openat2 437
+#endif
+struct open_how_local {
+    unsigned long long flags;
+    unsigned long long mode;
+    unsigned long long resolve;
+};
 #endif
 
 #define MAX_PATH 4096
@@ -74,10 +91,64 @@ static void set_add(char **table, const char *path) {
 
 static char *dir_table[SET_SLOTS];
 static char canonical_dest[MAX_PATH];
-static char raw_dest[MAX_PATH];
 #define MAX_ROOTS 16
 static char allowed_roots[MAX_ROOTS][MAX_PATH];
 static int allowed_count;
+static int root_fds[MAX_ROOTS];
+#ifndef O_PATH
+#define O_PATH O_RDONLY
+#endif
+static int under_root(const char *child, const char *root);
+
+/* openat2 with RESOLVE_BENEATH: the kernel keeps the walk under dirfd even
+ * across symlinks, so a swapped component cannot escape. Returns -1 with
+ * errno set; ENOSYS means the caller must fall back to the checked path. */
+static int open_beneath(int dirfd, const char *path, unsigned long long flags, unsigned long long mode) {
+#if defined(__linux__)
+    struct open_how_local how = { flags, mode, RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS };
+    return (int)syscall(SYS_openat2, dirfd, path, &how, sizeof(how));
+#else
+    (void)dirfd; (void)path; (void)flags; (void)mode;
+    errno = ENOSYS;
+    return -1;
+#endif
+}
+
+/* Open the parent of `full` under its allowed root, creating missing
+ * components one at a time. Returns the parent fd and, in *base, the final
+ * component (a pointer into full). */
+static int secure_parent(char *full, char **base) {
+    char *slash = strrchr(full, '/');
+    if (!slash || slash == full) { errno = EINVAL; return -1; }
+    *base = slash + 1;
+    *slash = 0;
+    int best = -1;
+    size_t bestlen = 0;
+    for (int i = 0; i < allowed_count; i++) {
+        size_t len = strlen(allowed_roots[i]);
+        if (under_root(full, allowed_roots[i]) && len >= bestlen) { best = i; bestlen = len; }
+    }
+    int fd = best >= 0 ? dup(root_fds[best]) : -1;
+    *slash = '/';
+    if (fd < 0) { errno = ENOENT; return -1; }
+    char *relative = full + bestlen;
+    while (*relative == '/') relative++;
+    char buffer[MAX_PATH];
+    snprintf(buffer, sizeof(buffer), "%s", relative);
+    char *save = NULL;
+    for (char *component = strtok_r(buffer, "/", &save); component; component = strtok_r(NULL, "/", &save)) {
+        int next = open_beneath(fd, component, O_PATH | O_DIRECTORY | O_CLOEXEC, 0);
+        if (next < 0 && errno == ENOENT) {
+            if (mkdirat(fd, component, 0777) && errno != EEXIST) { close(fd); return -1; }
+            next = open_beneath(fd, component, O_PATH | O_DIRECTORY | O_CLOEXEC, 0);
+        }
+        if (next < 0) { close(fd); return -1; }
+        close(fd);
+        fd = next;
+    }
+    return fd;
+}
+static char raw_dest[MAX_PATH];
 
 static int under_root(const char *child, const char *root) {
     size_t len = strlen(root);
@@ -495,6 +566,49 @@ static void release_segment(int index);
 
 static void write_entry(const struct bentry *entry, const struct bchunk *chunks) {
     maybe_jitter();
+#if defined(__linux__)
+    {
+        char path_copy[MAX_PATH];
+        snprintf(path_copy, sizeof(path_copy), "%s", entry->path);
+        char *base = NULL;
+        int parent = secure_parent(path_copy, &base);
+        if (parent >= 0) {
+            int fd = openat(parent, base, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, entry->mode);
+            if (fd < 0 && errno == EEXIST) {
+                struct stat existing;
+                if (!fstatat(parent, base, &existing, AT_SYMLINK_NOFOLLOW) && !S_ISDIR(existing.st_mode)) {
+                    unlinkat(parent, base, 0);
+                    fd = openat(parent, base, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, entry->mode);
+                }
+            }
+            if (fd < 0) {
+                close(parent);
+                __sync_fetch_and_add(&batch_failures, 1);
+                return;
+            }
+            for (int i = 0; i < entry->chunk_count; i++) {
+                const struct bchunk *chunk = &chunks[entry->first_chunk + i];
+                const char *p = segments[chunk->seg].data + chunk->offset;
+                long left = (long)chunk->length;
+                while (left > 0) {
+                    ssize_t w = write(fd, p, (size_t)left);
+                    if (w <= 0) break;
+                    p += w;
+                    left -= w;
+                }
+            }
+            if (entry->mode & 07000) fchmod(fd, entry->mode);
+            apply_times(fd, entry->mtime);
+            close(fd);
+            close(parent);
+            return;
+        }
+        if (errno != ENOSYS) {
+            __sync_fetch_and_add(&batch_failures, 1);
+            return;
+        }
+    }
+#endif
     int out = open(entry->path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, entry->mode);
     if (out < 0 && errno == EEXIST) {
         __sync_fetch_and_add(&stat_eexist, 1);
@@ -639,6 +753,9 @@ int main(int argc, char **argv) {
                 snprintf(allowed_roots[allowed_count++], MAX_PATH, "%s", resolved);
             }
         }
+    }
+    for (int i = 0; i < allowed_count; i++) {
+        root_fds[i] = open(allowed_roots[i], O_PATH | O_DIRECTORY | O_CLOEXEC);
     }
     int threads = argc > 2 ? atoi(argv[2]) : 1;
     if (threads < 1) threads = 1;
