@@ -11,6 +11,7 @@ answer different questions from the unit/integration suite.
 | TLA+ | `tla/TarParser.tla` | Does the parser consume header/data/padding exactly once and never start a header mid-entry? | Streaming state machines are where truncation and desync bugs live. |
 | TLA+ | `tla/CacheLifecycle.tla` | Are `CACHE_KEY`, `cache-hit`, save-on-exact-hit, lookup-only and fail-on-cache-miss invariants preserved? | These are the observable `actions/cache` lifecycle semantics. |
 | TLA+ | `tla/ExtractLinks.tla` | Can a hardlink source resolve through a symlink to an inode outside the allowed roots? The unsafe config checks only when the entry is parsed; the safe one rechecks at link time and still allows inside links. | Tar hardlinks are created at the end, after every symlink entry. |
+| TLA+ | `tla/StreamOrdering.tla` | Do dependent extraction operations execute in archive order, are independent ones order-insensitive, is a segment never reused while in flight, and can backpressure deadlock before completion? | The batched streaming engine overlaps writes with synchronous mkdir/symlink/link operations. |
 | TLA+ | `tla/RangeWindow.tla` | With a bounded window, out-of-order responses and a blob that changes between requests, are blocks delivered in order and never mixed from two versions? Does a mismatch fail closed? | `ranges.ts` relies on `If-Match` plus ordered delivery for correctness. |
 
 Run:

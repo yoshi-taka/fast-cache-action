@@ -579,6 +579,25 @@ static void flush_batch(void) {
     current_slot = -1;
 }
 
+/* ---- filesystem state transitions ---------------------------------------
+ * Same-path type changes, matching the production extractor:
+ *   file    over file     replace in place (O_TRUNC keeps hardlink identity)
+ *   file    over symlink  unlink, then create
+ *   file    over dir      reject (save/restore fails)
+ *   symlink over file     unlink, then symlink
+ *   symlink over symlink  unlink, then symlink
+ *   symlink over dir      reject
+ *   dir     over dir      accept, metadata applied at finalization
+ *   dir     over file     reject
+ *   dir     over symlink  accept if it resolves inside the roots
+ *   hardlink over file    unlink at resolution time, then link
+ *   hardlink over symlink unlink at resolution time, then link
+ *   hardlink over dir     rmdir at resolution time, then link
+ * Non-empty directories are never removed; a failed replace fails the run.
+ * Hardlinks resolve after every writer, so a later duplicate entry that
+ * recreates the path is resolved by the EEXIST retry in that loop.
+ */
+
 /* ---- extraction state ---- */
 struct dirmeta { char *path; unsigned mode; long mtime; };
 static struct dirmeta *dirs;
