@@ -99,6 +99,7 @@ static int root_fds[MAX_ROOTS];
 #define O_PATH O_RDONLY
 #endif
 static int under_root(const char *child, const char *root);
+static int secure_openat2;
 
 /* openat2 with RESOLVE_BENEATH: the kernel keeps the walk under dirfd even
  * across symlinks, so a swapped component cannot escape. Returns -1 with
@@ -567,7 +568,7 @@ static void release_segment(int index);
 static void write_entry(const struct bentry *entry, const struct bchunk *chunks) {
     maybe_jitter();
 #if defined(__linux__)
-    {
+    if (secure_openat2) {
         char path_copy[MAX_PATH];
         snprintf(path_copy, sizeof(path_copy), "%s", entry->path);
         char *base = NULL;
@@ -743,6 +744,7 @@ int main(int argc, char **argv) {
     }
     const char *dest = argv[1];
     jitter_us = getenv("FAST_CACHE_STREAM_JITTER") ? atoi(getenv("FAST_CACHE_STREAM_JITTER")) : 0;
+    secure_openat2 = getenv("FAST_CACHE_SECURE_OPENAT2") && strcmp(getenv("FAST_CACHE_SECURE_OPENAT2"), "0") != 0;
     snprintf(raw_dest, sizeof(raw_dest), "%s", dest);
     if (!realpath(dest, canonical_dest)) snprintf(canonical_dest, sizeof(canonical_dest), "%s", dest);
     snprintf(allowed_roots[allowed_count++], MAX_PATH, "%s", canonical_dest);
