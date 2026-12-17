@@ -370,6 +370,62 @@ jobs:
         with:
           path: ${{ runner.temp }}/modcache
           key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Wipe for range 1
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        run: |
+          chmod -R u+w "$RUNNER_TEMP/modcache" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/modcache"
+      - name: Restore with 1 range(s)
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "1"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-1.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Wipe for range 2
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        run: |
+          chmod -R u+w "$RUNNER_TEMP/modcache" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/modcache"
+      - name: Restore with 2 range(s)
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "2"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-2.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Wipe for range 4
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        run: |
+          chmod -R u+w "$RUNNER_TEMP/modcache" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/modcache"
+      - name: Restore with 4 range(s)
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "4"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-4.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Wipe for range 8
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        run: |
+          chmod -R u+w "$RUNNER_TEMP/modcache" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/modcache"
+      - name: Restore with 8 range(s)
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "8"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/range-8.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
       - name: Check the restored cache
         run: |
           du -sm "$RUNNER_TEMP/modcache" | cut -f1
@@ -388,6 +444,7 @@ jobs:
           path: |
             ${{ runner.temp }}/fast-save.jsonl
             ${{ runner.temp }}/fast-restore.jsonl
+            ${{ runner.temp }}/range-*.jsonl
             ${{ runner.temp }}/size.txt
             ${{ runner.temp }}/files.txt
           if-no-files-found: ignore
