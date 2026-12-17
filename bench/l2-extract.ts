@@ -153,7 +153,10 @@ const variants: Variant[] = [
           ] as Variant[])
         : []),
     ...(haveStream
-        ? ([["stream", (dir: string) => ["bash", "-c", `exec '${streamBin}' '${dir}' < '${rawTar}'`]]] as Variant[])
+        ? ([
+              ["stream-1", (dir: string) => ["bash", "-c", `exec '${streamBin}' '${dir}' 1 < '${rawTar}'`]],
+              ["stream-4", (dir: string) => ["bash", "-c", `exec '${streamBin}' '${dir}' 4 < '${rawTar}'`]]
+          ] as Variant[])
         : []),
     ["tar", dir => ["tar", "-xf", rawTar, "-C", dir]]
 ];
@@ -182,7 +185,7 @@ console.log(`\ntar ${(tarBytes / 1024 / 1024).toFixed(1)} MiB, runs=${runs}`);
 console.log("| fs | variant | wall ms | user ms | sys ms | files | MiB | digest |");
 console.log("|---|---|---:|---:|---:|---:|---:|---|");
 for (const target of targets) {
-    for (const variant of ["production", "native-1", "native-2", "native-4", "stream", "tar"]) {
+    for (const variant of ["production", "native-1", "native-2", "native-4", "stream-1", "stream-4", "tar"]) {
         const group = samples.filter(s => s.fs === target.name && s.variant === variant);
         if (group.length === 0) continue;
         console.log(

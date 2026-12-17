@@ -14,6 +14,7 @@
  * Build: cc -O2 -o native-stream native-stream.c
  */
 #include <errno.h>
+#include <pthread.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -195,6 +196,80 @@ static int discard_bytes(long n) {
     return 0;
 }
 
+static void apply_times(int fd, long mtime);
+
+/* ---- bounded parallel writer pool (fixed slots, payload copied in) ---- */
+#define SJOB_SLOTS 64
+#define SJOB_PAYLOAD (256 * 1024)
+
+struct sjob {
+    char path[MAX_PATH];
+    unsigned mode;
+    long mtime;
+    long size;
+    char payload[SJOB_PAYLOAD];
+};
+
+static struct sjob sjobs[SJOB_SLOTS];
+static int sj_head, sj_tail, sj_count, sj_done, sj_failures;
+static pthread_mutex_t sj_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t sj_ready = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t sj_space = PTHREAD_COND_INITIALIZER;
+
+static void write_sjob(const struct sjob *j) {
+    int out = open(j->path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, j->mode);
+    if (out < 0 && errno == EEXIST) {
+        struct stat existing;
+        if (!lstat(j->path, &existing) && !S_ISDIR(existing.st_mode)) {
+            unlink(j->path);
+            out = open(j->path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, j->mode);
+        }
+    }
+    if (out < 0) { __sync_fetch_and_add(&sj_failures, 1); return; }
+    long left = j->size;
+    const char *p = j->payload;
+    while (left > 0) {
+        ssize_t w = write(out, p, (size_t)left);
+        if (w <= 0) break;
+        p += w;
+        left -= w;
+    }
+    if (j->mode & 07000) fchmod(out, j->mode);
+    apply_times(out, j->mtime);
+    close(out);
+}
+
+static void *sjob_worker(void *unused) {
+    (void)unused;
+    for (;;) {
+        pthread_mutex_lock(&sj_mu);
+        while (sj_count == 0 && !sj_done) pthread_cond_wait(&sj_ready, &sj_mu);
+        if (sj_count == 0 && sj_done) { pthread_mutex_unlock(&sj_mu); return NULL; }
+        struct sjob job = sjobs[sj_head];
+        sj_head = (sj_head + 1) % SJOB_SLOTS;
+        sj_count--;
+        pthread_cond_signal(&sj_space);
+        pthread_mutex_unlock(&sj_mu);
+        write_sjob(&job);
+    }
+}
+
+static struct sjob *reserve_sjob(void) {
+    pthread_mutex_lock(&sj_mu);
+    while (sj_count == SJOB_SLOTS) pthread_cond_wait(&sj_space, &sj_mu);
+    struct sjob *slot = &sjobs[sj_tail];
+    pthread_mutex_unlock(&sj_mu);
+    return slot;
+}
+
+static void publish_sjob(void) {
+    pthread_mutex_lock(&sj_mu);
+    sj_tail = (sj_tail + 1) % SJOB_SLOTS;
+    sj_count++;
+    pthread_cond_signal(&sj_ready);
+    pthread_mutex_unlock(&sj_mu);
+}
+
 /* ---- extraction state ---- */
 struct dirmeta { char *path; unsigned mode; long mtime; };
 static struct dirmeta *dirs;
@@ -225,6 +300,13 @@ int main(int argc, char **argv) {
         return 2;
     }
     const char *dest = argv[1];
+    int threads = argc > 2 ? atoi(argv[2]) : 1;
+    if (threads < 1) threads = 1;
+    pthread_t pool[64];
+    if (threads > 1) {
+        if (threads > 64) threads = 64;
+        for (int i = 0; i < threads; i++) pthread_create(&pool[i], NULL, sjob_worker, NULL);
+    }
     mode_t mask = umask(0);
     umask(mask);
 
@@ -376,6 +458,29 @@ int main(int argc, char **argv) {
                     }
                 }
             }
+            if (threads > 1 && size <= SJOB_PAYLOAD && out < 0) {
+                close(out);
+                struct sjob *slot = reserve_sjob();
+                snprintf(slot->path, MAX_PATH, "%s", full);
+                long copied = 0;
+                while (copied < size) {
+                    if (seg_count == 0 && !input_eof) fill_one();
+                    if (seg_count == 0) return 3;
+                    long take = (long)(seg_len[seg_head] - seg_pos[seg_head]);
+                    if (take > size - copied) take = size - copied;
+                    memcpy(slot->payload + copied, seg_data[seg_head] + seg_pos[seg_head], (size_t)take);
+                    consume(take);
+                    copied += take;
+                }
+                slot->mode = mode;
+                slot->mtime = mtime;
+                slot->size = size;
+                publish_sjob();
+                files++;
+                bytes += size;
+                if (discard_bytes(padded - size)) return 3;
+                continue;
+            }
             long left = size;
             while (left > 0) {
                 if (seg_count == 0 && !input_eof && !fill_one()) break;
@@ -406,6 +511,14 @@ int main(int argc, char **argv) {
         }
     }
 
+    if (threads > 1) {
+        pthread_mutex_lock(&sj_mu);
+        sj_done = 1;
+        pthread_cond_broadcast(&sj_ready);
+        pthread_mutex_unlock(&sj_mu);
+        for (int i = 0; i < threads; i++) pthread_join(pool[i], NULL);
+    }
+
     int progress = 1;
     while (pending_count > 0 && progress) {
         progress = 0;
@@ -429,5 +542,5 @@ int main(int argc, char **argv) {
     }
     printf("files=%ld dirs=%ld symlinks=%ld hardlinks=%ld skipped=%ld bytes=%ld\\n",
            files, directories, symlinks, hardlinks, skipped, bytes);
-    return 0;
+    return sj_failures ? 6 : 0;
 }
