@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 
 import type { DownloadStream } from "../src/cache/http";
 import {
+    adaptWindow,
     downloadConcurrency,
     isAzureBlobUrl,
     openRanges,
@@ -352,6 +353,14 @@ test("range policy: explicit 2/4/8 on Linux Bun, Azure HTTPS hosts only", () => 
     expect(rangeBlockBytes(8)).toBe(8 * 1024 * 1024);
     expect(rangeBlockBytes(4)).toBe(4 * 1024 * 1024);
     expect(rangeBlockBytes(2)).toBe(4 * 1024 * 1024);
+});
+
+test("the adaptive window grows when starved and shrinks when the consumer is the bottleneck", () => {
+    expect(adaptWindow(8, 16, 5, 200)).toBe(9); // waited 200 ms for a block
+    expect(adaptWindow(8, 16, 500, 20)).toBe(7); // consumer took 500 ms for 20 ms of download
+    expect(adaptWindow(2, 16, 500, 20)).toBe(2); // never below two
+    expect(adaptWindow(16, 16, 5, 200)).toBe(16); // capped at the window
+    expect(adaptWindow(8, 16, 30, 30)).toBe(8); // balanced
 });
 
 test("parallel download defaults to 4 on GitHub-hosted Linux Bun only", () => {

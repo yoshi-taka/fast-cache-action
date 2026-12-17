@@ -8,7 +8,7 @@
  */
 import { USER_AGENT } from "../constants";
 import { HttpError } from "../errors";
-import { addBytes } from "../metrics";
+import { addBytes, setMeta } from "../metrics";
 import { openDownload, streamResponse, type DownloadStream } from "./http";
 import { hostedLinuxRunner } from "./config";
 
@@ -45,6 +45,22 @@ function parseContentRange(value: string | null): ContentRange {
         throw new Error(`Range response has an invalid Content-Range ${start}-${end}/${total}`);
     }
     return { start, end, total };
+}
+
+/**
+ * One step of the adaptive window. If the consumer had to wait for a block it
+ * is starved and the window grows; if the consumer takes much longer than the
+ * download did, more in-flight ranges would only pile up and the window
+ * shrinks. Bounded to [2, max].
+ */
+export function adaptWindow(limit: number, max: number, consumerMs: number, blockMs: number): number {
+    if (blockMs > 50) {
+        return Math.min(max, limit + 1);
+    }
+    if (consumerMs > 100 && consumerMs > blockMs * 2) {
+        return Math.max(2, limit - 1);
+    }
+    return limit;
 }
 
 /** 8 workers use 2 MiB blocks; 2 and 4 use 4 MiB, keeping at most 16 MiB in flight. */
@@ -284,8 +300,10 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
         options.signal?.removeEventListener("abort", onAbort);
         throw new Error(`Initial range exceeded the expected ${initialBytes} bytes`);
     }
+    const adaptive = process.env["FAST_CACHE_ADAPTIVE_DOWNLOAD"] !== "0";
+    let limit = window;
     // The initial block occupies one slot until its body is consumed.
-    fill(window - 1);
+    fill(limit - 1);
 
     const check = async function* (
         chunks: AsyncIterable<Uint8Array>,
@@ -318,26 +336,35 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
                     } catch (err) {
                         throw failure ?? err;
                     }
-                    fill(window);
+                    fill(limit);
+                    let lastYield = performance.now();
                     for (let index = 1; index < totalBlocks; index++) {
                         const pending = blocks.get(index);
                         if (!pending) {
                             throw failure ?? new Error("Range request was not started");
                         }
+                        const waitStart = performance.now();
                         let block: Uint8Array;
                         try {
                             block = await pending;
                         } catch (err) {
                             throw failure ?? err;
                         }
+                        const blockMs = performance.now() - waitStart;
+                        const consumerMs = waitStart - lastYield;
+                        if (adaptive) {
+                            limit = adaptWindow(limit, window, consumerMs, blockMs);
+                        }
                         // Refill as soon as a block is ready, before the consumer
                         // has handled it, so the next body drains in parallel.
                         blocks.delete(index);
-                        fill(window);
+                        fill(limit);
                         onChunk(block);
+                        lastYield = performance.now();
                         yield block;
                     }
                 } finally {
+                    setMeta("downloadWindowFinal", limit);
                     closed = true;
                     options.signal?.removeEventListener("abort", onAbort);
                     if (blocks.size) {
