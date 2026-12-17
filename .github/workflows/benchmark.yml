@@ -293,6 +293,105 @@ jobs:
           path: ${{ runner.temp }}/real-bench/results.json
           if-no-files-found: ignore
 
+  # Paired save/restore inventory against actions/cache on real repositories.
+  # Dispatch-only: clones and downloads several GB per VM.
+  cache-inventory:
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repo: etcd-io/etcd
+            os: ubuntu-latest
+          - repo: spf13/cobra
+            os: ubuntu-latest
+          - repo: grpc/grpc-go
+            os: ubuntu-latest
+          - repo: hashicorp/terraform
+            os: ubuntu-latest
+          - repo: prometheus/prometheus
+            os: ubuntu-latest
+          - repo: etcd-io/etcd
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Populate the repository cache
+        run: |
+          git clone --depth 1 "https://github.com/${{ matrix.repo }}.git" "$RUNNER_TEMP/repo"
+          cd "$RUNNER_TEMP/repo"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go mod download
+          du -sm "$RUNNER_TEMP/modcache" | cut -f1 > "$RUNNER_TEMP/size.txt"
+          find "$RUNNER_TEMP/modcache" -type f | wc -l > "$RUNNER_TEMP/files.txt"
+          echo "cache $(cat "$RUNNER_TEMP/size.txt") MiB, $(cat "$RUNNER_TEMP/files.txt") files"
+      - name: Wipe before the upstream save
+        run: echo "kept for parity; the cache is needed by the save"
+      - name: Save with actions/cache
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-up-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Wipe before the upstream restore
+        run: |
+          chmod -R u+w "$RUNNER_TEMP/modcache" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/modcache"
+      - name: Restore with actions/cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-up-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+
+      - name: Save with fast-cache
+        uses: ./save
+        env:
+          RUNNER_DEBUG: "1"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/fast-save.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Wipe before the fast restore
+        run: |
+          chmod -R u+w "$RUNNER_TEMP/modcache" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/modcache"
+      - name: Restore with fast-cache
+        uses: ./restore
+        env:
+          RUNNER_DEBUG: "1"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/fast-restore.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Check the restored cache
+        run: |
+          du -sm "$RUNNER_TEMP/modcache" | cut -f1
+          find "$RUNNER_TEMP/modcache" -type f | wc -l
+          test "$(du -sm "$RUNNER_TEMP/modcache" | cut -f1)" -ge "$(( $(cat "$RUNNER_TEMP/size.txt") - 1 ))"
+      - name: Record metrics
+        run: |
+          echo "repo ${{ matrix.repo }} on ${{ matrix.os }}"
+          echo "cache $(cat "$RUNNER_TEMP/size.txt") MiB / $(cat "$RUNNER_TEMP/files.txt") files"
+          tail -1 "$RUNNER_TEMP/fast-save.jsonl" || true
+          tail -1 "$RUNNER_TEMP/fast-restore.jsonl" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: inventory-${{ strategy.job-index }}
+          path: |
+            ${{ runner.temp }}/fast-save.jsonl
+            ${{ runner.temp }}/fast-restore.jsonl
+            ${{ runner.temp }}/size.txt
+            ${{ runner.temp }}/files.txt
+          if-no-files-found: ignore
+
   benchmark:
     strategy:
       fail-fast: false
