@@ -7,8 +7,15 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, "..");
 
+const trace = process.env.FAST_CACHE_STARTUP_TRACE === "1";
+const stamp = label => {
+    if (trace) console.error("[startup] bootstrap " + label + " t=" + process.uptime().toFixed(3) + "s");
+};
+stamp("loaded");
+
 function trySpawn(command, args) {
     return new Promise(resolve => {
+        stamp("spawn " + command);
         const child = spawn(command, args, { stdio: "inherit", env: process.env });
         let settled = false;
         const finish = code => {
@@ -18,7 +25,10 @@ function trySpawn(command, args) {
             }
         };
         child.on("error", () => finish(null));
-        child.on("exit", (code, signal) => finish(code ?? (signal ? 1 : 0)));
+        child.on("exit", (code, signal) => {
+            stamp("exit " + command + " code=" + (code ?? (signal ? 1 : 0)));
+            finish(code ?? (signal ? 1 : 0));
+        });
     });
 }
 

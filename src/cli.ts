@@ -1,5 +1,11 @@
 import { modeFromArgv, runMain } from "./main";
 
+const trace = process.env["FAST_CACHE_STARTUP_TRACE"] === "1";
+const stamp = (label: string): void => {
+    if (trace) process.stderr.write(`[startup] cli ${label} t=${process.uptime().toFixed(3)}s\n`);
+};
+stamp("entry");
+
 async function main(): Promise<void> {
     const fragmentIndex = process.argv.indexOf("--write-fragment");
     if (fragmentIndex >= 0) {
@@ -14,7 +20,10 @@ async function main(): Promise<void> {
     process.env["FAST_CACHE_FRAGMENT_SCRIPT"] =
         entry && /\.[cm]?[jt]s$/.test(entry) ? entry : "";
     process.env["FAST_CACHE_FRAGMENT_READY"] = "1";
-    process.exit(await runMain(modeFromArgv()));
+    stamp("before runMain");
+    const code = await runMain(modeFromArgv());
+    stamp("after runMain");
+    process.exit(code);
 }
 
 main().catch(error => {
