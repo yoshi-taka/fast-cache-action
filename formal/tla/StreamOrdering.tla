@@ -17,6 +17,12 @@
 
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
+\* DrainStripe = FALSE models an implementation that skips the drain; TLC must
+\* find DependentOrder violated. The safety condition for skipping a drain is
+\* that the operation cannot replace an existing path (mkdir of a new
+\* directory) or that it resolves after every writer (hardlinks).
+CONSTANT DrainStripe
+
 \* Concrete small model: two subtrees (a and x), two segments, one hardlink.
 Ops ==
   << [kind |-> "write", path |-> "a/b", effect |-> "f1"],
@@ -66,7 +72,7 @@ ParseWrite ==
 ParseSync ==
   /\ parsed < Len(Ops)
   /\ Ops[parsed + 1].kind \in {"sync", "link"}
-  /\ \A i \in inflight : StripeOf(Ops[i].path) # StripeOf(Ops[parsed + 1].path)
+  /\ (DrainStripe => \A i \in inflight : StripeOf(Ops[i].path) # StripeOf(Ops[parsed + 1].path))
   /\ (Ops[parsed + 1].kind = "link" => inflight = {})
   /\ parsed' = parsed + 1
   /\ final' = [final EXCEPT ![Ops[parsed + 1].path] = Ops[parsed + 1].effect]

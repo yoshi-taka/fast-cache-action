@@ -131,6 +131,18 @@ grep -q 'No error has been found' "$tmp/ordering.out" || {
     fail=1
 }
 echo "  StreamOrdering: $(grep -o '[0-9]* distinct states found' "$tmp/ordering.out" | head -1)"
+# Skipping the drain must be caught: otherwise the invariant checks nothing.
+set +e
+"$JAVA" -cp tools/tla2tools.jar tlc2.TLC -config tla/StreamOrderingBuggy.cfg tla/StreamOrdering.tla > "$tmp/ordering-buggy.out" 2>&1
+buggy_code=$?
+set -e
+if [ "$buggy_code" -eq 0 ] || ! grep -q 'Invariant DependentOrder is violated' "$tmp/ordering-buggy.out"; then
+    echo "FAIL: StreamOrdering without the drain did not produce the expected counterexample" >&2
+    cat "$tmp/ordering-buggy.out" >&2
+    fail=1
+else
+    echo "  StreamOrdering (no drain): DependentOrder violated as expected"
+fi
 for cfg in CacheLifecycle.cfg CacheLifecycle.read.cfg; do
     out="$tmp/lifecycle-${cfg%.cfg}.out"
     "$JAVA" -cp tools/tla2tools.jar tlc2.TLC -config "tla/$cfg" tla/CacheLifecycle.tla > "$out" 2>&1 || {
