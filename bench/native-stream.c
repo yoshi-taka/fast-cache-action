@@ -24,6 +24,10 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifdef HAVE_ZSTD
+#include <zstd.h>
+#endif
+
 #define MAX_PATH 4096
 
 static long octal(const char *p, int n) {
@@ -231,12 +235,55 @@ static void release_segment(int index) {
 
 static void flush_batch(void);
 
+#ifdef HAVE_ZSTD
+static ZSTD_DStream *decoder;
+static unsigned char in_buffer[128 * 1024];
+static size_t in_pos, in_size;
+static int stdin_eof;
+
+static int refill_input(void) {
+    if (in_pos < in_size) return 1;
+    if (stdin_eof) return 0;
+    ssize_t n = read(0, in_buffer, sizeof(in_buffer));
+    if (n <= 0) { stdin_eof = 1; return 0; }
+    in_pos = 0;
+    in_size = (size_t)n;
+    return 1;
+}
+
+/* Decompress into a segment. Returns the bytes produced (0 at EOF). */
+static int fill_segment_zstd(int index) {
+    size_t used = 0;
+    while (used < SEG_SIZE) {
+        if (!refill_input()) break;
+        ZSTD_inBuffer in = { in_buffer, in_size, in_pos };
+        ZSTD_outBuffer out = { segments[index].data + used, SEG_SIZE - used, 0 };
+        size_t ret = ZSTD_decompressStream(decoder, &out, &in);
+        if (ZSTD_isError(ret)) {
+            fprintf(stderr, "zstd: %s\n", ZSTD_getErrorName(ret));
+            exit(2);
+        }
+        in_pos = in.pos;
+        used += out.pos;
+    }
+    return (int)used;
+}
+#endif
+
 static int fill_one(void) {
     if (q_count == SEG_COUNT) return 0;
     /* The pool may be empty; publish pending work so writers can drain it. */
     flush_batch();
     int index = acquire_segment();
-    ssize_t n = read(0, segments[index].data, SEG_SIZE);
+    ssize_t n;
+#ifdef HAVE_ZSTD
+    if (decoder) {
+        n = fill_segment_zstd(index);
+    } else
+#endif
+    {
+        n = read(0, segments[index].data, SEG_SIZE);
+    }
     if (n <= 0) {
         release_segment(index);
         if (n < 0) { perror("read"); exit(2); }
@@ -467,6 +514,19 @@ int main(int argc, char **argv) {
     int threads = argc > 2 ? atoi(argv[2]) : 1;
     if (threads < 1) threads = 1;
     int batch_limit = argc > 3 && strcmp(argv[3], "batch") == 0 ? BATCH_ENTRIES : 1;
+#ifdef HAVE_ZSTD
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--zstd") == 0) {
+            decoder = ZSTD_createDStream();
+            if (!decoder) { fprintf(stderr, "zstd: cannot create decoder\n"); return 2; }
+            ZSTD_initDStream(decoder);
+        }
+    }
+#else
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--zstd") == 0) { fprintf(stderr, "not built with libzstd\n"); return 2; }
+    }
+#endif
     pool_init();
     for (int i = 0; i < BATCH_SLOTS; i++) free_q[i] = i;
     free_count = BATCH_SLOTS;
@@ -746,8 +806,8 @@ int main(int argc, char **argv) {
             close(d);
         }
     }
-    printf("files=%ld dirs=%ld symlinks=%ld hardlinks=%ld skipped=%ld bytes=%ld zero_copy=%ld batches=%ld entries_batched=%ld\n",
+    fprintf(stderr, "files=%ld dirs=%ld symlinks=%ld hardlinks=%ld skipped=%ld bytes=%ld zero_copy=%ld batches=%ld entries_batched=%ld\n",
            files, directories, symlinks, hardlinks, skipped, bytes, zero_copy_bytes, batches_published, entries_published);
-    printf("pool_pushes=%ld cas_failures=%ld pool_waits=%ld eexist=%ld\n", stat_pushes, stat_cas_failures, stat_pool_waits, stat_eexist);
+    fprintf(stderr, "pool_pushes=%ld cas_failures=%ld pool_waits=%ld eexist=%ld\n", stat_pushes, stat_cas_failures, stat_pool_waits, stat_eexist);
     return batch_failures ? 6 : 0;
 }

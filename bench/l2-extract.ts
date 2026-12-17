@@ -12,6 +12,7 @@
  *
  * Usage: bun run bench:l2 --tree <dir> --out <workdir> [--runs 2]
  */
+import { createReadStream } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -19,6 +20,8 @@ import { lstat, mkdir, readFile, readdir, readlink, rm, stat, symlink, writeFile
 import * as path from "node:path";
 
 import { resolvePaths } from "../src/archive/paths";
+import { compressIterable } from "../src/archive/compression";
+import { CompressionMethod } from "../src/constants";
 import { createArchiveStream } from "../src/archive/writer";
 
 function arg(name: string, fallback: string): string {
@@ -48,6 +51,14 @@ const rawTar = path.join(out, "raw.tar");
     await stream.end();
 }
 const tarBytes = (await stat(rawTar)).size;
+const rawTarZst = path.join(out, "raw.tar.zst");
+{
+    const writer = Bun.file(rawTarZst).writer();
+    for await (const chunk of compressIterable(createReadStream(rawTar), CompressionMethod.ZstdWithoutLong)) {
+        writer.write(chunk);
+    }
+    await writer.end();
+}
 
 // ---- native prototype ----
 const nativeBin = path.join(out, "native-extract");
@@ -62,6 +73,17 @@ const streamCompiled = spawnSync("cc", ["-O2", "-o", streamBin, "bench/native-st
     encoding: "utf8"
 });
 const haveStream = streamCompiled.status === 0;
+const zstdStreamBin = path.join(out, "native-stream-zstd");
+const zstdFlags = process.platform === "darwin" ? ["-I/opt/homebrew/include", "-L/opt/homebrew/lib"] : [];
+const zstdStreamCompiled = spawnSync(
+    "cc",
+    ["-O2", "-DHAVE_ZSTD", ...zstdFlags, "-o", zstdStreamBin, "bench/native-stream.c", "-lzstd"],
+    { cwd: root, encoding: "utf8" }
+);
+const haveZstdStream = zstdStreamCompiled.status === 0;
+if (!haveZstdStream) {
+    console.log(`stream-zstd skipped: cc failed: ${(zstdStreamCompiled.stderr ?? "").trim().split("\n").slice(-1)[0]}`);
+}
 if (!haveStream) {
     console.log(`stream skipped: cc failed: ${(streamCompiled.stderr ?? "").trim().split("\n").slice(-1)[0]}`);
 }
@@ -178,7 +200,10 @@ const variants: Variant[] = [
               ["stream-zero-1", (dir: string) => ["bash", "-c", `exec '${streamBin}' '${dir}' 1 zero < '${rawTar}'`]],
               ["stream-zero-4", (dir: string) => ["bash", "-c", `exec '${streamBin}' '${dir}' 4 zero < '${rawTar}'`]],
               ["stream-batch-1", (dir: string) => ["bash", "-c", `exec '${streamBin}' '${dir}' 1 batch < '${rawTar}'`]],
-              ["stream-batch-4", (dir: string) => ["bash", "-c", `exec '${streamBin}' '${dir}' 4 batch < '${rawTar}'`]]
+              ["stream-batch-4", (dir: string) => ["bash", "-c", `exec '${streamBin}' '${dir}' 4 batch < '${rawTar}'`]],
+              ...(haveZstdStream
+                  ? ([["stream-zstd-batch-4", (dir: string) => ["bash", "-c", `exec '${zstdStreamBin}' '${dir}' 4 batch --zstd < '${rawTarZst}'`]]] as Variant[])
+                  : [])
           ] as Variant[])
         : []),
     ["tar", dir => ["tar", "-xf", rawTar, "-C", dir]]
@@ -212,7 +237,7 @@ console.log(`\ntar ${(tarBytes / 1024 / 1024).toFixed(1)} MiB, runs=${runs}`);
 console.log("| fs | variant | wall ms | user ms | sys ms | files | MiB | digest |");
 console.log("|---|---|---:|---:|---:|---:|---:|---|");
 for (const target of targets) {
-    for (const variant of ["production", "native-1", "native-2", "native-4", "stream-zero-1", "stream-zero-4", "stream-batch-1", "stream-batch-4", "tar"]) {
+    for (const variant of ["production", "native-1", "native-2", "native-4", "stream-zero-1", "stream-zero-4", "stream-batch-1", "stream-batch-4", "stream-zstd-batch-4", "tar"]) {
         const group = samples.filter(s => s.fs === target.name && s.variant === variant);
         if (group.length === 0) continue;
         console.log(
