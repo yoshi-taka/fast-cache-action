@@ -20,6 +20,10 @@ function arg(name: string, fallback: string): string {
 }
 
 const iterations = parseInt(arg("iterations", "200"), 10);
+const threadOptions = arg("threads", "1,2,3,4").split(",").map(Number);
+const modeOptions = arg("modes", "zero,batch").split(",");
+const sanitize = arg("sanitize", "");
+const jitter = arg("jitter", "0");
 let seed = parseInt(arg("seed", "1234"), 10) >>> 0;
 const random = (): number => {
     seed = (seed * 1664525 + 1013904223) >>> 0;
@@ -30,7 +34,11 @@ const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.le
 const root = path.resolve(import.meta.dir, "..");
 const work = await mkdtemp(path.join(os.tmpdir(), "native-fuzz-"));
 const binary = path.resolve(arg("binary", path.join(work, "native-stream")));
-const built = spawnSync("cc", ["-O2", "-pthread", "-o", binary, "bench/native-stream.c"], { cwd: root, encoding: "utf8" });
+const sanitizeFlags = sanitize ? [`-fsanitize=${sanitize}`, "-fno-omit-frame-pointer", "-g"] : [];
+const built = spawnSync("cc", ["-O1", "-pthread", ...sanitizeFlags, "-o", binary, "bench/native-stream.c"], {
+    cwd: root,
+    encoding: "utf8"
+});
 if (built.status !== 0) {
     console.error(`cc failed: ${built.stderr}`);
     process.exit(2);
@@ -111,6 +119,7 @@ interface Manifest {
 
 async function manifest(dir: string): Promise<Manifest> {
     const entries = new Map<string, string>();
+    const groups = new Map<string, string[]>();
     const walk = async (current: string): Promise<void> => {
         for (const name of (await readdir(current)).sort()) {
             const item = path.join(current, name);
@@ -124,10 +133,19 @@ async function manifest(dir: string): Promise<Manifest> {
             } else {
                 const hash = createHash("sha256").update(await readFile(item)).digest("hex").slice(0, 8);
                 entries.set(rel, `f:${info.mode & 0o7777}:${Math.floor(info.mtimeMs / 1000)}:${info.size}:${hash}`);
+                if (info.nlink > 1) {
+                    const key = `${info.dev}:${info.ino}`;
+                    groups.set(key, [...(groups.get(key) ?? []), rel]);
+                }
             }
         }
     };
     await walk(dir);
+    for (const members of groups.values()) {
+        if (members.length < 2) continue;
+        const label = [...members].sort().join("+");
+        for (const member of members) entries.set(member, `${entries.get(member)}:hard:${label}`);
+    }
     return { entries };
 }
 
@@ -155,7 +173,13 @@ for (let i = 0; i < iterations; i++) {
         await extractor.finish().catch(() => undefined);
     }
 
-    const native = spawnSync(binary, [destNative, "4", "batch"], { input: archive, encoding: "buffer" });
+    const threads = pick(threadOptions);
+    const mode = pick(modeOptions);
+    const native = spawnSync(binary, [destNative, String(threads), mode], {
+        input: archive,
+        encoding: "buffer",
+        env: { ...process.env, FAST_CACHE_STREAM_JITTER: jitter }
+    });
     const nativeError = native.status === 0 ? undefined : `exit ${native.status}`;
 
     const productionManifest = await manifest(destProduction);
@@ -172,7 +196,7 @@ for (let i = 0; i < iterations; i++) {
         await mkdir(dump, { recursive: true });
         await writeFile(path.join(dump, "archive.tar"), archive);
         console.log(`  dumped ${dump}`);
-        console.log(`case ${i}: ${differences.length} differences, productionError=${productionError ?? "none"}, nativeError=${nativeError ?? "none"}`);
+        console.log(`case ${i}: ${differences.length} differences (threads=${threads} mode=${mode}), productionError=${productionError ?? "none"}, nativeError=${nativeError ?? "none"}`);
         for (const key of differences.slice(0, 3)) {
             console.log(`  ${key}: production=${productionManifest.entries.get(key)} native=${nativeManifest.entries.get(key)}`);
         }
@@ -180,6 +204,12 @@ for (let i = 0; i < iterations; i++) {
     }
     if (outsideFiles > 0) {
         leaks++;
+        const dump = path.join(os.tmpdir(), `native-fuzz-leak-${i}`);
+        await mkdir(dump, { recursive: true });
+        await writeFile(path.join(dump, "archive.tar"), archive);
+        for (const leaked of await readdir(outside)) {
+            await writeFile(path.join(dump, `leaked-${leaked}`), await readFile(path.join(outside, leaked)));
+        }
         console.log(`case ${i}: LEAK ${outsideFiles} files outside (productionError=${productionError ?? "none"})`);
     }
     await rm(base, { recursive: true, force: true });

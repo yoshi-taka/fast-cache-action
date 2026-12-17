@@ -200,6 +200,12 @@ static int input_eof;
 static int pool_waiters;
 static long stat_pushes, stat_cas_failures, stat_pool_waits;
 static long stat_eexist, stat_ref_ops, stat_wakeups, stat_segment_ns, stat_segment_done, stat_writer_busy_ns;
+static int jitter_us;
+static void maybe_jitter(void) {
+    if (!jitter_us) return;
+    struct timespec ts = { 0, (long)(rand() % jitter_us) * 1000L };
+    nanosleep(&ts, NULL);
+}
 static long now_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -232,6 +238,50 @@ static void push_free(int index) {
         __sync_fetch_and_add(&stat_cas_failures, 1);
         old = free_top;
     }
+}
+
+/* ---- subtree ordering ---------------------------------------------------
+ * Operations that observe the filesystem (mkdir, symlink, link) run on the
+ * parser thread while batched file writes run on writers. Each top-level
+ * subtree has a stripe with an in-flight counter: a synchronous operation
+ * waits until every earlier write in that subtree has completed, and a
+ * repeated path drains before it is queued again.
+ */
+#define STRIPES 64
+static long inflight[STRIPES];
+static pthread_mutex_t order_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t order_cv = PTHREAD_COND_INITIALIZER;
+static char *queued_paths[SET_SLOTS];
+
+static int stripe_of(const char *name) {
+    unsigned h = 2166136261u;
+    for (const char *p = name; *p && *p != '/'; p++) {
+        h ^= (unsigned char)*p;
+        h *= 16777619u;
+    }
+    return (int)(h % STRIPES);
+}
+
+static void order_enter(int stripe) {
+    pthread_mutex_lock(&order_mu);
+    inflight[stripe]++;
+    pthread_mutex_unlock(&order_mu);
+}
+
+static void order_leave(int stripe) {
+    pthread_mutex_lock(&order_mu);
+    if (--inflight[stripe] == 0) pthread_cond_broadcast(&order_cv);
+    pthread_mutex_unlock(&order_mu);
+}
+
+static void flush_batch(void);
+
+static void order_drain(int stripe) {
+    /* Pending entries may still sit in an unpublished batch. */
+    flush_batch();
+    pthread_mutex_lock(&order_mu);
+    while (inflight[stripe] > 0) pthread_cond_wait(&order_cv, &order_mu);
+    pthread_mutex_unlock(&order_mu);
 }
 
 static void pool_init(void) {
@@ -420,6 +470,7 @@ struct bentry {
     long size;
     int first_chunk;
     int chunk_count;
+    int stripe;
 };
 struct bchunk { int seg; size_t offset, length; };
 struct batch {
@@ -443,6 +494,7 @@ static long batches_published, entries_published;
 static void release_segment(int index);
 
 static void write_entry(const struct bentry *entry, const struct bchunk *chunks) {
+    maybe_jitter();
     int out = open(entry->path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, entry->mode);
     if (out < 0 && errno == EEXIST) {
         __sync_fetch_and_add(&stat_eexist, 1);
@@ -483,7 +535,10 @@ static void *batch_worker(void *unused) {
 
         struct batch *batch = &batches[slot];
         long busy_start = now_ns();
-        for (int i = 0; i < batch->entries; i++) write_entry(&batch->entry[i], batch->chunk);
+        for (int i = 0; i < batch->entries; i++) {
+            write_entry(&batch->entry[i], batch->chunk);
+            order_leave(batch->entry[i].stripe);
+        }
         for (int i = 0; i < batch->chunks; i++) release_segment(batch->chunk[i].seg);
         __sync_fetch_and_add(&stat_writer_busy_ns, now_ns() - busy_start);
 
@@ -554,6 +609,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     const char *dest = argv[1];
+    jitter_us = getenv("FAST_CACHE_STREAM_JITTER") ? atoi(getenv("FAST_CACHE_STREAM_JITTER")) : 0;
     snprintf(raw_dest, sizeof(raw_dest), "%s", dest);
     if (!realpath(dest, canonical_dest)) snprintf(canonical_dest, sizeof(canonical_dest), "%s", dest);
     snprintf(allowed_roots[allowed_count++], MAX_PATH, "%s", canonical_dest);
@@ -697,6 +753,10 @@ int main(int argc, char **argv) {
         long padded = ((size + 511) / 512) * 512;
         int unsafe = effective_name[0] == '/' || !strcmp(effective_name, "..") || strstr(effective_name, "../") ||
                      strstr(effective_name, "/..") || strlen(effective_name) + strlen(dest) + 2 >= MAX_PATH;
+        int stripe = stripe_of(effective_name);
+        if (type == '5' || type == '2' || type == '1') {
+            order_drain(stripe);
+        }
         if (type == '5') {
             snprintf(full, sizeof(full), "%s/%s", dest, effective_name);
             normalize_path(full);
@@ -733,7 +793,7 @@ int main(int argc, char **argv) {
             normalize_path(full);
             int may_write = !unsafe && !under_archive_symlink(full);
             if (may_write && make_parents(full)) return 4;
-            if (threads > 1 && size > 0) {
+            if (may_write && threads > 1 && size > 0) {
                 int needed_chunks = 0;
                 long probe = size;
                 for (int i = 0; i < q_count && probe > 0; i++) {
@@ -760,9 +820,15 @@ int main(int argc, char **argv) {
                         current->bytes + size > BATCH_BYTES) {
                         flush_batch();
                     }
+                    if (set_contains(queued_paths, full)) {
+                        order_drain(stripe);
+                    }
+                    set_add(queued_paths, full);
                     if (!current) current = reserve_batch();
                     struct bentry *entry = &current->entry[current->entries];
                     snprintf(entry->path, MAX_PATH, "%s", full);
+                    entry->stripe = stripe;
+                    order_enter(stripe);
                     entry->mode = mode;
                     entry->mtime = mtime;
                     entry->size = size;
@@ -790,6 +856,7 @@ int main(int argc, char **argv) {
                     bytes += size;
                     zero_copy_bytes += size;
                     if (batch_limit == 1) flush_batch();
+                    maybe_jitter();
                     continue;
                 }
             }
