@@ -79,6 +79,24 @@ jobs:
           bun bench/gen-fixture.ts --files 1000000 --out "$RUNNER_TEMP/l2m"
           bun run bench:l2 -- --tree "$RUNNER_TEMP/l2m/tree" --out "$RUNNER_TEMP/l2m-out" --runs 1
 
+  # 3M entries with the variant set that matters for the decision. Its own
+  # runner and a longer timeout: 1M already hit 45 minutes. Dispatch-only.
+  extraction-3m:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - run: sudo apt-get update && sudo apt-get install -y libzstd-dev
+      - name: Extraction L2 at 3M entries
+        run: |
+          bun bench/gen-fixture.ts --files 3000000 --out "$RUNNER_TEMP/l3m"
+          bun run bench:l2 -- --tree "$RUNNER_TEMP/l3m/tree" --out "$RUNNER_TEMP/l3m-out" --runs 1             --variants production,native-4,stream-batch-4,stream-zstd-batch-4,tar
+
   formal:
     runs-on: ubuntu-latest
     timeout-minutes: 20

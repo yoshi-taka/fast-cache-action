@@ -221,8 +221,10 @@ const variants: Variant[] = [
     ["tar", dir => ["tar", "-xf", rawTar, "-C", dir]]
 ];
 
+const wanted = arg("variants", "");
+const selected = wanted ? variants.filter(([name]) => wanted.split(",").includes(name)) : variants;
 for (let run = 0; run < runs; run++) {
-    const order = run % 2 === 0 ? variants : [...variants].reverse();
+    const order = run % 2 === 0 ? selected : [...selected].reverse();
     for (const target of targets) {
         await rm(target.root, { recursive: true, force: true });
         for (const [variant, command] of order) {
