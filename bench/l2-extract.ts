@@ -52,6 +52,15 @@ const compiled = spawnSync("cc", ["-O2", "-o", nativeBin, "bench/native-extract.
     encoding: "utf8"
 });
 const haveNative = compiled.status === 0;
+const streamBin = path.join(out, "native-stream");
+const streamCompiled = spawnSync("cc", ["-O2", "-o", streamBin, "bench/native-stream.c"], {
+    cwd: root,
+    encoding: "utf8"
+});
+const haveStream = streamCompiled.status === 0;
+if (!haveStream) {
+    console.log(`stream skipped: cc failed: ${(streamCompiled.stderr ?? "").trim().split("\n").slice(-1)[0]}`);
+}
 if (!haveNative) {
     console.log(`native skipped: cc failed:\n${compiled.stderr ?? ""}`);
 }
@@ -143,6 +152,9 @@ const variants: Variant[] = [
               ["native-4", (dir: string) => [nativeBin, rawTar, dir, "4"]]
           ] as Variant[])
         : []),
+    ...(haveStream
+        ? ([["stream", (dir: string) => ["bash", "-c", `exec '${streamBin}' '${dir}' < '${rawTar}'`]]] as Variant[])
+        : []),
     ["tar", dir => ["tar", "-xf", rawTar, "-C", dir]]
 ];
 
@@ -170,7 +182,7 @@ console.log(`\ntar ${(tarBytes / 1024 / 1024).toFixed(1)} MiB, runs=${runs}`);
 console.log("| fs | variant | wall ms | user ms | sys ms | files | MiB | digest |");
 console.log("|---|---|---:|---:|---:|---:|---:|---|");
 for (const target of targets) {
-    for (const variant of ["production", "native-1", "native-2", "native-4", "tar"]) {
+    for (const variant of ["production", "native-1", "native-2", "native-4", "stream", "tar"]) {
         const group = samples.filter(s => s.fs === target.name && s.variant === variant);
         if (group.length === 0) continue;
         console.log(
