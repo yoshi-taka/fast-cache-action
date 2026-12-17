@@ -74,6 +74,7 @@ static void set_add(char **table, const char *path) {
 
 static char *dir_table[SET_SLOTS];
 static char canonical_dest[MAX_PATH];
+static char raw_dest[MAX_PATH];
 #define MAX_ROOTS 16
 static char allowed_roots[MAX_ROOTS][MAX_PATH];
 static int allowed_count;
@@ -90,6 +91,16 @@ static int under_allowed(const char *resolved) {
     }
     return 0;
 }
+
+/* The destination and allowed roots are trust boundaries; their ancestors are
+ * host paths (often symlinks such as /var on macOS) and are not validated. */
+static int boundary_or_ancestor(const char *dir) {
+    if (under_root(canonical_dest, dir) || under_root(raw_dest, dir)) return 1;
+    for (int i = 0; i < allowed_count; i++) {
+        if (under_root(allowed_roots[i], dir)) return 1;
+    }
+    return 0;
+}
 static char *link_table[SET_SLOTS];
 
 static int ensure_dir(const char *path) {
@@ -102,9 +113,11 @@ static int ensure_dir(const char *path) {
     struct stat info;
     if (lstat(path, &info)) return -1;
     if (S_ISLNK(info.st_mode)) {
-        /* A pre-existing symlink is only a bridge if it leaves the root. */
-        char resolved[MAX_PATH];
-        if (!realpath(path, resolved) || !under_allowed(resolved)) return -1;
+        /* A pre-existing symlink is only a bridge if it leaves the roots. */
+        if (!boundary_or_ancestor(path)) {
+            char resolved[MAX_PATH];
+            if (!realpath(path, resolved) || !under_allowed(resolved)) return -1;
+        }
     } else if (!S_ISDIR(info.st_mode)) {
         return -1;
     }
@@ -125,6 +138,17 @@ static int under_archive_symlink(const char *path) {
         if (found) return 1;
     }
     return 0;
+}
+
+/* Collapse repeated slashes and "." segments, as path.resolve does. */
+static void normalize_path(char *p) {
+    char *out = p;
+    for (char *in = p; *in;) {
+        if (in[0] == '/' && in[1] == '/') { in++; continue; }
+        if (in[0] == '/' && in[1] == '.' && (in[2] == '/' || in[2] == 0)) { in += 2; continue; }
+        *out++ = *in++;
+    }
+    *out = 0;
 }
 
 static int make_parents(char *path) {
@@ -530,6 +554,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     const char *dest = argv[1];
+    snprintf(raw_dest, sizeof(raw_dest), "%s", dest);
     if (!realpath(dest, canonical_dest)) snprintf(canonical_dest, sizeof(canonical_dest), "%s", dest);
     snprintf(allowed_roots[allowed_count++], MAX_PATH, "%s", canonical_dest);
     for (int i = 1; i < argc; i++) {
@@ -674,15 +699,17 @@ int main(int argc, char **argv) {
                      strstr(effective_name, "/..") || strlen(effective_name) + strlen(dest) + 2 >= MAX_PATH;
         if (type == '5') {
             snprintf(full, sizeof(full), "%s/%s", dest, effective_name);
+            normalize_path(full);
             size_t len = strlen(full);
             while (len > 1 && full[len - 1] == '/') full[--len] = 0;
             if (!unsafe && !under_archive_symlink(full)) {
-                if (ensure_dir(full)) { perror(full); return 4; }
+                if (make_parents(full) || ensure_dir(full)) { perror(full); return 4; }
                 record_dir(full, mode, mtime);
                 directories++;
             } else skipped++;
         } else if (type == '2') {
             snprintf(full, sizeof(full), "%s/%s", dest, effective_name);
+            normalize_path(full);
             if (unsafe || !effective_link[0] || under_archive_symlink(full)) skipped++;
             else {
                 if (make_parents(full)) return 4;
@@ -694,6 +721,7 @@ int main(int argc, char **argv) {
             char target[MAX_PATH];
             snprintf(full, sizeof(full), "%s/%s", dest, effective_name);
             snprintf(target, sizeof(target), "%s/%s", dest, effective_link);
+            normalize_path(target);
             if (unsafe || effective_link[0] == '/' || strstr(effective_link, "..") ||
                 under_archive_symlink(full) || under_archive_symlink(target)) skipped++;
             else if (make_parents(full)) return 4;
@@ -702,6 +730,7 @@ int main(int argc, char **argv) {
             else defer_link(full, target);
         } else if (type == '0' || type == 0 || type == '7') {
             snprintf(full, sizeof(full), "%s/%s", dest, effective_name);
+            normalize_path(full);
             int may_write = !unsafe && !under_archive_symlink(full);
             if (may_write && make_parents(full)) return 4;
             if (threads > 1 && size > 0) {
@@ -828,7 +857,12 @@ int main(int argc, char **argv) {
     }
     if (pending_count > 0) { fprintf(stderr, "unresolved hardlinks: %ld\n", pending_count); return 5; }
 
+    static char *applied[SET_SLOTS];
     for (long i = dir_count - 1; i >= 0; i--) {
+        /* Reverse order finalizes children first; a repeated header must keep
+         * its last mode and mtime, so skip paths applied earlier in this walk. */
+        if (set_contains(applied, dirs[i].path)) continue;
+        set_add(applied, dirs[i].path);
         int d = open(dirs[i].path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (d >= 0) {
             fchmod(d, dirs[i].mode & ~mask);
