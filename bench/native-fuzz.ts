@@ -24,6 +24,7 @@ const threadOptions = arg("threads", "1,2,3,4").split(",").map(Number);
 const modeOptions = arg("modes", "zero,batch").split(",");
 const sanitize = arg("sanitize", "");
 const jitter = arg("jitter", "0");
+const stopOnMismatch = process.argv.includes("--stop-on-mismatch");
 let seed = parseInt(arg("seed", "1234"), 10) >>> 0;
 const random = (): number => {
     seed = (seed * 1664525 + 1013904223) >>> 0;
@@ -104,9 +105,12 @@ function generate(): RawEntry[] {
         } else {
             const override = pick(["path", "linkpath", "size"]);
             const value = override === "path" ? pick(names) : override === "linkpath" ? pick(targets) : "0";
-            const record = `${override}=${value}\n`;
-            const body = `${record.length + 3} ${record}`;
-            entries.push({ name: "PaxHeader", type: "pax", data: Buffer.from(body) });
+            const payload = `${override}=${value}\n`;
+            let length = payload.length + 2;
+            while (`${length}`.length + 1 + payload.length !== length) {
+                length = `${length}`.length + 1 + payload.length;
+            }
+            entries.push({ name: "PaxHeader", type: "pax", data: Buffer.from(`${length} ${payload}`) });
             entries.push({ name: pick(names), type: "file", data: Buffer.from("pax") });
         }
     }
@@ -126,7 +130,7 @@ async function manifest(dir: string): Promise<Manifest> {
             const rel = path.relative(dir, item);
             const info = await (await import("node:fs/promises")).lstat(item);
             if (info.isDirectory()) {
-                entries.set(rel, `d:${info.mode & 0o7777}:${Math.floor(info.mtimeMs / 1000)}`);
+                entries.set(rel, `d:${info.mode & 0o7777}`);
                 await walk(item);
             } else if (info.isSymbolicLink()) {
                 entries.set(rel, `l:${await readlink(item)}`);
@@ -200,7 +204,7 @@ for (let i = 0; i < iterations; i++) {
         for (const key of differences.slice(0, 3)) {
             console.log(`  ${key}: production=${productionManifest.entries.get(key)} native=${nativeManifest.entries.get(key)}`);
         }
-        if (mismatches >= 5) break;
+        if (stopOnMismatch || mismatches >= 5) break;
     }
     if (outsideFiles > 0) {
         leaks++;

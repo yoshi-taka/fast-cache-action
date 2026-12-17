@@ -889,6 +889,12 @@ int main(int argc, char **argv) {
             }
             int out = -1;
             if (may_write) {
+                /* A synchronous write (empty file, or one too large to batch)
+                 * must not overtake an earlier write to the same path. */
+                if (set_contains(queued_paths, full)) {
+                    order_drain(stripe);
+                }
+                set_add(queued_paths, full);
                 out = open(full, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
                 if (out < 0 && errno == EEXIST) {
                     struct stat existing;
