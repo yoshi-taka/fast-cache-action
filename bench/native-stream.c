@@ -144,22 +144,35 @@ static int acquire_segment(void) {
     pthread_mutex_lock(&pool_mu);
     while (free_top == 0) pthread_cond_wait(&pool_free, &pool_mu);
     int index = free_list[--free_top];
+#ifdef DEBUG_REFS
+    if (segments[index].refs != 0) { fprintf(stderr, "ACQUIRE DIRTY seg=%d refs=%d\n", index, segments[index].refs); abort(); }
+#endif
     segments[index].refs = 1; /* parser reference */
     pthread_mutex_unlock(&pool_mu);
     return index;
 }
 
 static void release_segment(int index) {
-    pthread_mutex_lock(&pool_mu);
-    if (--segments[index].refs == 0) {
+    /* The parser increments chunk references atomically, so the decrement
+     * must be atomic too; the free list stays mutex-protected. */
+    int remaining = __sync_sub_and_fetch(&segments[index].refs, 1);
+#ifdef DEBUG_REFS
+    if (remaining < 0) { fprintf(stderr, "RELEASE UNDERFLOW seg=%d refs=%d\n", index, remaining); abort(); }
+#endif
+    if (remaining == 0) {
+        pthread_mutex_lock(&pool_mu);
         free_list[free_top++] = index;
         pthread_cond_signal(&pool_free);
+        pthread_mutex_unlock(&pool_mu);
     }
-    pthread_mutex_unlock(&pool_mu);
 }
+
+static void flush_batch(void);
 
 static int fill_one(void) {
     if (q_count == SEG_COUNT) return 0;
+    /* The pool may be empty; publish pending work so writers can drain it. */
+    flush_batch();
     int index = acquire_segment();
     ssize_t n = read(0, segments[index].data, SEG_SIZE);
     if (n <= 0) {
@@ -240,58 +253,59 @@ static int discard_bytes(long n) {
 
 static void apply_times(int fd, long mtime);
 
-/* ---- bounded parallel writer pool (fixed slots, payload copied in) ---- */
-#define SJOB_SLOTS 64
-#define SJOB_PAYLOAD (256 * 1024)
+/* ---- batched writer pool ------------------------------------------------
+ * One batch holds several entries plus every segment chunk they reference.
+ * A single worker writes the whole batch, so enqueue, wakeup and completion
+ * happen once per batch and segments are reclaimed only at batch level.
+ */
+#define BATCH_SLOTS 16
+#define BATCH_ENTRIES 32
+#define BATCH_CHUNKS 128
+#define BATCH_BYTES (2 * 1024 * 1024)
 
-#define MAX_CHUNKS 16
-
-struct chunk { int seg; size_t offset, length; };
-
-struct sjob {
+struct bentry {
     char path[MAX_PATH];
     unsigned mode;
     long mtime;
     long size;
+    int first_chunk;
+    int chunk_count;
+};
+struct bchunk { int seg; size_t offset, length; };
+struct batch {
+    int entries;
     int chunks;
-    struct chunk chunk[MAX_CHUNKS];
-    char payload[SJOB_PAYLOAD];
+    long bytes;
+    struct bentry entry[BATCH_ENTRIES];
+    struct bchunk chunk[BATCH_CHUNKS];
 };
 
-static struct sjob sjobs[SJOB_SLOTS];
-static int sj_head, sj_tail, sj_count, sj_done, sj_failures;
-static pthread_mutex_t sj_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t sj_ready = PTHREAD_COND_INITIALIZER;
-static pthread_cond_t sj_space = PTHREAD_COND_INITIALIZER;
+static struct batch batches[BATCH_SLOTS];
+static int ready_q[BATCH_SLOTS], ready_head, ready_count;
+static int free_q[BATCH_SLOTS], free_count;
+static int batch_done;
+static long batch_failures;
+static pthread_mutex_t batch_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t batch_ready = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t batch_space = PTHREAD_COND_INITIALIZER;
+static long batches_published, entries_published;
 
 static void release_segment(int index);
 
-static void write_sjob(const struct sjob *j) {
-    int out = open(j->path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, j->mode);
+static void write_entry(const struct bentry *entry, const struct bchunk *chunks) {
+    int out = open(entry->path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, entry->mode);
     if (out < 0 && errno == EEXIST) {
         struct stat existing;
-        if (!lstat(j->path, &existing) && !S_ISDIR(existing.st_mode)) {
-            unlink(j->path);
-            out = open(j->path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, j->mode);
+        if (!lstat(entry->path, &existing) && !S_ISDIR(existing.st_mode)) {
+            unlink(entry->path);
+            out = open(entry->path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, entry->mode);
         }
     }
-    if (out < 0) { __sync_fetch_and_add(&sj_failures, 1); return; }
-    if (j->chunks > 0) {
-        for (int c = 0; c < j->chunks; c++) {
-            const struct chunk *chunk = &j->chunk[c];
-            const char *p = segments[chunk->seg].data + chunk->offset;
-            long left = (long)chunk->length;
-            while (left > 0) {
-                ssize_t w = write(out, p, (size_t)left);
-                if (w <= 0) break;
-                p += w;
-                left -= w;
-            }
-            release_segment(chunk->seg);
-        }
-    } else {
-        long left = j->size;
-        const char *p = j->payload;
+    if (out < 0) { __sync_fetch_and_add(&batch_failures, 1); return; }
+    for (int i = 0; i < entry->chunk_count; i++) {
+        const struct bchunk *chunk = &chunks[entry->first_chunk + i];
+        const char *p = segments[chunk->seg].data + chunk->offset;
+        long left = (long)chunk->length;
         while (left > 0) {
             ssize_t w = write(out, p, (size_t)left);
             if (w <= 0) break;
@@ -299,40 +313,61 @@ static void write_sjob(const struct sjob *j) {
             left -= w;
         }
     }
-    if (j->mode & 07000) fchmod(out, j->mode);
-    apply_times(out, j->mtime);
+    if (entry->mode & 07000) fchmod(out, entry->mode);
+    apply_times(out, entry->mtime);
     close(out);
 }
 
-static void *sjob_worker(void *unused) {
+static void *batch_worker(void *unused) {
     (void)unused;
     for (;;) {
-        pthread_mutex_lock(&sj_mu);
-        while (sj_count == 0 && !sj_done) pthread_cond_wait(&sj_ready, &sj_mu);
-        if (sj_count == 0 && sj_done) { pthread_mutex_unlock(&sj_mu); return NULL; }
-        struct sjob job = sjobs[sj_head];
-        sj_head = (sj_head + 1) % SJOB_SLOTS;
-        sj_count--;
-        pthread_cond_signal(&sj_space);
-        pthread_mutex_unlock(&sj_mu);
-        write_sjob(&job);
+        pthread_mutex_lock(&batch_mu);
+        while (ready_count == 0 && !batch_done) pthread_cond_wait(&batch_ready, &batch_mu);
+        if (ready_count == 0 && batch_done) { pthread_mutex_unlock(&batch_mu); return NULL; }
+        int slot = ready_q[ready_head];
+        ready_head = (ready_head + 1) % BATCH_SLOTS;
+        ready_count--;
+        pthread_cond_signal(&batch_space);
+        pthread_mutex_unlock(&batch_mu);
+
+        struct batch *batch = &batches[slot];
+        for (int i = 0; i < batch->entries; i++) write_entry(&batch->entry[i], batch->chunk);
+        for (int i = 0; i < batch->chunks; i++) release_segment(batch->chunk[i].seg);
+
+        pthread_mutex_lock(&batch_mu);
+        free_q[free_count++] = slot;
+        pthread_cond_signal(&batch_space);
+        pthread_mutex_unlock(&batch_mu);
     }
 }
 
-static struct sjob *reserve_sjob(void) {
-    pthread_mutex_lock(&sj_mu);
-    while (sj_count == SJOB_SLOTS) pthread_cond_wait(&sj_space, &sj_mu);
-    struct sjob *slot = &sjobs[sj_tail];
-    pthread_mutex_unlock(&sj_mu);
-    return slot;
+static int current_slot = -1;
+static struct batch *current;
+
+static struct batch *reserve_batch(void) {
+    pthread_mutex_lock(&batch_mu);
+    while (free_count == 0) pthread_cond_wait(&batch_space, &batch_mu);
+    int slot = free_q[--free_count];
+    pthread_mutex_unlock(&batch_mu);
+    struct batch *batch = &batches[slot];
+    batch->entries = 0;
+    batch->chunks = 0;
+    batch->bytes = 0;
+    current_slot = slot;
+    return batch;
 }
 
-static void publish_sjob(void) {
-    pthread_mutex_lock(&sj_mu);
-    sj_tail = (sj_tail + 1) % SJOB_SLOTS;
-    sj_count++;
-    pthread_cond_signal(&sj_ready);
-    pthread_mutex_unlock(&sj_mu);
+static void flush_batch(void) {
+    if (!current) return;
+    pthread_mutex_lock(&batch_mu);
+    ready_q[(ready_head + ready_count) % BATCH_SLOTS] = current_slot;
+    ready_count++;
+    batches_published++;
+    entries_published += current->entries;
+    pthread_cond_signal(&batch_ready);
+    pthread_mutex_unlock(&batch_mu);
+    current = NULL;
+    current_slot = -1;
 }
 
 /* ---- extraction state ---- */
@@ -367,12 +402,14 @@ int main(int argc, char **argv) {
     const char *dest = argv[1];
     int threads = argc > 2 ? atoi(argv[2]) : 1;
     if (threads < 1) threads = 1;
-    int zero_copy = argc > 3 && strcmp(argv[3], "copy") != 0;
+    int batch_limit = argc > 3 && strcmp(argv[3], "batch") == 0 ? BATCH_ENTRIES : 1;
     pool_init();
+    for (int i = 0; i < BATCH_SLOTS; i++) free_q[i] = i;
+    free_count = BATCH_SLOTS;
     pthread_t pool[64];
     if (threads > 1) {
         if (threads > 64) threads = 64;
-        for (int i = 0; i < threads; i++) pthread_create(&pool[i], NULL, sjob_worker, NULL);
+        for (int i = 0; i < threads; i++) pthread_create(&pool[i], NULL, batch_worker, NULL);
     }
     mode_t mask = umask(0);
     umask(mask);
@@ -507,9 +544,9 @@ int main(int argc, char **argv) {
             if (unsafe || effective_link[0] == '/' || strstr(effective_link, "..") ||
                 under_archive_symlink(full) || under_archive_symlink(target)) skipped++;
             else if (make_parents(full)) return 4;
-            else if (link(target, full) == 0) hardlinks++;
-            else if (errno == ENOENT) defer_link(full, target);
-            else skipped++;
+            /* Writers run in parallel: the target may still be in flight or
+             * replaced later, so every hardlink is resolved after the join. */
+            else defer_link(full, target);
         } else if (type == '0' || type == 0 || type == '7') {
             snprintf(full, sizeof(full), "%s/%s", dest, effective_name);
             int may_write = !unsafe && !under_archive_symlink(full);
@@ -525,57 +562,54 @@ int main(int argc, char **argv) {
                     }
                 }
             }
-            if (threads > 1 && zero_copy && size <= MAX_CHUNKS * SEG_SIZE && out < 0 && size + (padded - size) <= available()) {
-                struct sjob *slot = reserve_sjob();
-                snprintf(slot->path, MAX_PATH, "%s", full);
-                long needed = size;
-                slot->chunks = 0;
-                for (int i = 0; i < q_count && needed > 0; i++) {
+            if (threads > 1 && size > 0) {
+                int needed_chunks = 0;
+                long probe = size;
+                for (int i = 0; i < q_count && probe > 0; i++) {
                     int index = queue[(q_head + i) % SEG_COUNT];
                     long off = i == 0 ? (long)segments[index].read : 0;
                     long take = (long)segments[index].len - off;
-                    if (take > needed) take = needed;
-                    if (slot->chunks >= MAX_CHUNKS) return 3;
-                    slot->chunk[slot->chunks].seg = index;
-                    slot->chunk[slot->chunks].offset = (size_t)off;
-                    slot->chunk[slot->chunks].length = (size_t)take;
-                    __sync_fetch_and_add(&segments[index].refs, 1);
-                    slot->chunks++;
-                    needed -= take;
+                    if (take > probe) take = probe;
+                    probe -= take;
+                    needed_chunks++;
                 }
-                slot->mode = mode;
-                slot->mtime = mtime;
-                slot->size = size;
-                publish_sjob();
-                consume(padded);
-                files++;
-                bytes += size;
-                zero_copy_bytes += size;
-                continue;
-            }
-            if (threads > 1 && !zero_copy && size <= SJOB_PAYLOAD && out < 0) {
-                close(out);
-                struct sjob *slot = reserve_sjob();
-                snprintf(slot->path, MAX_PATH, "%s", full);
-                long copied = 0;
-                while (copied < size) {
-                    if (q_count == 0 && !input_eof) fill_one();
-                    if (q_count == 0) return 3;
-                    int head = queue[q_head];
-                    long take = (long)(segments[head].len - segments[head].read);
-                    if (take > size - copied) take = size - copied;
-                    memcpy(slot->payload + copied, segments[head].data + segments[head].read, (size_t)take);
-                    consume(take);
-                    copied += take;
+                if (probe == 0 && needed_chunks > 0 && needed_chunks <= BATCH_CHUNKS) {
+                    if (!current || current->entries >= BATCH_ENTRIES ||
+                        current->chunks + needed_chunks > BATCH_CHUNKS ||
+                        current->bytes + size > BATCH_BYTES) {
+                        flush_batch();
+                    }
+                    if (!current) current = reserve_batch();
+                    struct bentry *entry = &current->entry[current->entries];
+                    snprintf(entry->path, MAX_PATH, "%s", full);
+                    entry->mode = mode;
+                    entry->mtime = mtime;
+                    entry->size = size;
+                    entry->first_chunk = current->chunks;
+                    entry->chunk_count = 0;
+                    long remaining = size;
+                    for (int i = 0; i < q_count && remaining > 0; i++) {
+                        int index = queue[(q_head + i) % SEG_COUNT];
+                        long off = i == 0 ? (long)segments[index].read : 0;
+                        long take = (long)segments[index].len - off;
+                        if (take > remaining) take = remaining;
+                        struct bchunk *chunk = &current->chunk[current->chunks++];
+                        chunk->seg = index;
+                        chunk->offset = (size_t)off;
+                        chunk->length = (size_t)take;
+                        __sync_fetch_and_add(&segments[index].refs, 1);
+                        entry->chunk_count++;
+                        remaining -= take;
+                    }
+                    current->entries++;
+                    current->bytes += size;
+                    consume(padded);
+                    files++;
+                    bytes += size;
+                    zero_copy_bytes += size;
+                    if (batch_limit == 1) flush_batch();
+                    continue;
                 }
-                slot->mode = mode;
-                slot->mtime = mtime;
-                slot->size = size;
-                publish_sjob();
-                files++;
-                bytes += size;
-                if (discard_bytes(padded - size)) return 3;
-                continue;
             }
             long left = size;
             while (left > 0) {
@@ -608,11 +642,12 @@ int main(int argc, char **argv) {
         }
     }
 
+    flush_batch();
     if (threads > 1) {
-        pthread_mutex_lock(&sj_mu);
-        sj_done = 1;
-        pthread_cond_broadcast(&sj_ready);
-        pthread_mutex_unlock(&sj_mu);
+        pthread_mutex_lock(&batch_mu);
+        batch_done = 1;
+        pthread_cond_broadcast(&batch_ready);
+        pthread_mutex_unlock(&batch_mu);
         for (int i = 0; i < threads; i++) pthread_join(pool[i], NULL);
     }
 
@@ -639,5 +674,5 @@ int main(int argc, char **argv) {
     }
     printf("files=%ld dirs=%ld symlinks=%ld hardlinks=%ld skipped=%ld bytes=%ld\\n",
            files, directories, symlinks, hardlinks, skipped, bytes);
-    return sj_failures ? 6 : 0;
+    return batch_failures ? 6 : 0;
 }
