@@ -29,6 +29,9 @@ const root = path.resolve(import.meta.dir, "..");
 const tree = path.resolve(arg("tree", "."));
 const out = path.resolve(arg("out", path.join(process.env["TMPDIR"] ?? "/tmp", "fast-cache-l2")));
 const runs = parseInt(arg("runs", "2"), 10);
+// --trace wraps each variant in strace -c -f and prints the syscall split.
+// Wall times under strace are not comparable, so it is a separate mode.
+const trace = process.argv.includes("--trace");
 
 await mkdir(out, { recursive: true });
 
@@ -68,7 +71,7 @@ if (!haveNative) {
 // ---- filesystems ----
 interface FsTarget { name: string; root: string }
 const targets: FsTarget[] = [{ name: "work", root: path.join(out, "fs") }];
-if (process.platform === "linux" && spawnSync("test", ["-w", "/dev/shm"]).status === 0) {
+if (!trace && process.platform === "linux" && spawnSync("test", ["-w", "/dev/shm"]).status === 0) {
     targets.push({ name: "tmpfs", root: path.join("/dev/shm", `fast-cache-l2-${process.pid}`) });
 }
 
@@ -170,7 +173,11 @@ for (let run = 0; run < runs; run++) {
         for (const [variant, command] of order) {
             const dir = path.join(target.root, `${variant}-${run}`);
             await mkdir(dir, { recursive: true });
-            const timing = await timed(command(dir), root);
+            const straceFile = path.join(out, `${target.name}-${variant}-${run}.strace`);
+            const timing = await timed(
+                trace ? ["strace", "-c", "-f", "-o", straceFile, ...command(dir)] : command(dir),
+                root
+            );
             const stats = await treeStats(dir);
             samples.push({ variant, fs: target.name, run, ...timing, ...stats });
             await rm(dir, { recursive: true, force: true });
@@ -196,3 +203,24 @@ for (const target of targets) {
     }
 }
 await Bun.write(path.join(out, "samples.json"), JSON.stringify(samples, null, 2));
+
+if (trace) {
+    // strace -c table: "% time seconds usecs/call calls errors syscall"
+    console.log("\ntop syscalls by kernel time:");
+    for (const target of targets) {
+        for (const variant of [...new Set(samples.map(s => s.variant))]) {
+            const file = path.join(out, `${target.name}-${variant}-0.strace`);
+            const text = await Bun.file(file).text().catch(() => "");
+            const rows = text
+                .split("\n")
+                .map(line => /^\s*[\d.]+\s+([\d.]+)\s+\d+\s+(\d+)\s+\d*\s*(\S+)$/.exec(line))
+                .filter((m): m is RegExpExecArray => m !== null)
+                .map(m => ({ seconds: Number(m[1]), calls: Number(m[2]), name: m[3] }))
+                .sort((a, b) => b.seconds - a.seconds)
+                .slice(0, 6);
+            const total = rows.reduce((sum, row) => sum + row.seconds, 0);
+            console.log(`  ${target.name}/${variant}: ` + rows.map(r => `${r.name}=${(r.seconds * 1000).toFixed(0)}ms/${r.calls}`).join(" "));
+            void total;
+        }
+    }
+}
