@@ -127,6 +127,10 @@ interface Sample extends Timing {
     batchedEntries: number;
     poolWaits: number;
     casFailures: number;
+    refOps: number;
+    wakeups: number;
+    segmentLifetimeMs: number;
+    writerBusyMs: number;
 }
 const samples: Sample[] = [];
 
@@ -246,7 +250,11 @@ for (let run = 0; run < runs; run++) {
                 batches: counter("batches"),
                 batchedEntries: counter("entries_batched"),
                 poolWaits: counter("pool_waits"),
-                casFailures: counter("cas_failures")
+                casFailures: counter("cas_failures"),
+                refOps: counter("ref_ops"),
+                wakeups: counter("wakeups"),
+                segmentLifetimeMs: Number(/seg_lifetime_ms=([\d.]+)/.exec(timing.text)?.[1] ?? 0),
+                writerBusyMs: Number(/writer_busy_ms=([\d.]+)/.exec(timing.text)?.[1] ?? 0)
             });
             await rm(dir, { recursive: true, force: true });
         }
@@ -259,8 +267,8 @@ const median = (values: number[]): number => {
     return sorted[Math.floor(sorted.length / 2)];
 };
 console.log(`\ntar ${(tarBytes / 1024 / 1024).toFixed(1)} MiB, runs=${runs}`);
-console.log("| fs | variant | wall ms | user ms | sys ms | files | MiB | q-ops/entry | pool waits | digest |");
-console.log("|---|---|---:|---:|---:|---:|---:|---:|---:|---|");
+console.log("| fs | variant | wall ms | user ms | sys ms | files | MiB | q-ops/entry | atomics/entry | wakeups/entry | seg life ms | writer busy ms | digest |");
+console.log("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|");
 for (const target of targets) {
     for (const variant of ["production", "native-1", "native-2", "native-4", "stream-zero-1", "stream-zero-4", "stream-batch-1", "stream-batch-4", "stream-zstd-batch-4", "tar"]) {
         const group = samples.filter(s => s.fs === target.name && s.variant === variant);
@@ -268,8 +276,9 @@ for (const target of targets) {
         const batches = median(group.map(s => s.batches));
         const entries = median(group.map(s => s.batchedEntries));
         const queueOps = entries > 0 ? (batches / entries).toFixed(3) : "-";
+        const perEntry = (value: number): string => (entries > 0 ? (value / entries).toFixed(2) : "-");
         console.log(
-            `| ${target.name} | ${variant} | ${median(group.map(s => s.wall)).toFixed(0)} | ${median(group.map(s => s.user)).toFixed(0)} | ${median(group.map(s => s.sys)).toFixed(0)} | ${median(group.map(s => s.files))} | ${(median(group.map(s => s.bytes)) / 1048576).toFixed(0)} | ${queueOps} | ${median(group.map(s => s.poolWaits))} | ${group[0].digest} |`
+            `| ${target.name} | ${variant} | ${median(group.map(s => s.wall)).toFixed(0)} | ${median(group.map(s => s.user)).toFixed(0)} | ${median(group.map(s => s.sys)).toFixed(0)} | ${median(group.map(s => s.files))} | ${(median(group.map(s => s.bytes)) / 1048576).toFixed(0)} | ${queueOps} | ${perEntry(median(group.map(s => s.refOps)))} | ${perEntry(median(group.map(s => s.wakeups)))} | ${median(group.map(s => s.segmentLifetimeMs)).toFixed(1)} | ${median(group.map(s => s.writerBusyMs)).toFixed(0)} | ${group[0].digest} |`
         );
     }
 }

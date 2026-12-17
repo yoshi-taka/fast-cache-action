@@ -157,7 +157,7 @@ static void defer_link(const char *path, const char *target) {
  * operation, so ABA cannot recycle a stale next pointer. Writers release
  * concurrently; only the parser acquires.
  */
-struct segment { char data[SEG_SIZE]; size_t len, read; int refs; };
+struct segment { char data[SEG_SIZE]; size_t len, read; int refs; long acquired_ns; };
 static struct segment segments[SEG_COUNT];
 static unsigned long free_top;
 static unsigned seg_next[SEG_COUNT];
@@ -165,7 +165,12 @@ static int queue[SEG_COUNT], q_head, q_tail, q_count;
 static int input_eof;
 static int pool_waiters;
 static long stat_pushes, stat_cas_failures, stat_pool_waits;
-static long stat_eexist;
+static long stat_eexist, stat_ref_ops, stat_wakeups, stat_segment_ns, stat_segment_done, stat_writer_busy_ns;
+static long now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000000000L + ts.tv_nsec;
+}
 static pthread_mutex_t pool_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t pool_free = PTHREAD_COND_INITIALIZER;
 
@@ -214,11 +219,13 @@ static int acquire_segment(void) {
         pthread_mutex_unlock(&pool_mu);
     }
     segments[index].refs = 1; /* parser reference */
+    segments[index].acquired_ns = now_ns();
     return index;
 }
 
 static void release_segment(int index) {
     /* Increments are atomic, so the decrement must be atomic too. */
+    __sync_fetch_and_add(&stat_ref_ops, 1);
     int remaining = __sync_sub_and_fetch(&segments[index].refs, 1);
 #ifdef DEBUG_REFS
     if (remaining < 0) { fprintf(stderr, "RELEASE UNDERFLOW seg=%d refs=%d\n", index, remaining); abort(); }
@@ -441,8 +448,10 @@ static void *batch_worker(void *unused) {
         pthread_mutex_unlock(&batch_mu);
 
         struct batch *batch = &batches[slot];
+        long busy_start = now_ns();
         for (int i = 0; i < batch->entries; i++) write_entry(&batch->entry[i], batch->chunk);
         for (int i = 0; i < batch->chunks; i++) release_segment(batch->chunk[i].seg);
+        __sync_fetch_and_add(&stat_writer_busy_ns, now_ns() - busy_start);
 
         pthread_mutex_lock(&batch_mu);
         free_q[free_count++] = slot;
@@ -474,6 +483,7 @@ static void flush_batch(void) {
     ready_count++;
     batches_published++;
     entries_published += current->entries;
+    __sync_fetch_and_add(&stat_wakeups, 1);
     pthread_cond_signal(&batch_ready);
     pthread_mutex_unlock(&batch_mu);
     current = NULL;
@@ -721,6 +731,7 @@ int main(int argc, char **argv) {
                         chunk->offset = (size_t)off;
                         chunk->length = (size_t)take;
                         __sync_fetch_and_add(&segments[index].refs, 1);
+                        __sync_fetch_and_add(&stat_ref_ops, 1);
                         entry->chunk_count++;
                         remaining -= take;
                     }
@@ -808,6 +819,9 @@ int main(int argc, char **argv) {
     }
     fprintf(stderr, "files=%ld dirs=%ld symlinks=%ld hardlinks=%ld skipped=%ld bytes=%ld zero_copy=%ld batches=%ld entries_batched=%ld\n",
            files, directories, symlinks, hardlinks, skipped, bytes, zero_copy_bytes, batches_published, entries_published);
-    fprintf(stderr, "pool_pushes=%ld cas_failures=%ld pool_waits=%ld eexist=%ld\n", stat_pushes, stat_cas_failures, stat_pool_waits, stat_eexist);
+    fprintf(stderr, "pool_pushes=%ld cas_failures=%ld pool_waits=%ld eexist=%ld ref_ops=%ld wakeups=%ld seg_lifetime_ms=%.1f writer_busy_ms=%.1f\n",
+            stat_pushes, stat_cas_failures, stat_pool_waits, stat_eexist, stat_ref_ops, stat_wakeups,
+            stat_segment_done ? (double)stat_segment_ns / stat_segment_done / 1e6 : 0.0,
+            (double)stat_writer_busy_ns / 1e6);
     return batch_failures ? 6 : 0;
 }
