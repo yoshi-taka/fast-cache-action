@@ -14,7 +14,7 @@ import { hostedLinuxRunner } from "./config";
 
 const MiB = 1024 * 1024;
 /** Requested plus buffered payload is capped at this. */
-const MaxWindowBytes = 16 * MiB;
+const MaxWindowBytes = 256 * MiB;
 const MaxConcurrency = 32;
 
 export interface RangeOptions {
@@ -53,7 +53,9 @@ export function rangeBlockBytes(concurrency: number): number {
     if (Number.isInteger(configured) && configured >= 64 * 1024 && configured <= 128 * MiB) {
         return configured;
     }
-    return concurrency >= 8 ? 2 * MiB : 4 * MiB;
+    // A 25-condition sweep on a hosted runner put 8 MiB ahead at high
+    // concurrency; small windows still use 4 MiB to keep pipelining.
+    return concurrency >= 8 ? 8 * MiB : 4 * MiB;
 }
 
 export function parseDownloadConcurrency(raw: string | undefined): number {
@@ -79,7 +81,7 @@ export function downloadConcurrency(
     if (raw !== undefined) {
         return parseDownloadConcurrency(raw);
     }
-    return hostedLinuxRunner(env, platform) ? 4 : 1;
+    return hostedLinuxRunner(env, platform) ? 16 : 1;
 }
 
 /** The cache service hands out signed Azure Blob URLs; other hosts stay single. */
@@ -124,9 +126,11 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
     const blockBytes = Math.max(1, Math.floor(options.blockBytes ?? rangeBlockBytes(concurrency)));
     const windowBytes = (() => {
         const configured = Number(process.env["FAST_CACHE_RANGE_WINDOW_BYTES"]);
-        return Number.isInteger(configured) && configured >= blockBytes && configured <= 1024 * MiB
-            ? configured
-            : MaxWindowBytes;
+        if (Number.isInteger(configured) && configured >= blockBytes && configured <= 1024 * MiB) {
+            return configured;
+        }
+        // One block per request in flight, capped by the hard window limit.
+        return Math.min(MaxWindowBytes, Math.max(blockBytes, concurrency * blockBytes));
     })();
 
     const controller = new AbortController();

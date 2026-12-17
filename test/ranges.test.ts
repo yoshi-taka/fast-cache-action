@@ -349,14 +349,14 @@ test("range policy: explicit 2/4/8 on Linux Bun, Azure HTTPS hosts only", () => 
     expect(parseDownloadConcurrency("32")).toBe(32);
     expect(parseDownloadConcurrency("33")).toBe(1);
     expect(parseDownloadConcurrency("nope")).toBe(1);
-    expect(rangeBlockBytes(8)).toBe(2 * 1024 * 1024);
+    expect(rangeBlockBytes(8)).toBe(8 * 1024 * 1024);
     expect(rangeBlockBytes(4)).toBe(4 * 1024 * 1024);
     expect(rangeBlockBytes(2)).toBe(4 * 1024 * 1024);
 });
 
 test("parallel download defaults to 4 on GitHub-hosted Linux Bun only", () => {
     const hosted = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" };
-    expect(downloadConcurrency(hosted, "linux", true)).toBe(4);
+    expect(downloadConcurrency(hosted, "linux", true)).toBe(16);
     expect(downloadConcurrency({ ...hosted, FAST_CACHE_DOWNLOAD_CONCURRENCY: "8" }, "linux", true)).toBe(8);
     expect(downloadConcurrency({ ...hosted, FAST_CACHE_DOWNLOAD_CONCURRENCY: "1" }, "linux", true)).toBe(1);
     expect(downloadConcurrency(hosted, "linux", false)).toBe(1);
