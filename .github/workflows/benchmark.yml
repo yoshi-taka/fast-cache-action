@@ -353,8 +353,6 @@ jobs:
       - name: Save with fast-cache
         uses: ./save
         env:
-          RUNNER_DEBUG: "1"
-          FAST_CACHE_STARTUP_TRACE: "1"
           FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/fast-save.jsonl
         with:
           path: ${{ runner.temp }}/modcache
@@ -366,8 +364,6 @@ jobs:
       - name: Restore with fast-cache
         uses: ./restore
         env:
-          RUNNER_DEBUG: "1"
-          FAST_CACHE_STARTUP_TRACE: "1"
           FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/fast-restore.jsonl
         with:
           path: ${{ runner.temp }}/modcache

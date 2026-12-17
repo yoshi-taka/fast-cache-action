@@ -177,7 +177,16 @@ async function streamArchive(
     const archiveOptions = {
         workspace,
         roots,
-        onEntry: core.isDebug() ? (entry: { name: string }) => core.debug(`Packing ${entry.name}`) : undefined,
+        onEntry: core.isDebug()
+            ? (() => {
+                  // Per-entry lines are 225k rows for a large cache and the log
+                  // write itself becomes measurable. Aggregate them instead.
+                  let entries = 0;
+                  return () => {
+                      if (++entries % 10_000 === 0) core.debug(`Packing ${entries} entries so far`);
+                  };
+              })()
+            : undefined,
         onFileBytes: (bytes: number) => metrics.addBytes("archive.read", bytes),
         onStats
     };
