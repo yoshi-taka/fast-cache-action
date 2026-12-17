@@ -29,11 +29,6 @@ jobs:
         run: |
           bun bench/gen-fixture.ts --files 50000 --out "$RUNNER_TEMP/l2"
           bun run bench:l2 -- --tree "$RUNNER_TEMP/l2/tree" --out "$RUNNER_TEMP/l2-out" --runs 1
-      - name: Extraction L2 at 1M entries
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          bun bench/gen-fixture.ts --files 1000000 --out "$RUNNER_TEMP/l2m"
-          bun run bench:l2 -- --tree "$RUNNER_TEMP/l2m/tree" --out "$RUNNER_TEMP/l2m-out" --runs 1
       - name: Extraction L2 syscall profile
         run: bun run bench:l2 -- --tree "$RUNNER_TEMP/l2/tree" --out "$RUNNER_TEMP/l2-trace" --runs 1 --trace
       - name: Parser L1 (JS vs native)
@@ -65,6 +60,24 @@ jobs:
           node dist/node/index.js restore
           test -f "$GITHUB_OUTPUT"
           grep -q '^cache-hit=false$' "$GITHUB_OUTPUT"
+
+  # A 1M-entry extraction matrix on its own runner: it does not fit in the
+  # 20-minute test job. Dispatch-only.
+  extraction-1m:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - run: sudo apt-get update && sudo apt-get install -y libzstd-dev
+      - name: Extraction L2 at 1M entries
+        run: |
+          bun bench/gen-fixture.ts --files 1000000 --out "$RUNNER_TEMP/l2m"
+          bun run bench:l2 -- --tree "$RUNNER_TEMP/l2m/tree" --out "$RUNNER_TEMP/l2m-out" --runs 1
 
   formal:
     runs-on: ubuntu-latest
