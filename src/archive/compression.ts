@@ -238,18 +238,32 @@ export async function* compressIterable(
     compressorFactory: (method: CompressionMethod) => Transform = createCompressor
 ): AsyncGenerator<Uint8Array> {
     const compressor = compressorFactory(method);
+    // zstd can outrun the uploader. Cap the compressed backlog by holding the
+    // writer, never by pausing the compressor: a paused child process would
+    // stop draining stdin and the writer would wait for drain forever.
+    const MAX_BUFFERED_BYTES = 64 * 1024 * 1024;
     const chunks: Uint8Array[] = [];
+    let bufferedBytes = 0;
+    let blocked = false;
+    let unblock: (() => void) | undefined;
     let wake: (() => void) | undefined;
     let ended = false;
     let writeDone = false;
     let failure: Error | undefined;
     compressor.on("data", (chunk: Buffer) => {
         chunks.push(chunk);
+        bufferedBytes += chunk.byteLength;
+        if (bufferedBytes >= MAX_BUFFERED_BYTES) {
+            blocked = true;
+        }
         wake?.();
     });
     compressor.on("error", (err: Error) => {
         failure = err;
         ended = true;
+        blocked = false;
+        unblock?.();
+        unblock = undefined;
         wake?.();
     });
     compressor.on("end", () => {
@@ -260,6 +274,9 @@ export async function* compressIterable(
             failure = new Error("compression stream ended before the input was fully written");
         }
         ended = true;
+        blocked = false;
+        unblock?.();
+        unblock = undefined;
         wake?.();
     });
     let sourceWaitMs = 0;
@@ -276,6 +293,11 @@ export async function* compressIterable(
                 }
                 const chunk = next.value;
                 onUncompressed?.(chunk.byteLength);
+                while (blocked) {
+                    await new Promise<void>(resolve => {
+                        unblock = resolve;
+                    });
+                }
                 const writeStart = performance.now();
                 if (!compressor.write(chunk)) {
                     await waitForDrain(compressor);
@@ -294,7 +316,15 @@ export async function* compressIterable(
     try {
         while (true) {
             while (chunks.length) {
-                yield chunks.shift()!;
+                const chunk = chunks.shift()!;
+                bufferedBytes -= chunk.byteLength;
+                if (blocked && bufferedBytes <= MAX_BUFFERED_BYTES / 2) {
+                    blocked = false;
+                    const resume = unblock;
+                    unblock = undefined;
+                    resume?.();
+                }
+                yield chunk;
             }
             if (ended) {
                 break;
@@ -310,6 +340,9 @@ export async function* compressIterable(
     } finally {
         // If the consumer stopped early (upload failure, abort), stop reading
         // the source and release the compressor.
+        blocked = false;
+        unblock?.();
+        unblock = undefined;
         if (!ended) {
             compressor.destroy();
         }
