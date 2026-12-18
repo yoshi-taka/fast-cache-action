@@ -2,6 +2,8 @@ name: Walk A/B
 
 on:
   workflow_dispatch:
+  push:
+    branches: [walk-ab]
 
 permissions:
   contents: read
@@ -106,8 +108,15 @@ jobs:
             os: ubuntu-latest
           - repo: etcd-io/etcd
             os: ubuntu-24.04-arm
+          - repo: etcd-io/etcd
+            os: macos-latest
+          - repo: etcd-io/etcd
+            os: windows-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -118,16 +127,51 @@ jobs:
           go-version: stable
       - run: bun install --frozen-lockfile
       - run: bun run build
+      - name: Normalize the temp path
+        run: |
+          WORK="$RUNNER_TEMP"
+          if command -v cygpath >/dev/null 2>&1; then
+            WORK=$(cygpath -u "$RUNNER_TEMP")
+          fi
+          echo "WORK=$WORK" >> "$GITHUB_ENV"
       - name: Populate the repository cache
         run: |
           git clone --depth 1 "https://github.com/${{ matrix.repo }}.git" "$RUNNER_TEMP/repo"
-          cd "$RUNNER_TEMP/repo"
+          cd "$WORK/repo"
           GOMODCACHE="$RUNNER_TEMP/modcache" go mod download
-          du -sm "$RUNNER_TEMP/modcache" | cut -f1 > "$RUNNER_TEMP/size.txt"
-          find "$RUNNER_TEMP/modcache" -type f | wc -l > "$RUNNER_TEMP/files.txt"
-          echo "cache $(cat "$RUNNER_TEMP/size.txt") MiB, $(cat "$RUNNER_TEMP/files.txt") files"
+          bun -e '
+            const fs = require("node:fs"), path = require("node:path");
+            const root = process.argv[1], out = process.argv[2];
+            let files = 0, bytes = 0;
+            const walk = dir => {
+              for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, item.name);
+                if (item.isDirectory()) walk(full);
+                else if (item.isFile()) { files++; bytes += fs.statSync(full).size; }
+              }
+            };
+            walk(root);
+            fs.writeFileSync(path.join(out, "size.txt"), String(Math.ceil(bytes / 1048576)));
+            fs.writeFileSync(path.join(out, "files.txt"), String(files));
+            console.log("cache", Math.ceil(bytes / 1048576), "MiB", files, "files");
+          ' "$RUNNER_TEMP/modcache" "$RUNNER_TEMP"
+      - name: Start RSS sampler
+        if: runner.os != 'Windows'
+        run: |
+          echo idle > "$WORK/rss.label"
+          ( while true; do
+              label=$(cat "$WORK/rss.label" 2>/dev/null || echo idle)
+              if [ "$label" != idle ]; then
+                max=$(ps -eo rss=,args= | grep -E "save/index.js|restore/index.js|dist/bun/index.js|fast-cache" | grep -v grep | awk '{ if ($1 > m) m = $1 } END { print m + 0 }')
+                echo "$label $max" >> "$WORK/rss.log"
+              fi
+              sleep 0.1
+            done ) &
+          echo $! > "$WORK/rss.pid"
       - name: Start FAST_SAVE timer
-        run: echo "FAST_SAVE_START=$(date +%s%3N)" >> "$GITHUB_ENV"
+        run: |
+          echo "FAST_SAVE_START=$(bun -e 'console.log(Date.now())')" >> "$GITHUB_ENV"
+          echo FAST_SAVE > "$WORK/rss.label"
       - name: Save with fast-cache
         uses: ./save
         env:
@@ -137,9 +181,13 @@ jobs:
           key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
       - name: Stop FAST_SAVE timer
         if: always()
-        run: echo "FAST_SAVE_MS=$(( $(date +%s%3N) - FAST_SAVE_START ))" >> "$GITHUB_ENV"
+        run: |
+          echo "FAST_SAVE_MS=$(( $(bun -e 'console.log(Date.now())') - FAST_SAVE_START ))" >> "$GITHUB_ENV"
+          echo idle > "$WORK/rss.label"
       - name: Start UP_SAVE timer
-        run: echo "UP_SAVE_START=$(date +%s%3N)" >> "$GITHUB_ENV"
+        run: |
+          echo "UP_SAVE_START=$(bun -e 'console.log(Date.now())')" >> "$GITHUB_ENV"
+          echo UP_SAVE > "$WORK/rss.label"
       - name: Save with actions/cache
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -147,13 +195,17 @@ jobs:
           key: inventory-up-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
       - name: Stop UP_SAVE timer
         if: always()
-        run: echo "UP_SAVE_MS=$(( $(date +%s%3N) - UP_SAVE_START ))" >> "$GITHUB_ENV"
+        run: |
+          echo "UP_SAVE_MS=$(( $(bun -e 'console.log(Date.now())') - UP_SAVE_START ))" >> "$GITHUB_ENV"
+          echo idle > "$WORK/rss.label"
       - name: Wipe before the upstream restore
         run: |
-          chmod -R u+w "$RUNNER_TEMP/modcache" 2>/dev/null || true
-          rm -rf "$RUNNER_TEMP/modcache"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go clean -modcache || true
+          rm -rf "$WORK/modcache"
       - name: Start UP_RESTORE timer
-        run: echo "UP_RESTORE_START=$(date +%s%3N)" >> "$GITHUB_ENV"
+        run: |
+          echo "UP_RESTORE_START=$(bun -e 'console.log(Date.now())')" >> "$GITHUB_ENV"
+          echo UP_RESTORE > "$WORK/rss.label"
       - name: Restore with actions/cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -161,13 +213,17 @@ jobs:
           key: inventory-up-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
       - name: Stop UP_RESTORE timer
         if: always()
-        run: echo "UP_RESTORE_MS=$(( $(date +%s%3N) - UP_RESTORE_START ))" >> "$GITHUB_ENV"
+        run: |
+          echo "UP_RESTORE_MS=$(( $(bun -e 'console.log(Date.now())') - UP_RESTORE_START ))" >> "$GITHUB_ENV"
+          echo idle > "$WORK/rss.label"
       - name: Wipe before the fast restore
         run: |
-          chmod -R u+w "$RUNNER_TEMP/modcache" 2>/dev/null || true
-          rm -rf "$RUNNER_TEMP/modcache"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go clean -modcache || true
+          rm -rf "$WORK/modcache"
       - name: Start FAST_RESTORE timer
-        run: echo "FAST_RESTORE_START=$(date +%s%3N)" >> "$GITHUB_ENV"
+        run: |
+          echo "FAST_RESTORE_START=$(bun -e 'console.log(Date.now())')" >> "$GITHUB_ENV"
+          echo FAST_RESTORE > "$WORK/rss.label"
       - name: Restore with fast-cache
         id: fastrestore
         uses: ./restore
@@ -178,35 +234,45 @@ jobs:
           key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
       - name: Stop FAST_RESTORE timer
         if: always()
-        run: echo "FAST_RESTORE_MS=$(( $(date +%s%3N) - FAST_RESTORE_START ))" >> "$GITHUB_ENV"
+        run: |
+          echo "FAST_RESTORE_MS=$(( $(bun -e 'console.log(Date.now())') - FAST_RESTORE_START ))" >> "$GITHUB_ENV"
+          echo idle > "$WORK/rss.label"
       - name: Require a real fast-cache hit
         run: test "${{ steps.fastrestore.outputs.cache-hit }}" = true
       - name: Verify the restored module cache against go.sum
         run: |
-          cd "$RUNNER_TEMP/repo"
+          cd "$WORK/repo"
           GOMODCACHE="$RUNNER_TEMP/modcache" go mod verify
+      - name: Stop RSS sampler
+        if: always() && runner.os != 'Windows'
+        run: kill "$(cat "$WORK/rss.pid" 2>/dev/null)" 2>/dev/null || true
       - name: Write timings
         if: always()
         run: |
           {
             echo "repo=${{ matrix.repo }} os=${{ matrix.os }}"
-            echo "sizeMiB=$(cat "$RUNNER_TEMP/size.txt" 2>/dev/null || echo '?')"
-            echo "files=$(cat "$RUNNER_TEMP/files.txt" 2>/dev/null || echo '?')"
+            echo "sizeMiB=$(cat "$WORK/size.txt" 2>/dev/null || echo '?')"
+            echo "files=$(cat "$WORK/files.txt" 2>/dev/null || echo '?')"
             for name in FAST_SAVE UP_SAVE UP_RESTORE FAST_RESTORE; do
               eval "value=\${${name}_MS:-?}"
               echo "${name}_MS=$value"
             done
-          } | tee "$RUNNER_TEMP/timings.txt" >> "$GITHUB_STEP_SUMMARY"
+            if [ -f "$WORK/rss.log" ]; then
+              for name in FAST_SAVE UP_SAVE UP_RESTORE FAST_RESTORE; do
+                echo "${name}_RSS_KB=$(awk -v label="$name" '$1 == label && $2 > max { max = $2 } END { print max + 0 }' "$WORK/rss.log")"
+              done
+            fi
+          } | tee "$WORK/timings.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Summary
         if: always()
         run: |
           {
             echo "## ${{ matrix.repo }} (${{ matrix.os }})"
-            echo "cache $(cat "$RUNNER_TEMP/size.txt" 2>/dev/null || echo '?') MiB, $(cat "$RUNNER_TEMP/files.txt" 2>/dev/null || echo '?') files"
+            echo "cache $(cat "$WORK/size.txt" 2>/dev/null || echo '?') MiB, $(cat "$WORK/files.txt" 2>/dev/null || echo '?') files"
             for file in fast-save fast-restore; do
               echo "### $file"
               echo '```json'
-              tail -1 "$RUNNER_TEMP/$file.jsonl" 2>/dev/null || echo '{}'
+              tail -1 "$WORK/$file.jsonl" 2>/dev/null || echo '{}'
               echo '```'
             done
           } >> "$GITHUB_STEP_SUMMARY"
@@ -220,6 +286,7 @@ jobs:
             ${{ runner.temp }}/size.txt
             ${{ runner.temp }}/files.txt
             ${{ runner.temp }}/timings.txt
+            ${{ runner.temp }}/rss.log
           if-no-files-found: ignore
 
   save-variants:
