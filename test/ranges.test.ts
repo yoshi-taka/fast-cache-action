@@ -476,7 +476,7 @@ test("the adaptive window grows when starved and shrinks when the consumer is th
 
 test("parallel download defaults to 4 on GitHub-hosted Linux Bun only", () => {
     const hosted = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" };
-    expect(downloadConcurrency(hosted, "linux", true)).toBe(16);
+    expect(downloadConcurrency(hosted, "linux", true)).toBe(4);
     expect(downloadConcurrency({ ...hosted, FAST_CACHE_DOWNLOAD_CONCURRENCY: "8" }, "linux", true)).toBe(8);
     expect(downloadConcurrency({ ...hosted, FAST_CACHE_DOWNLOAD_CONCURRENCY: "1" }, "linux", true)).toBe(1);
     expect(downloadConcurrency(hosted, "linux", false)).toBe(1);

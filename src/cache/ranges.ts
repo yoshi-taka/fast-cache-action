@@ -90,6 +90,10 @@ export function downloadConcurrency(
     platform: NodeJS.Platform = process.platform,
     bun = typeof Bun !== "undefined"
 ): number {
+    // Internal experiment switch: exercise the range path on any platform.
+    if (env["FAST_CACHE_FORCE_RANGES"] === "1") {
+        return parseDownloadConcurrency(env["FAST_CACHE_DOWNLOAD_CONCURRENCY"] ?? "4");
+    }
     if (platform !== "linux" || !bun) {
         return 1;
     }
@@ -97,7 +101,7 @@ export function downloadConcurrency(
     if (raw !== undefined) {
         return parseDownloadConcurrency(raw);
     }
-    return hostedLinuxRunner(env, platform) ? 16 : 1;
+    return hostedLinuxRunner(env, platform) ? 4 : 1;
 }
 
 /** The cache service hands out signed Azure Blob URLs; other hosts stay single. */
@@ -214,20 +218,22 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
     const segmentBytes = 256 * 1024;
     const poolBytes = (() => {
         const configured = Number(process.env["FAST_CACHE_SEGMENT_POOL_BYTES"]);
+        // Default: the whole window fits, so ranges never starve each other.
+        // A smaller pool is an experiment and has shown deadlocks.
         return Number.isInteger(configured) && configured >= 4 * segmentBytes && configured <= 1024 * MiB
             ? configured
-            : 64 * MiB;
+            : Math.min(1024 * MiB, downloadConcurrency() * rangeBlockBytes(downloadConcurrency()));
+
     })();
     const segmentCount = Math.max(8, Math.floor(poolBytes / segmentBytes));
     const freeSegments: Uint8Array[] = Array.from({ length: segmentCount }, () => new Uint8Array(segmentBytes));
-    const headWaiters: Array<() => void> = [];
-    const tailWaiters: Array<() => void> = [];
+    const segmentWaiters: Array<() => void> = [];
     // The head range must be able to finish its whole range: otherwise the
     // consumer waits for it, it waits for segments, and later ranges that the
     // consumer cannot reach yet never return theirs (a real deadlock with a
     // pool smaller than the window).
     const reserve = Math.min(
-        segmentCount - 1,
+        segmentCount,
         Math.max(4, Math.ceil(blockBytes / segmentBytes) + 1)
     );
     const acquireTimeoutMs = Number(process.env["FAST_CACHE_SEGMENT_TIMEOUT_MS"] ?? 60_000);
@@ -255,10 +261,16 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
             // The timer also keeps the event loop alive, so a stuck pool fails
             // instead of exiting successfully with nothing written.
             const timer = setTimeout(
-                () => reject(new Error(`segment pool made no progress for ${acquireTimeoutMs} ms`)),
+                () =>
+                    reject(
+                        new Error(
+                            `segment pool made no progress for ${acquireTimeoutMs} ms ` +
+                                `(index=${index} head=${headIndex} free=${freeSegments.length} held=${heldSegments} waiters=${segmentWaiters.length})`
+                        )
+                    ),
                 acquireTimeoutMs
             );
-            (isHead ? headWaiters : tailWaiters).push(() => {
+            segmentWaiters.push(() => {
                 clearTimeout(timer);
                 resolve(acquireSegment(index));
             });
@@ -267,8 +279,9 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
     const releaseSegment = (segment: Uint8Array): void => {
         freeSegments.push(segment);
         heldSegments--;
-        const waiter = headWaiters.shift() ?? tailWaiters.shift();
-        if (waiter) waiter();
+        // Wake everyone: the head may be queued behind ranges that will only
+        // re-wait, and a single wakeup can then stall forever.
+        for (const waiter of segmentWaiters.splice(0)) waiter();
     };
 
     const blocks = new Map<number, Promise<Array<{ segment: Uint8Array; length: number }>>>();
@@ -448,6 +461,9 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
                         // has handled it, so the next body drains in parallel.
                         blocks.delete(index);
                         headIndex = index + 1;
+                        // The next head may already be waiting behind ranges
+                        // that can only re-wait; re-check every waiter.
+                        for (const waiter of segmentWaiters.splice(0)) waiter();
                         fill(limit);
                         outstanding = parts.map(part => {
                             const view = part.segment.subarray(0, part.length) as Uint8Array & { release?: () => void };
