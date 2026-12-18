@@ -2,6 +2,8 @@ name: Walk A/B
 
 on:
   workflow_dispatch:
+  push:
+    branches: [walk-ab]
 
 permissions:
   contents: read
@@ -63,4 +65,128 @@ jobs:
           path: |
             ${{ runner.temp }}/walk-ab/results.json
             ${{ runner.temp }}/*.trace
+          if-no-files-found: ignore
+
+  compiler-ab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - name: TCC versus gcc -O2 on the same VM
+        run: |
+          WORK="$RUNNER_TEMP/compiler-ab"
+          bun bench/gen-fixture.ts --files 120000 --out "$WORK"
+          cc -O2 -shared -fPIC -o "$WORK/libwalk.so" src/archive/walk-native.c
+          FAST_CACHE_NATIVE_WALK=1 bun bench/compiler-ab.ts \
+            --tree "$WORK/tree" --workspace "$WORK" \
+            --lib "$WORK/libwalk.so" --rounds 5 | tee "$WORK/compiler-ab.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compiler-ab-results
+          path: ${{ runner.temp }}/compiler-ab/compiler-ab.json
+          if-no-files-found: ignore
+
+  real-save-ab:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repo: etcd-io/etcd
+            os: ubuntu-latest
+          - repo: spf13/cobra
+            os: ubuntu-latest
+          - repo: grpc/grpc-go
+            os: ubuntu-latest
+          - repo: hashicorp/terraform
+            os: ubuntu-latest
+          - repo: prometheus/prometheus
+            os: ubuntu-latest
+          - repo: etcd-io/etcd
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Populate the repository cache
+        run: |
+          git clone --depth 1 "https://github.com/${{ matrix.repo }}.git" "$RUNNER_TEMP/repo"
+          cd "$RUNNER_TEMP/repo"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go mod download
+          du -sm "$RUNNER_TEMP/modcache" | cut -f1 > "$RUNNER_TEMP/size.txt"
+          find "$RUNNER_TEMP/modcache" -type f | wc -l > "$RUNNER_TEMP/files.txt"
+          echo "cache $(cat "$RUNNER_TEMP/size.txt") MiB, $(cat "$RUNNER_TEMP/files.txt") files"
+      - name: Save with fast-cache
+        uses: ./save
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/fast-save.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Save with actions/cache
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-up-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Wipe before the upstream restore
+        run: |
+          chmod -R u+w "$RUNNER_TEMP/modcache" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/modcache"
+      - name: Restore with actions/cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-up-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Wipe before the fast restore
+        run: |
+          chmod -R u+w "$RUNNER_TEMP/modcache" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/modcache"
+      - name: Restore with fast-cache
+        id: fastrestore
+        uses: ./restore
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/fast-restore.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Require a real fast-cache hit
+        run: test "${{ steps.fastrestore.outputs.cache-hit }}" = true
+      - name: Verify the restored module cache against go.sum
+        run: |
+          cd "$RUNNER_TEMP/repo"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go mod verify
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## ${{ matrix.repo }} (${{ matrix.os }})"
+            echo "cache $(cat "$RUNNER_TEMP/size.txt" 2>/dev/null || echo '?') MiB, $(cat "$RUNNER_TEMP/files.txt" 2>/dev/null || echo '?') files"
+            for file in fast-save fast-restore; do
+              echo "### $file"
+              echo '```json'
+              tail -1 "$RUNNER_TEMP/$file.jsonl" 2>/dev/null || echo '{}'
+              echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: real-save-ab-${{ strategy.job-index }}
+          path: |
+            ${{ runner.temp }}/fast-save.jsonl
+            ${{ runner.temp }}/fast-restore.jsonl
+            ${{ runner.temp }}/size.txt
+            ${{ runner.temp }}/files.txt
           if-no-files-found: ignore

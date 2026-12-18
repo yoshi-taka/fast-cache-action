@@ -126,30 +126,9 @@ export function createNativeWalker(): NativeWalker | undefined {
         writeFileSync(source, walkSource, { flag: "wx" });
         const raw = cc({
             source,
-            symbols: {
-                // A JS string is not accepted for a cstring argument on every
-                // Bun version, so the root is passed as an explicit buffer.
-                walkOpen: { args: ["ptr", "i32"], returns: "i32" },
-                walkWorkspace: { args: ["i32", "ptr"], returns: "void" },
-                walkNext: { args: ["i32", "ptr", "i32"], returns: "i32" },
-                walkClose: { args: ["i32"], returns: "void" },
-                walkCounter: { args: ["i32", "i32"], returns: "u64" }
-            }
+            symbols: WALK_SYMBOLS
         });
-        cached = {
-            symbols: {
-                walkOpen: (root, timing, readers, encode) =>
-                    raw.symbols.walkOpen(
-                        Buffer.from(`${root}\0`),
-                        (timing ? 1 : 0) | ((readers ?? 0) << 8) | (encode ? 2 : 0)
-                    ),
-                walkWorkspace: (handle, workspace) =>
-                    raw.symbols.walkWorkspace(handle, Buffer.from(`${workspace}\0`)),
-                walkNext: raw.symbols.walkNext,
-                walkClose: raw.symbols.walkClose,
-                walkCounter: (handle, index) => Number(raw.symbols.walkCounter(handle, index))
-            }
-        };
+        cached = wrap(raw);
         return cached;
     } catch {
         cached = null;
@@ -159,6 +138,49 @@ export function createNativeWalker(): NativeWalker | undefined {
             rmSync(dir, { recursive: true, force: true });
         }
     }
+}
+
+/**
+ * Load a walker compiled ahead of time (for the TCC versus optimising
+ * compiler comparison). Only the exported walk symbols are used.
+ */
+export function createNativeWalkerFrom(library: string): NativeWalker | undefined {
+    try {
+        const { dlopen } = requireModule("bun:ffi") as {
+            dlopen: (
+                path: string,
+                symbols: Record<string, { args: string[]; returns: string }>
+            ) => RawWalker;
+        };
+        return wrap(dlopen(library, WALK_SYMBOLS));
+    } catch {
+        return undefined;
+    }
+}
+
+const WALK_SYMBOLS = {
+    walkOpen: { args: ["ptr", "i32"], returns: "i32" },
+    walkWorkspace: { args: ["i32", "ptr"], returns: "void" },
+    walkNext: { args: ["i32", "ptr", "i32"], returns: "i32" },
+    walkClose: { args: ["i32"], returns: "void" },
+    walkCounter: { args: ["i32", "i32"], returns: "u64" }
+};
+
+function wrap(raw: RawWalker): NativeWalker {
+    return {
+        symbols: {
+            walkOpen: (root, timing, readers, encode) =>
+                raw.symbols.walkOpen(
+                    Buffer.from(`${root}\0`),
+                    (timing ? 1 : 0) | ((readers ?? 0) << 8) | (encode ? 2 : 0)
+                ),
+            walkWorkspace: (handle, workspace) =>
+                raw.symbols.walkWorkspace(handle, Buffer.from(`${workspace}\0`)),
+            walkNext: raw.symbols.walkNext,
+            walkClose: raw.symbols.walkClose,
+            walkCounter: (handle, index) => Number(raw.symbols.walkCounter(handle, index))
+        }
+    };
 }
 
 export function decodeWalkBatch(buffer: Buffer, length: number): NativeWalkEntry[] {
