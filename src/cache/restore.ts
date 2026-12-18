@@ -583,6 +583,10 @@ export async function restoreCache(
         metrics.setMeta("peakExtractBuffer", stats.maxBufferedBytes);
         if (framed) metrics.setMeta("inlineNativeFiles", stats.inlineNativeFiles);
         metrics.setMeta("noatimeRoots", stats.noatimeRoots);
+        metrics.setMeta("openFileHandles", extractor.openFileHandles);
+        if (extractor.openFileHandles > 0) {
+            core.warning(`${extractor.openFileHandles} file handle(s) were left open`);
+        }
         core.info("Cache restored successfully");
         return entry.cacheKey;
     } catch (err) {

@@ -112,9 +112,10 @@ test("a truncated payload closes its file handle", async () => {
     dirs.push(workspace);
     const out = path.join(workspace, "out");
     await mkdir(out);
-    // A header that promises 1000 bytes but only 512 are present.
-    const archive = rawTar([{ name: "truncated.bin", data: "x".repeat(512) }]);
-    archive.write("00000010000\0", 124, 12, "ascii");
+    // A header that promises more than the 300 KiB present: above the sync
+    // limit, so the async FileHandle path is the one under test.
+    const archive = rawTar([{ name: "truncated.bin", data: "x".repeat(300 * 1024) }]);
+    archive.write((600 * 1024).toString(8).padStart(11, "0") + "\0", 124, 12, "ascii");
     let sum = 0;
     for (let i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? 0x20 : archive[i];
     archive.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, 8, "ascii");
