@@ -85,6 +85,31 @@ PAX 4,511 / upstream 6,896; terraform 5,543 / 7,800 / 3,659 / 8,442. D1 is
 slower than main when most entries fall back, because the C walk's work is
 repeated by the JS encoder; PAX removes that penalty.
 
+### Multi-platform real-service check
+
+PAX-D1 against actions/cache on the same Go module cache, using the real cache
+service and checking every restore with `go mod verify`. Two completed rounds
+per platform unless noted; times in seconds, fast/upstream.
+
+| Platform | save | restore |
+|---|---|---|
+| Linux x64 | 5.1–6.2 / 7.8–8.8 | 6.6–7.2 / 10.8–13.6 |
+| Linux arm64 (JS walk) | 3.6–7.1 / 5.4–6.5 | 3.3–5.7 / 6.3–8.5 |
+| Windows | 7.7–15.0 / 15.5–23.3 | 26.7 / 30.2 |
+| macOS | 30.5–52.2 / 35.3–50.7 | 53.1–53.2 / 33.5–40.3 |
+
+Save won 15 of 16 samples, restore 13 of 16 (plus a Windows restore that won
+three times and lost once). The only reproducible loss is macOS restore, lost
+twice by 32–59%; macOS save is one win and one loss, and arm64 save lost once
+in five. Small caches (cobra) won every repeated sample, so no dedicated
+small-cache path is needed.
+
+Save peak RSS is still above upstream: 0.65–0.80 GiB after the compressed
+backlog was capped at 64 MiB (it was 0.8–1.35 GiB before), versus
+0.09–0.17 GiB for actions/cache. Restore RSS is at or below upstream. The
+remaining gap is Bun allocator/GC retention, which the current plan leaves
+for allocator work rather than trading away save wins.
+
 ### TCC versus gcc -O2
 
 [Run 50313762362](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50313762362)
