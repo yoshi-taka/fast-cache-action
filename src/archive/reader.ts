@@ -42,6 +42,34 @@ import { availableParallelism, cpus } from "node:os";
 import * as path from "node:path";
 
 import { ArchiveError } from "../errors";
+
+/**
+ * FileHandle audit. Every asynchronous handle is recorded by fd together with
+ * its origin stack; the map never holds the handle itself (no strong
+ * reference), so a leaked handle can still be collected and reported rather
+ * than being kept alive by the diagnostic. Handles still open at process exit
+ * are printed with their origin.
+ */
+const openHandleOrigins = new Map<number, string>();
+let auditInstalled = false;
+function trackOpen(handle: FileHandle): FileHandle {
+    if (!auditInstalled) {
+        auditInstalled = true;
+        process.on("exit", () => {
+            for (const [fd, origin] of openHandleOrigins) {
+                process.stderr.write(`leaked FileHandle fd=${fd}\n${origin}\n`);
+            }
+        });
+    }
+    const fd = handle.fd;
+    openHandleOrigins.set(fd, new Error(`opened fd ${fd}`).stack ?? "");
+    const close = handle.close.bind(handle);
+    handle.close = async (): Promise<void> => {
+        openHandleOrigins.delete(fd);
+        return close();
+    };
+    return handle;
+}
 import {
     applyPax,
     BLOCK_SIZE,
@@ -755,7 +783,7 @@ export class TarExtractor {
                 try {
                     // O_EXCL lets us apply the final mode in open() and skip a
                     // chmod syscall for the overwhelmingly common new-file case.
-                    job.handle = await open(target, flags, mode);
+                    job.handle = trackOpen(await open(target, flags, mode));
                     this.openHandles++;
                 } catch (err) {
                     const code = (err as NodeJS.ErrnoException).code;
@@ -766,20 +794,22 @@ export class TarExtractor {
                         }
                         if (existing?.isSymbolicLink()) {
                             await unlink(target);
-                            job.handle = await open(target, flags, mode);
+                            job.handle = trackOpen(await open(target, flags, mode));
                             this.openHandles++;
                         } else if (existing) {
                             // Preserve any pre-existing hardlink identity, then
                             // fix the mode because O_CREAT ignores it.
-                            job.handle = await open(
-                                target,
-                                fsConstants.O_WRONLY | fsConstants.O_TRUNC | NOFOLLOW,
-                                mode
+                            job.handle = trackOpen(
+                                await open(
+                                    target,
+                                    fsConstants.O_WRONLY | fsConstants.O_TRUNC | NOFOLLOW,
+                                    mode
+                                )
                             );
                             this.openHandles++;
                             job.needsChmod = true;
                         } else {
-                            job.handle = await open(target, flags, mode);
+                            job.handle = trackOpen(await open(target, flags, mode));
                             this.openHandles++;
                         }
                     } else {
