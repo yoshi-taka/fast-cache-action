@@ -159,14 +159,7 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           echo idle > "$WORK/rss.label"
-          ( while true; do
-              label=$(cat "$WORK/rss.label" 2>/dev/null || echo idle)
-              if [ "$label" != idle ]; then
-                max=$(ps -eo rss=,args= | grep -E "save/index.js|restore/index.js|dist/bun/index.js|fast-cache" | grep -v grep | awk '{ if ($1 > m) m = $1 } END { print m + 0 }')
-                echo "$label $max" >> "$WORK/rss.log"
-              fi
-              sleep 0.1
-            done ) &
+          setsid bash bench/rss-sample.sh "$WORK" >/dev/null 2>&1 </dev/null &
           echo $! > "$WORK/rss.pid"
       - name: Start FAST_SAVE timer
         run: |
