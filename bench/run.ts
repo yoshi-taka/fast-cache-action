@@ -16,6 +16,7 @@ import { isSkippableMagic } from "../src/archive/framed";
 
 interface RunResult {
     name: string;
+    failed?: string;
     run: number;
     wallMs: number;
     cpuUserMs?: number;
@@ -216,6 +217,17 @@ async function main(): Promise<void> {
         [process.execPath, "bench/worker.ts", "--mode", "tar-only", "--workspace", fixture, "--archive", rawTar, "--root", treeName, "--write"]
     );
     const results: RunResult[] = [];
+    // Persist after every variant so one failure does not lose the others.
+    const writeReport = async (): Promise<void> => {
+        await writeFile(
+            path.join(workdir, "results.json"),
+            JSON.stringify({ fixture: fixtureInfo, tree: explicitTree ? treeRoot : undefined, host: fingerprint, method, results, raw: results }, null, 2)
+        );
+    };
+    const record = async (result: RunResult): Promise<void> => {
+        await record(result);
+        await writeReport();
+    };
 
     for (let run = 0; run < runs; run++) {
         // Save
@@ -243,7 +255,7 @@ async function main(): Promise<void> {
             { env: { FAST_CACHE_METRICS_FILE: oursMetrics }, run }
         );
         applyWorkerMetrics(oursSave, oursMetrics, await readFile(oursMetrics, "utf8"));
-        results.push(await collect("save-ours", oursSave, oursArchive));
+        await record(await collect("save-ours", oursSave, oursArchive));
         const tarOnlyMetrics = path.join(workdir, `tar-only-${run}.jsonl`);
         await writeFile(tarOnlyMetrics, "");
         const tarOnly = await runCommand(
@@ -252,7 +264,7 @@ async function main(): Promise<void> {
             { env: { FAST_CACHE_METRICS_FILE: tarOnlyMetrics }, run }
         );
         applyWorkerMetrics(tarOnly, tarOnlyMetrics, await readFile(tarOnlyMetrics, "utf8"));
-        results.push(await collect("tar-only (walk+encode)", tarOnly));
+        await record(await collect("tar-only (walk+encode)", tarOnly));
         const compressOnlyMetrics = path.join(workdir, `compress-only-${run}.jsonl`);
         await writeFile(compressOnlyMetrics, "");
         const compressOnly = await runCommand(
@@ -261,7 +273,7 @@ async function main(): Promise<void> {
             { env: { FAST_CACHE_METRICS_FILE: compressOnlyMetrics }, run }
         );
         applyWorkerMetrics(compressOnly, compressOnlyMetrics, await readFile(compressOnlyMetrics, "utf8"));
-        results.push(await collect("compress-only", compressOnly));
+        await record(await collect("compress-only", compressOnly));
         if (run === 0) {
             framedArchive = await isFramedArchive(oursArchive);
             if (framedArchive && method === "zstd") {
@@ -295,7 +307,7 @@ async function main(): Promise<void> {
             { env: { FAST_CACHE_METRICS_FILE: httpMetrics }, run }
         );
         applyWorkerMetrics(saveHttp, httpMetrics, await readFile(httpMetrics, "utf8"));
-        results.push(await collect("save-http (v2 upload)", saveHttp));
+        await record(await collect("save-http (v2 upload)", saveHttp));
         const restoreVariant = (
             name: string,
             mode: string,
@@ -361,8 +373,12 @@ async function main(): Promise<void> {
         if (framedArchive && method === "zstd") {
             variants.push(restoreVariant("restore-framed", "restore-framed", oursArchive));
         }
-        for (const [, measure] of run % 2 === 0 ? variants : [...variants].reverse()) {
-            results.push(await measure());
+        for (const [variantName, measure] of run % 2 === 0 ? variants : [...variants].reverse()) {
+            try {
+                await record(await measure());
+            } catch (error) {
+                await record({ name: variantName, run, wallMs: Number.NaN, failed: String(error) });
+            }
         }
 
         // Streaming download + extraction
@@ -388,7 +404,7 @@ async function main(): Promise<void> {
             { env: { FAST_CACHE_METRICS_FILE: downloadMetrics }, run }
         );
         applyWorkerMetrics(download, downloadMetrics, await readFile(downloadMetrics, "utf8"));
-        results.push(await collect("download-ours", download));
+        await record(await collect("download-ours", download));
     }
 
     const grouped = new Map<string, RunResult[]>();
@@ -447,15 +463,7 @@ async function main(): Promise<void> {
         );
     }
 
-    const report = {
-        fixture: fixtureInfo,
-        tree: explicitTree ? treeRoot : undefined,
-        host: fingerprint,
-        method,
-        results: rows,
-        raw: results
-    };
-    await writeFile(path.join(workdir, "results.json"), JSON.stringify(report, null, 2));
+    await writeReport();
     console.log(`\nwrote ${path.join(workdir, "results.json")}`);
     if (flag("strict")) {
         // Smoke assertions for CI: our restore must not regress wildly.

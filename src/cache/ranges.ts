@@ -228,6 +228,7 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
     let peakHeldSegments = 0;
     let segmentsAcquired = 0;
     let poolWaits = 0;
+    let quarantinedBytes = 0;
     const acquireSegment = (index: number): Promise<Uint8Array> => {
         const isHead = index === headIndex;
         if (freeSegments.length > (isHead ? 0 : reserve)) {
@@ -235,6 +236,11 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
             heldSegments++;
             if (heldSegments > peakHeldSegments) peakHeldSegments = heldSegments;
             return Promise.resolve(freeSegments.pop()!);
+        }
+        if (quarantinedBytes >= segmentCount * segmentBytes) {
+            // Every segment is quarantined after cancellations: reusing one
+            // could overwrite a buffer the old consumer still holds.
+            throw new Error("segment pool exhausted by repeated cancellation");
         }
         poolWaits++;
         return new Promise(resolve => {
@@ -454,6 +460,7 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
                     setMeta("segmentPoolSegments", segmentCount);
                     setMeta("segmentAcquired", segmentsAcquired);
                     setMeta("segmentPoolWaits", poolWaits);
+                    setMeta("quarantinedBytes", quarantinedBytes);
                     // After an error the old consumer may still hold these
                     // buffers, so they are quarantined: the shared flag makes a
                     // late callback a no-op and the segments are never returned
@@ -461,6 +468,7 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
                     // process, which is preferable to overwriting a live view.
                     for (let i = released; i < outstanding.length; i++) {
                         outstandingStates[i].done = true;
+                        quarantinedBytes += segmentBytes;
                     }
                     outstanding = [];
                     outstandingStates.length = 0;

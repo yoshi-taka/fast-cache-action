@@ -107,6 +107,24 @@ test("iterative save and framed writes preserve PAX names and payloads across sl
     expect(await treeManifest(path.join(out, "tree"))).toEqual(await treeManifest(tree));
 });
 
+test("a truncated payload closes its file handle", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const out = path.join(workspace, "out");
+    await mkdir(out);
+    // A header that promises 1000 bytes but only 512 are present.
+    const archive = rawTar([{ name: "truncated.bin", data: "x".repeat(512) }]);
+    archive.write("00000010000\0", 124, 12, "ascii");
+    let sum = 0;
+    for (let i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? 0x20 : archive[i];
+    archive.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, 8, "ascii");
+    const extractor = new TarExtractor({ destination: out });
+    await extractor.write(archive);
+    await expect(extractor.finish()).rejects.toThrow(/Truncated/);
+    expect(extractor.openFileHandles).toBe(0);
+    Bun.gc?.(true);
+});
+
 test("split tar preserves file contents and unrelated hardlinks across worker startup and queue pressure", async () => {
     const destination = await tempDir();
     dirs.push(destination);

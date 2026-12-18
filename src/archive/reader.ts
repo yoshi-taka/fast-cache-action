@@ -262,6 +262,7 @@ export class TarExtractor {
     private smallFiles = 0;
     private writePool?: WritePool;
     private readonly pendingHardlinks: PendingHardlink[] = [];
+    private openHandles = 0;
     private readonly dirMeta = new Map<string, DirMeta>();
     private inlineJobs: WriteJob[] = [];
     private inlineNative: LinuxWriterNative | undefined;
@@ -392,6 +393,11 @@ export class TarExtractor {
             }
         }
         return false;
+    }
+
+    /** Handles still open; zero after a completed or failed run. */
+    get openFileHandles(): number {
+        return this.openHandles;
     }
 
     setFastTar(value: boolean): void {
@@ -750,6 +756,7 @@ export class TarExtractor {
                     // O_EXCL lets us apply the final mode in open() and skip a
                     // chmod syscall for the overwhelmingly common new-file case.
                     job.handle = await open(target, flags, mode);
+                    this.openHandles++;
                 } catch (err) {
                     const code = (err as NodeJS.ErrnoException).code;
                     if (code === "EEXIST" || code === "ELOOP") {
@@ -760,6 +767,7 @@ export class TarExtractor {
                         if (existing?.isSymbolicLink()) {
                             await unlink(target);
                             job.handle = await open(target, flags, mode);
+                            this.openHandles++;
                         } else if (existing) {
                             // Preserve any pre-existing hardlink identity, then
                             // fix the mode because O_CREAT ignores it.
@@ -768,9 +776,11 @@ export class TarExtractor {
                                 fsConstants.O_WRONLY | fsConstants.O_TRUNC | NOFOLLOW,
                                 mode
                             );
+                            this.openHandles++;
                             job.needsChmod = true;
                         } else {
                             job.handle = await open(target, flags, mode);
+                            this.openHandles++;
                         }
                     } else {
                         throw err;
@@ -900,22 +910,29 @@ export class TarExtractor {
         }
         const wait = (async () => {
             await job.ready;
-            await job.flushing;
-            await this.flushJob(job);
-            if (job.written !== job.size) {
-                throw new ArchiveError(
-                    `Truncated data for ${job.target}: expected ${job.size}, got ${job.written}`
-                );
-            }
-            const handle = job.handle!;
             try {
-                if (job.needsChmod) {
-                    await handle.chmod(job.mode);
+                await job.flushing;
+                await this.flushJob(job);
+                if (job.written !== job.size) {
+                    throw new ArchiveError(
+                        `Truncated data for ${job.target}: expected ${job.size}, got ${job.written}`
+                    );
                 }
-                const stamp = job.mtime < 0 ? new Date(job.mtime * 1000) : job.mtime;
-                await handle.utimes(stamp, stamp);
+                if (job.handle) {
+                    if (job.needsChmod) {
+                        await job.handle.chmod(job.mode);
+                    }
+                    const stamp = job.mtime < 0 ? new Date(job.mtime * 1000) : job.mtime;
+                    await job.handle.utimes(stamp, stamp);
+                }
             } finally {
-                await handle.close();
+                // Every path, including a failed flush or truncation, closes.
+                if (job.handle) {
+                    const handle = job.handle;
+                    job.handle = undefined;
+                    await handle.close().catch(() => undefined);
+                    this.openHandles--;
+                }
             }
         })()
             .catch(err => {
