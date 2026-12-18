@@ -316,6 +316,15 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: bun install --frozen-lockfile
+      - run: bun run build
       - name: Populate the repository cache
         run: |
           git clone --depth 1 "https://github.com/${{ matrix.repo }}.git" "$RUNNER_TEMP/repo"
