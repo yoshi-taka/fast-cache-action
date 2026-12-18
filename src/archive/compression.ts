@@ -161,11 +161,15 @@ export function zstdProcessAvailable(): boolean {
 }
 
 /**
- * The compressor used by the save path: a zstd process when one is available,
- * otherwise the in-process zlib stream.
+ * The compressor used by the save path. The in-process stream is the default
+ * because a child process cannot propagate backpressure: pausing its stdout
+ * blocks zstd, which stops draining stdin, which never emits drain. The
+ * process path stays available with FAST_CACHE_ZSTD_PROCESS=1 for hosts that
+ * prefer its threading and accept unbounded compressed buffering.
  */
 export function createSaveCompressor(method: CompressionMethod): Transform {
-    if (method !== CompressionMethod.Gzip && zstdProcessAvailable()) {
+    const processRequested = process.env["FAST_CACHE_ZSTD_PROCESS"] === "1";
+    if (method !== CompressionMethod.Gzip && processRequested && zstdProcessAvailable()) {
         const level = process.env["FAST_CACHE_ZSTD_LEVEL"] ?? "3";
         const threads = process.env["FAST_CACHE_ZSTD_THREADS"] ?? "0";
         return new ZstdProcessCompressor(["-q", `-${level}`, `-T${threads}`]);
