@@ -222,9 +222,10 @@ test("native PAX names round-trip and stay readable by system tar", async () => 
         // Longer than 100 bytes: the ustar name is truncated, the PAX path
         // carries the real one. The unicode makes the truncation differ from
         // the JS UTF-16 slice, so this checks semantics, not identical bytes.
-        const longFile = "長い".repeat(40) + "-😀".repeat(20) + ".txt";
+        // Stay under the 255-byte component limit of ext4.
+        const longFile = "長い".repeat(20) + "-😀".repeat(5) + ".txt";
         await writeFile(path.join(tree, longFile), "pax payload\n");
-        const longDir = "深い".repeat(50);
+        const longDir = "深い".repeat(30);
         await mkdir(path.join(tree, longDir));
         await writeFile(path.join(tree, longDir, "leaf.txt"), "leaf\n");
         process.env["FAST_CACHE_NATIVE_WALK"] = "1";
