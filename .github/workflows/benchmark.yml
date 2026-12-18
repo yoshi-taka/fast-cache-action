@@ -693,6 +693,70 @@ jobs:
         with:
           path: ${{ runner.temp }}/modcache
           key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Download with legacy-4x4
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "4"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "4194304"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/legacy-4x4.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Download with pool-16
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "16"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "8388608"
+          FAST_CACHE_SEGMENT_POOL_BYTES: "16777216"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/pool-16.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Download with pool-32
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "16"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "8388608"
+          FAST_CACHE_SEGMENT_POOL_BYTES: "33554432"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/pool-32.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Download with pool-64
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "16"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "8388608"
+          FAST_CACHE_SEGMENT_POOL_BYTES: "67108864"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/pool-64.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Download with pool-128
+        if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "16"
+          FAST_CACHE_RANGE_BLOCK_BYTES: "8388608"
+          FAST_CACHE_SEGMENT_POOL_BYTES: "134217728"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/pool-128.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
       - name: Download only with the bun client
         if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
         uses: ./restore
@@ -743,6 +807,8 @@ jobs:
             ${{ runner.temp }}/fast-restore.jsonl
             ${{ runner.temp }}/range-*.jsonl
             ${{ runner.temp }}/dl-*.jsonl
+            ${{ runner.temp }}/legacy-4x4.jsonl
+            ${{ runner.temp }}/pool-*.jsonl
             ${{ runner.temp }}/size.txt
             ${{ runner.temp }}/files.txt
           if-no-files-found: ignore

@@ -226,13 +226,17 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
     let headIndex = 1;
     let heldSegments = 0;
     let peakHeldSegments = 0;
+    let segmentsAcquired = 0;
+    let poolWaits = 0;
     const acquireSegment = (index: number): Promise<Uint8Array> => {
         const isHead = index === headIndex;
         if (freeSegments.length > (isHead ? 0 : reserve)) {
+            segmentsAcquired++;
             heldSegments++;
             if (heldSegments > peakHeldSegments) peakHeldSegments = heldSegments;
             return Promise.resolve(freeSegments.pop()!);
         }
+        poolWaits++;
         return new Promise(resolve => {
             (isHead ? headWaiters : tailWaiters).push(() => resolve(acquireSegment(index)));
         });
@@ -383,6 +387,7 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
     };
 
     let outstanding: Array<Uint8Array & { release?: () => void }> = [];
+    const outstandingStates: Array<{ done: boolean }> = [];
     let released = 0;
     const rest: AsyncIterable<Uint8Array> = {
         [Symbol.asyncIterator]() {
@@ -423,10 +428,11 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
                         fill(limit);
                         outstanding = parts.map(part => {
                             const view = part.segment.subarray(0, part.length) as Uint8Array & { release?: () => void };
-                            let done = false;
+                            const state = { done: false };
+                            outstandingStates.push(state);
                             view.release = () => {
-                                if (done) return;
-                                done = true;
+                                if (state.done) return;
+                                state.done = true;
                                 releaseSegment(part.segment);
                             };
                             return view;
@@ -444,12 +450,20 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
                 } finally {
                     setMeta("downloadWindowFinal", limit);
                     setMeta("segmentPoolPeakBytes", peakHeldSegments * segmentBytes);
-                    // Late callbacks are ignored by the per-view flag, so a
-                    // double release after reallocation cannot happen.
+                    setMeta("segmentPoolBytes", poolBytes);
+                    setMeta("segmentPoolSegments", segmentCount);
+                    setMeta("segmentAcquired", segmentsAcquired);
+                    setMeta("segmentPoolWaits", poolWaits);
+                    // After an error the old consumer may still hold these
+                    // buffers, so they are quarantined: the shared flag makes a
+                    // late callback a no-op and the segments are never returned
+                    // to the pool. This leaks pool memory only for the failing
+                    // process, which is preferable to overwriting a live view.
                     for (let i = released; i < outstanding.length; i++) {
-                        outstanding[i].release?.();
+                        outstandingStates[i].done = true;
                     }
                     outstanding = [];
+                    outstandingStates.length = 0;
                     closed = true;
                     options.signal?.removeEventListener("abort", onAbort);
                     if (blocks.size) {
