@@ -31,9 +31,9 @@ jobs:
             bun bench/worker.ts --mode walk-only --workspace "$WORK/fixture" --archive unused --root tree
           FAST_CACHE_NATIVE_WALK=1 strace -f -c -o "$RUNNER_TEMP/walk-native.trace" \
             bun bench/worker.ts --mode walk-native --workspace "$WORK/fixture" --archive unused --root tree
-          strace -f -c -o "$RUNNER_TEMP/tar-js.trace" \
+          FAST_CACHE_PARALLEL_SAVE=0 strace -f -c -o "$RUNNER_TEMP/tar-js.trace" \
             bun bench/worker.ts --mode tar-only --workspace "$WORK/fixture" --archive unused --root tree
-          FAST_CACHE_NATIVE_WALK=1 strace -f -c -o "$RUNNER_TEMP/tar-native.trace" \
+          FAST_CACHE_NATIVE_WALK=1 FAST_CACHE_PARALLEL_SAVE=0 strace -f -c -o "$RUNNER_TEMP/tar-native.trace" \
             bun bench/worker.ts --mode tar-only --workspace "$WORK/fixture" --archive unused --root tree
       - name: Summary
         if: always()

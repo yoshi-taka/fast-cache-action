@@ -307,7 +307,7 @@ async function main(): Promise<void> {
                     "--method",
                     method
                 ],
-                { env: { FAST_CACHE_METRICS_FILE: oursMetrics, FAST_CACHE_NATIVE_WALK: native }, run }
+                { env: { FAST_CACHE_METRICS_FILE: oursMetrics, FAST_CACHE_NATIVE_WALK: native, FAST_CACHE_PARALLEL_SAVE: "0" }, run }
             );
             applyWorkerMetrics(oursSave, oursMetrics, await readFile(oursMetrics, "utf8"));
             await record(await collect(label, oursSave, oursArchive));
@@ -318,7 +318,7 @@ async function main(): Promise<void> {
             const tarOnly = await runCommand(
                 label,
                 [process.execPath, "bench/worker.ts", "--mode", "tar-only", "--workspace", fixture, "--archive", path.join(workdir, "raw.tar"), "--root", treeName],
-                { env: { FAST_CACHE_METRICS_FILE: tarOnlyMetrics, FAST_CACHE_NATIVE_WALK: native }, run }
+                { env: { FAST_CACHE_METRICS_FILE: tarOnlyMetrics, FAST_CACHE_NATIVE_WALK: native, FAST_CACHE_PARALLEL_SAVE: "0" }, run }
             );
             applyWorkerMetrics(tarOnly, tarOnlyMetrics, await readFile(tarOnlyMetrics, "utf8"));
             await record(await collect(label, tarOnly));
