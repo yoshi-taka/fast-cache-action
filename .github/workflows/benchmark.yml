@@ -316,15 +316,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
-      - uses: actions/setup-go@v5
-        with:
-          go-version: stable
-      - run: bun install --frozen-lockfile
-      - run: bun run build
       - name: Populate the repository cache
         run: |
           git clone --depth 1 "https://github.com/${{ matrix.repo }}.git" "$RUNNER_TEMP/repo"
@@ -333,6 +324,13 @@ jobs:
           du -sm "$RUNNER_TEMP/modcache" | cut -f1 > "$RUNNER_TEMP/size.txt"
           find "$RUNNER_TEMP/modcache" -type f | wc -l > "$RUNNER_TEMP/files.txt"
           echo "cache $(cat "$RUNNER_TEMP/size.txt") MiB, $(cat "$RUNNER_TEMP/files.txt") files"
+      - name: Save with fast-cache
+        uses: ./save
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/fast-save.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
       - name: Wipe before the upstream save
         run: echo "kept for parity; the cache is needed by the save"
       - name: Save with actions/cache
@@ -350,15 +348,23 @@ jobs:
           path: ${{ runner.temp }}/modcache
           key: inventory-up-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
 
-      - name: Save with fast-cache
-        uses: ./save
+      - name: Wipe before the fast restore
+        run: |
+          chmod -R u+w "$RUNNER_TEMP/modcache" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/modcache"
+      - name: Restore with fast-cache
+        # A failed restore is recorded as a measurement, not a reason to lose
+        # the download-only comparisons that follow.
+        continue-on-error: true
+        uses: ./restore
         env:
-          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/fast-save.jsonl
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/fast-restore.jsonl
         with:
           path: ${{ runner.temp }}/modcache
           key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Require a real fast-cache hit
+        run: test "${{ steps.fastrestore.outputs.cache-hit }}" = true
       - name: Verify the restored module cache against go.sum
-        continue-on-error: true
         run: |
           cd "$RUNNER_TEMP/repo"
           GOMODCACHE="$RUNNER_TEMP/modcache" go mod verify
@@ -377,20 +383,6 @@ jobs:
         run: |
           du -sm "$RUNNER_TEMP/modcache" | cut -f1
           test "$(du -sm "$RUNNER_TEMP/modcache" | cut -f1)" -ge "$(( $(cat "$RUNNER_TEMP/size.txt") - 1 ))"
-      - name: Wipe before the fast restore
-        run: |
-          chmod -R u+w "$RUNNER_TEMP/modcache" 2>/dev/null || true
-          rm -rf "$RUNNER_TEMP/modcache"
-      - name: Restore with fast-cache
-        # A failed restore is recorded as a measurement, not a reason to lose
-        # the download-only comparisons that follow.
-        continue-on-error: true
-        uses: ./restore
-        env:
-          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/fast-restore.jsonl
-        with:
-          path: ${{ runner.temp }}/modcache
-          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
       - name: Range 4 MiB x 1
         if: matrix.repo == 'etcd-io/etcd' && matrix.os == 'ubuntu-latest'
         uses: ./restore
