@@ -310,6 +310,54 @@ async function openNodeDownload(url: string, idleTimeoutMs: number): Promise<Dow
     });
 }
 
+/**
+ * Native range downloader (bench/native-http.c). The signed URL travels in
+ * the child's environment, never on its command line.
+ */
+async function openNativeDownload(url: string, idleTimeoutMs: number): Promise<DownloadStream> {
+    const binary = process.env["FAST_CACHE_NATIVE_HTTP_BIN"] ?? "";
+    if (!binary) {
+        throw new Error("FAST_CACHE_NATIVE_HTTP_BIN is required for the native HTTP client");
+    }
+    const child = spawn(
+        binary,
+        [
+            process.env["FAST_CACHE_NATIVE_HTTP_PARALLEL"] ?? "16",
+            process.env["FAST_CACHE_NATIVE_HTTP_BLOCK_MIB"] ?? "8"
+        ],
+        { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, FAST_CACHE_URL: url } }
+    );
+    let failure: Error | undefined;
+    child.on("error", error => (failure = error));
+    const stream = await fromSource(
+        url,
+        200,
+        undefined,
+        child.stdout as AsyncIterable<Uint8Array>,
+        chunk => addBytes("download", chunk.byteLength)
+    );
+    void idleTimeoutMs;
+    return {
+        ...stream,
+        rest: {
+            [Symbol.asyncIterator]() {
+                const inner = stream.rest[Symbol.asyncIterator]();
+                return {
+                    async next() {
+                        const result = await inner.next();
+                        if (result.done && failure) throw failure;
+                        return result;
+                    },
+                    async return() {
+                        child.kill("SIGTERM");
+                        return inner.return?.() ?? { done: true, value: undefined };
+                    }
+                };
+            }
+        }
+    };
+}
+
 async function openCurlDownload(url: string, idleTimeoutMs: number): Promise<DownloadStream> {
     const child = spawn("curl", ["-sSL", "--http1.1", url], { stdio: ["ignore", "pipe", "inherit"] });
     let failure: Error | undefined;
@@ -353,6 +401,9 @@ export async function openDownload(
     }
     if (client === "curl") {
         return openCurlDownload(url, options.idleTimeoutMs ?? 30_000);
+    }
+    if (client === "native") {
+        return openNativeDownload(url, options.idleTimeoutMs ?? 30_000);
     }
     const controller = new AbortController();
     const onAbort = () => controller.abort();

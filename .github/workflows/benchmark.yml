@@ -840,6 +840,24 @@ jobs:
         with:
           path: ${{ runner.temp }}/modcache
           key: pool-download-${{ github.run_id }}
+      - name: Build the native HTTP helper
+        run: |
+          sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
+          mkdir -p bin
+          cc -O2 -o bin/native-http bench/native-http.c -lcurl
+      - name: Download only with the native HTTP client
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_HTTP_CLIENT: native
+          FAST_CACHE_NATIVE_HTTP_BIN: ${{ github.workspace }}/bin/native-http
+          FAST_CACHE_NATIVE_HTTP_PARALLEL: "16"
+          FAST_CACHE_NATIVE_HTTP_BLOCK_MIB: "8"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/native-http.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: pool-download-${{ github.run_id }}
       - name: Legacy default 4 MiB x 4
         uses: ./restore
         env:
