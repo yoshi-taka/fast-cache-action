@@ -28,7 +28,11 @@ export const WALK_COUNTERS = {
     openCalls: 8,
     closeCalls: 9,
     readlinkCalls: 10,
-    records: 11
+    records: 11,
+    readNs: 12,
+    readWaitNs: 13,
+    readCalls: 14,
+    readBytes: 15
 } as const;
 
 export type WalkKind = "dir" | "file" | "symlink" | "other" | "error";
@@ -47,13 +51,15 @@ export interface NativeWalkEntry {
     /** Whole seconds, floor of mtimeMs / 1000. */
     mtime: number;
     linkname: string;
+    /** File contents when a native reader supplied them. */
+    data?: Buffer;
     /** Set only for error records. */
     errno: number;
 }
 
 export interface NativeWalker {
     symbols: {
-        walkOpen(root: string, timing?: boolean): number;
+        walkOpen(root: string, timing?: boolean, readers?: number): number;
         walkNext(handle: number, buffer: Buffer, capacity: number): number;
         walkClose(handle: number): void;
         walkCounter(handle: number, index: number): number;
@@ -120,8 +126,11 @@ export function createNativeWalker(): NativeWalker | undefined {
         });
         cached = {
             symbols: {
-                walkOpen: (root, timing) =>
-                    raw.symbols.walkOpen(Buffer.from(`${root}\0`), timing ? 1 : 0),
+                walkOpen: (root, timing, readers) =>
+                    raw.symbols.walkOpen(
+                        Buffer.from(`${root}\0`),
+                        (timing ? 1 : 0) | ((readers ?? 0) << 8)
+                    ),
                 walkNext: raw.symbols.walkNext,
                 walkClose: raw.symbols.walkClose,
                 walkCounter: (handle, index) => Number(raw.symbols.walkCounter(handle, index))
@@ -144,6 +153,7 @@ export function decodeWalkBatch(buffer: Buffer, length: number): NativeWalkEntry
     let offset = 0;
     while (offset + WALK_RECORD_HEADER <= length) {
         const kindCode = view.getUint8(offset);
+        const flags = view.getUint8(offset + 1);
         const nameLen = view.getUint32(offset + 4, true);
         const mode = view.getUint32(offset + 8, true);
         const uid = view.getUint32(offset + 12, true);
@@ -160,7 +170,9 @@ export function decodeWalkBatch(buffer: Buffer, length: number): NativeWalkEntry
             view.getUint32(offset + 52, true);
         const nameStart = offset + WALK_RECORD_HEADER;
         const linkStart = nameStart + nameLen + 1;
-        const end = linkStart + linkLen + 1;
+        const payloadStart = linkStart + linkLen + 1;
+        const payloadLen = flags & 1 ? size : 0;
+        const end = payloadStart + payloadLen;
         if (end > length) {
             throw new Error("Truncated native walk record");
         }
@@ -180,6 +192,7 @@ export function decodeWalkBatch(buffer: Buffer, length: number): NativeWalkEntry
             dev,
             mtime,
             linkname,
+            data: payloadLen ? buffer.subarray(payloadStart, end) : undefined,
             errno: kindCode === 255 ? mode : 0
         });
         offset = end;

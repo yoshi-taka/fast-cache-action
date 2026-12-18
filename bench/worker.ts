@@ -141,7 +141,7 @@ function measureJsWalk(roots: string[]): WalkSample {
 }
 
 /** Walker + record decode, counting children like measureJsWalk. */
-function measureNativeWalk(native: NativeWalker, roots: string[]): WalkSample {
+function measureNativeWalk(native: NativeWalker, roots: string[], readers = 0): WalkSample {
     const buffer = Buffer.allocUnsafe(256 * 1024);
     let entries = 0;
     let bytes = 0;
@@ -150,7 +150,7 @@ function measureNativeWalk(native: NativeWalker, roots: string[]): WalkSample {
     const parts: Record<string, number> = {};
     const start = performance.now();
     for (const root of roots) {
-        const handle = native.symbols.walkOpen(root, true);
+        const handle = native.symbols.walkOpen(root, true, readers);
         if (handle < 0) {
             throw new Error(`native walk cannot open ${root} (${handle})`);
         }
@@ -212,7 +212,8 @@ async function walkNative(workspace: string): Promise<void> {
         throw new Error("native walker unavailable");
     }
     const roots = (await resolvePaths([arg("root", "tree")], workspace)).roots.sort();
-    publishWalk("nativeWalk", measureNativeWalk(native, roots));
+    const readers = parseInt(process.env["FAST_CACHE_NATIVE_READERS"] ?? "0", 10);
+    publishWalk("nativeWalk", measureNativeWalk(native, roots, readers));
 }
 
 /** Alternating JS/native walk samples in one process, medians in `walkAb`. */
@@ -223,18 +224,20 @@ async function walkAb(workspace: string): Promise<void> {
     }
     const roots = (await resolvePaths([arg("root", "tree")], workspace)).roots.sort();
     const rounds = parseInt(arg("rounds", "5"), 10);
-    // Warm both paths before the alternating samples.
+    const readerCounts = [0, 4];
+    // Warm every path before the alternating samples.
     measureJsWalk(roots);
-    measureNativeWalk(native, roots);
+    for (const readers of readerCounts) measureNativeWalk(native, roots, readers);
     const js: WalkSample[] = [];
-    const nativeSamples: WalkSample[] = [];
+    const nativeSamples = new Map<number, WalkSample[]>(readerCounts.map(readers => [readers, []]));
+    const order: Array<"js" | number> = ["js", ...readerCounts];
     for (let round = 0; round < rounds; round++) {
-        if (round % 2 === 0) {
-            js.push(measureJsWalk(roots));
-            nativeSamples.push(measureNativeWalk(native, roots));
-        } else {
-            nativeSamples.push(measureNativeWalk(native, roots));
-            js.push(measureJsWalk(roots));
+        for (const item of round % 2 === 0 ? order : [...order].reverse()) {
+            if (item === "js") {
+                js.push(measureJsWalk(roots));
+            } else {
+                nativeSamples.get(item)!.push(measureNativeWalk(native, roots, item));
+            }
         }
     }
     const summarize = (samples: WalkSample[]) => {
@@ -253,7 +256,7 @@ async function walkAb(workspace: string): Promise<void> {
     metrics.setMeta("walkAb", {
         rounds,
         js: summarize(js),
-        native: summarize(nativeSamples)
+        native: readerCounts.map(readers => ({ readers, ...summarize(nativeSamples.get(readers)!) }))
     });
 }
 

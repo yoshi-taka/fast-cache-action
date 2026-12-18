@@ -80,10 +80,10 @@ function referenceWalk(root: string): ReferenceEntry[] {
     return entries;
 }
 
-function walkNative(root: string, native: NativeWalker): NativeWalkEntry[] {
+function walkNative(root: string, native: NativeWalker, readers = 0): NativeWalkEntry[] {
     const buffer = Buffer.allocUnsafe(64 * 1024);
     const entries: NativeWalkEntry[] = [];
-    const handle = native.symbols.walkOpen(root);
+    const handle = native.symbols.walkOpen(root, false, readers);
     expect(handle).toBeGreaterThanOrEqual(0);
     try {
         for (;;) {
@@ -117,7 +117,7 @@ function comparable(entry: NativeWalkEntry): ReferenceEntry {
 }
 
 test("native walker matches the JS walk, including UTF-16 name order", async () => {
-    const restore = captureEnv(["FAST_CACHE_NATIVE_WALK"]);
+    const restore = captureEnv(["FAST_CACHE_NATIVE_WALK", "FAST_CACHE_NATIVE_READERS"]);
     process.env["FAST_CACHE_NATIVE_WALK"] = "1";
     try {
         const workspace = await tempDir();
@@ -140,13 +140,19 @@ test("native walker matches the JS walk, including UTF-16 name order", async () 
         ]) {
             expect(walkNative(root, native).map(comparable)).toEqual(referenceWalk(root));
         }
+        // Reader threads attach payloads; the entry sequence must not change.
+        const withReaders = walkNative(tree, native, 4);
+        expect(withReaders.map(comparable)).toEqual(referenceWalk(tree));
+        expect(
+            withReaders.some(entry => entry.kind === "file" && entry.data?.length === entry.size)
+        ).toBe(true);
     } finally {
         restore();
     }
 });
 
 test("native and JS walks produce byte-identical tar streams", async () => {
-    const restore = captureEnv(["FAST_CACHE_NATIVE_WALK"]);
+    const restore = captureEnv(["FAST_CACHE_NATIVE_WALK", "FAST_CACHE_NATIVE_READERS"]);
     try {
         const workspace = await tempDir();
         dirs.push(workspace);
@@ -177,8 +183,11 @@ test("native and JS walks produce byte-identical tar streams", async () => {
         if (!createNativeWalker()) {
             return;
         }
-        const native = await collect();
-        expect(native.equals(fallback)).toBe(true);
+        for (const readers of ["0", "4"]) {
+            process.env["FAST_CACHE_NATIVE_READERS"] = readers;
+            const native = await collect();
+            expect(native.equals(fallback)).toBe(true);
+        }
     } finally {
         restore();
     }

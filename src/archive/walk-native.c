@@ -36,12 +36,25 @@ extern long syscall(long, ...);
 extern int *__errno_location(void);
 extern void qsort(void *, unsigned long, unsigned long, int (*)(const void *, const void *));
 extern int clock_gettime(int, void *);
+extern long read(int, void *, unsigned long);
+extern int pthread_create(unsigned long *, const void *, void *(*)(void *), void *);
+extern int pthread_join(unsigned long, void **);
+extern int pthread_mutex_init(void *, const void *);
+extern int pthread_mutex_destroy(void *);
+extern int pthread_mutex_lock(void *);
+extern int pthread_mutex_unlock(void *);
+extern int pthread_cond_init(void *, const void *);
+extern int pthread_cond_destroy(void *);
+extern int pthread_cond_wait(void *, void *);
+extern int pthread_cond_signal(void *);
+extern int pthread_cond_broadcast(void *);
 #define AT_FDCWD (-100)
 #define AT_SYMLINK_NOFOLLOW 0x100
 #define O_RDONLY 0
 #define O_DIRECTORY 0x10000
 #define O_CLOEXEC 0x80000
 #define O_NOFOLLOW 0x20000
+#define O_NONBLOCK 0x800
 #define EINTR 4
 #define ENOENT 2
 #define EINVAL 22
@@ -58,6 +71,7 @@ extern int clock_gettime(int, void *);
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -65,6 +79,32 @@ extern int clock_gettime(int, void *);
 #include <unistd.h>
 #define lastError() (errno)
 #endif
+
+// Thread primitives hide the ABI difference between the raw Linux
+// declarations and the system headers.
+#if defined(__linux__)
+typedef unsigned long WalkThread;
+typedef struct { long words[8]; } WalkMutex;
+typedef struct { long words[8]; } WalkCond;
+#else
+typedef pthread_t WalkThread;
+typedef pthread_mutex_t WalkMutex;
+typedef pthread_cond_t WalkCond;
+#endif
+
+static int lockInit(WalkMutex *lock) { return pthread_mutex_init(lock, 0); }
+static int lockDestroy(WalkMutex *lock) { return pthread_mutex_destroy(lock); }
+static int lockAcquire(WalkMutex *lock) { return pthread_mutex_lock(lock); }
+static int lockRelease(WalkMutex *lock) { return pthread_mutex_unlock(lock); }
+static int condInit(WalkCond *cond) { return pthread_cond_init(cond, 0); }
+static int condDestroy(WalkCond *cond) { return pthread_cond_destroy(cond); }
+static int condWait(WalkCond *cond, WalkMutex *lock) { return pthread_cond_wait(cond, lock); }
+static int condSignal(WalkCond *cond) { return pthread_cond_signal(cond); }
+static int condBroadcast(WalkCond *cond) { return pthread_cond_broadcast(cond); }
+static int threadCreate(WalkThread *thread, void *(*body)(void *), void *argument) {
+    return pthread_create(thread, 0, body, argument);
+}
+static int threadJoin(WalkThread thread) { return pthread_join(thread, 0); }
 
 enum {
     RECORD_HEADER = 64,
@@ -77,6 +117,8 @@ enum {
     MAX_RECORDS = 1024,
     MAX_SLOTS = 4,
     MAX_LINK = 65536,
+    READ_WINDOW = 64,
+    READ_FILE_LIMIT = 64 * 1024,
     // walkCounter indices. Timing counters are nanoseconds; the rest are calls.
     COUNTER_GETDENTS_NS = 0,
     COUNTER_STAT_NS = 1,
@@ -90,7 +132,11 @@ enum {
     COUNTER_CLOSE_CALLS = 9,
     COUNTER_READLINK_CALLS = 10,
     COUNTER_RECORDS = 11,
-    COUNTER_COUNT = 12
+    COUNTER_READ_NS = 12,
+    COUNTER_READ_WAIT_NS = 13,
+    COUNTER_READ_CALLS = 14,
+    COUNTER_READ_BYTES = 15,
+    COUNTER_COUNT = 16
 };
 
 #define S_IFMT_ 0170000
@@ -119,6 +165,24 @@ typedef struct {
     char **names;
 } Frame;
 
+// One entry waiting to be written to the caller's buffer, in walk order.
+// Regular files small enough to read natively also carry a reader job.
+typedef struct {
+    char *path;
+    unsigned pathCap;
+    EntryStat info;
+    char *link;
+    unsigned linkCap;
+    unsigned linkLen;
+    int error;
+    int fd;
+    int submitted;
+    int started;
+    int done;
+    int readError;
+    char *data;
+} Pending;
+
 typedef struct {
     Frame *frames;
     unsigned depth;
@@ -132,11 +196,24 @@ typedef struct {
     char *pendingPath;
     int timing;
     unsigned long long counters[COUNTER_COUNT];
+    Pending *pending;
+    unsigned pendingHead;
+    unsigned pendingTail;
+    unsigned scan;
+    int readers;
+    WalkThread *threads;
+    WalkMutex readLock;
+    WalkCond workCond;
+    WalkCond doneCond;
+    int locksReady;
+    int shutdown;
 } Walker;
 
 static Walker *walkers[MAX_SLOTS];
 
 static int releaseFrameFd(Walker *walker, unsigned exclude);
+static void *readerMain(void *argument);
+static void attachRead(Walker *walker, int dirfd, const char *name, Pending *slot);
 
 #if defined(__linux__)
 // x86-64 Linux stat layout written by fstatat. Field offsets are part of the
@@ -671,6 +748,42 @@ static Walker *getWalker(int handle) {
     return walkers[handle];
 }
 
+static void destroyWalker(Walker *walker) {
+    if (walker->locksReady) {
+        lockAcquire(&walker->readLock);
+        walker->shutdown = 1;
+        condBroadcast(&walker->workCond);
+        lockRelease(&walker->readLock);
+        for (unsigned i = 0; i < (unsigned)walker->readers; i++) threadJoin(walker->threads[i]);
+    }
+    if (walker->pending) {
+        for (unsigned i = 0; i < READ_WINDOW; i++) {
+            Pending *entry = &walker->pending[i];
+            if (entry->fd >= 0) close(entry->fd);
+            free(entry->data);
+            free(entry->path);
+            free(entry->link);
+        }
+        free(walker->pending);
+    }
+    free(walker->threads);
+    for (unsigned i = 0; i < walker->depth; i++) {
+        Frame *frame = &walker->frames[i];
+        if (frame->fd >= 0) close(frame->fd);
+        free(frame->blob);
+        free(frame->names);
+    }
+    free(walker->frames);
+    free(walker->path);
+    free(walker->pendingPath);
+    if (walker->locksReady) {
+        condDestroy(&walker->doneCond);
+        condDestroy(&walker->workCond);
+        lockDestroy(&walker->readLock);
+    }
+    free(walker);
+}
+
 int walkOpen(const char *root, int flags) {
     int slot = -1;
     for (int i = 0; i < MAX_SLOTS; i++) {
@@ -692,13 +805,57 @@ int walkOpen(const char *root, int flags) {
     walker->pendingError = 0;
     walker->pendingPath = 0;
     walker->timing = flags & 1;
+    walker->pending = 0;
+    walker->pendingHead = 0;
+    walker->pendingTail = 0;
+    walker->scan = 0;
+    walker->readers = 0;
+    walker->threads = 0;
+    walker->locksReady = 0;
+    walker->shutdown = 0;
     for (int i = 0; i < COUNTER_COUNT; i++) walker->counters[i] = 0;
+
+    walker->pending = malloc(READ_WINDOW * sizeof(Pending));
+    if (!walker->pending) {
+        free(walker);
+        return -ENOMEM;
+    }
+    for (unsigned i = 0; i < READ_WINDOW; i++) {
+        Pending *entry = &walker->pending[i];
+        entry->path = 0;
+        entry->pathCap = 0;
+        entry->link = 0;
+        entry->linkCap = 0;
+        entry->linkLen = 0;
+        entry->fd = -1;
+        entry->data = 0;
+        entry->submitted = 0;
+        entry->started = 0;
+        entry->done = 0;
+    }
+    if (lockInit(&walker->readLock) || condInit(&walker->workCond) ||
+        condInit(&walker->doneCond)) {
+        free(walker->pending);
+        free(walker);
+        return -ENOMEM;
+    }
+    walker->locksReady = 1;
+    unsigned requested = (flags >> 8) & 0xff;
+    if (requested) {
+        walker->threads = malloc(requested * sizeof(WalkThread));
+        if (walker->threads) {
+            for (unsigned i = 0; i < requested; i++) {
+                if (threadCreate(&walker->threads[i], readerMain, walker)) break;
+                walker->readers++;
+            }
+        }
+    }
 
     unsigned length = strLen(root);
     while (length > 1 && root[length - 1] == '/') length--;
     walker->path = malloc(length + 1);
     if (!walker->path) {
-        free(walker);
+        destroyWalker(walker);
         return -ENOMEM;
     }
     for (unsigned i = 0; i < length; i++) walker->path[i] = root[i];
@@ -711,8 +868,7 @@ int walkOpen(const char *root, int flags) {
     timeAdd(walker, COUNTER_STAT_NS, started);
     if (walker->timing) walker->counters[COUNTER_STAT_CALLS]++;
     if (status < 0) {
-        free(walker->path);
-        free(walker);
+        destroyWalker(walker);
         return status;
     }
     walker->rootPending = 1;
@@ -724,8 +880,7 @@ int walkOpen(const char *root, int flags) {
         if (fd >= 0) {
             if (pushFrame(walker, fd, walker->pathLen) < 0) {
                 close(fd);
-                free(walker->path);
-                free(walker);
+                destroyWalker(walker);
                 return -ENOMEM;
             }
         } else {
@@ -740,9 +895,6 @@ int walkOpen(const char *root, int flags) {
     return slot;
 }
 
-// A frame's descriptor can be released under a low RLIMIT_NOFILE and reopened
-// when the frame becomes current again: the directory entries are already in
-// memory, so only the descriptor is lost.
 static int releaseFrameFd(Walker *walker, unsigned exclude) {
     for (unsigned i = 0; i < walker->depth; i++) {
         if (i == exclude) continue;
@@ -791,49 +943,237 @@ static int openChildWithFallback(Walker *walker, int parent, const char *name) {
     }
 }
 
-int walkNext(int handle, char *out, int capacity) {
-    Walker *walker = getWalker(handle);
-    if (!walker || capacity < 0 || (capacity > 0 && !out)) return -EINVAL;
-    int used = 0;
-    unsigned records = 0;
-    while (records < MAX_RECORDS) {
-        if (walker->pendingError) {
-            const char *path = walker->pendingPath ? walker->pendingPath : "";
-            int need = emitError(out + used, capacity - used, path, walker->pendingError);
-            if (need < 0) {
-                if (used) return used;
-                return need;
+static int walkerHasMore(Walker *walker) {
+    return walker->rootPending || walker->pendingError || walker->depth > 0;
+}
+
+static int pendingRoom(Walker *walker) {
+    return walker->pendingTail - walker->pendingHead < READ_WINDOW;
+}
+
+static int copyString(char **target, unsigned *capacity, const char *source, unsigned length) {
+    if (length + 1 > *capacity) {
+        unsigned cap = *capacity ? *capacity : 64;
+        while (cap < length + 1) cap *= 2;
+        char *grown = realloc(*target, cap);
+        if (!grown) return -1;
+        *target = grown;
+        *capacity = cap;
+    }
+    for (unsigned i = 0; i < length; i++) (*target)[i] = source[i];
+    (*target)[length] = 0;
+    return 0;
+}
+
+static Pending *pendingPush(Walker *walker) {
+    Pending *slot = &walker->pending[walker->pendingTail % READ_WINDOW];
+    slot->error = 0;
+    slot->fd = -1;
+    slot->submitted = 0;
+    slot->started = 0;
+    slot->done = 0;
+    slot->readError = 0;
+    slot->data = 0;
+    slot->linkLen = 0;
+    return slot;
+}
+
+// The slot is fully initialized before it becomes visible to reader threads.
+static void pendingPublish(Walker *walker, int submitted) {
+    lockAcquire(&walker->readLock);
+    walker->pendingTail++;
+    if (submitted) condSignal(&walker->workCond);
+    lockRelease(&walker->readLock);
+}
+
+static int pushEntry(
+    Walker *walker,
+    const char *path,
+    unsigned pathLen,
+    const EntryStat *info,
+    const char *link,
+    unsigned linkLen,
+    int error,
+    int dirfd,
+    const char *openName
+) {
+    Pending *slot = pendingPush(walker);
+    if (copyString(&slot->path, &slot->pathCap, path, pathLen) < 0) return -1;
+    slot->info = *info;
+    slot->error = error;
+    if (link && linkLen) {
+        if (copyString(&slot->link, &slot->linkCap, link, linkLen) < 0) return -1;
+        slot->linkLen = linkLen;
+    }
+    // Attach the read before the slot becomes visible to reader threads.
+    if (!error && isFile(info->mode)) {
+        attachRead(walker, dirfd, openName, slot);
+    }
+    pendingPublish(walker, slot->submitted);
+    return 0;
+}
+
+// Open a regular file through the walker's directory descriptor and hand it to
+// a reader thread. The emitter waits for the payload only when it reaches the
+// entry in walk order, so up to READ_WINDOW files are read concurrently.
+static void attachRead(Walker *walker, int dirfd, const char *name, Pending *slot) {
+    if (walker->readers <= 0 || slot->info.size == 0 || slot->info.size > READ_FILE_LIMIT) {
+        return;
+    }
+    unsigned long long started = timeStart(walker);
+    int fd = openat(dirfd, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    timeAdd(walker, COUNTER_OPEN_NS, started);
+    if (walker->timing) walker->counters[COUNTER_OPEN_CALLS]++;
+    if (fd < 0) {
+        slot->error = lastError();
+        return;
+    }
+    slot->fd = fd;
+    slot->submitted = 1;
+}
+
+static void *readerMain(void *argument) {
+    Walker *walker = argument;
+    for (;;) {
+        lockAcquire(&walker->readLock);
+        Pending *job = 0;
+        for (;;) {
+            if (walker->shutdown) break;
+            if (walker->scan < walker->pendingHead) walker->scan = walker->pendingHead;
+            while (walker->scan < walker->pendingTail) {
+                Pending *candidate = &walker->pending[walker->scan % READ_WINDOW];
+                walker->scan++;
+                if (candidate->submitted && !candidate->started) {
+                    candidate->started = 1;
+                    job = candidate;
+                    break;
+                }
             }
-            used += need;
-            records++;
-            if (walker->timing) walker->counters[COUNTER_RECORDS]++;
+            if (job) break;
+            condWait(&walker->workCond, &walker->readLock);
+        }
+        lockRelease(&walker->readLock);
+        if (!job) break;
+
+        unsigned size = (unsigned)job->info.size;
+        unsigned long long started = walker->timing ? nowNs() : 0;
+        char *data = malloc(size ? size : 1);
+        int error = 0;
+        if (!data) {
+            error = ENOMEM;
+        } else {
+            unsigned offset = 0;
+            while (offset < size) {
+                long got = read(job->fd, data + offset, size - offset);
+                if (got < 0 && lastError() == EINTR) continue;
+                if (got <= 0) break;
+                offset += (unsigned)got;
+            }
+            // Match the writer: a file that shrank leaves zero padding.
+            while (offset < size) data[offset++] = 0;
+        }
+        close(job->fd);
+
+        lockAcquire(&walker->readLock);
+        job->fd = -1;
+        job->data = data;
+        job->readError = error;
+        job->done = 1;
+        if (walker->timing) {
+            walker->counters[COUNTER_READ_NS] += nowNs() - started;
+            walker->counters[COUNTER_READ_CALLS]++;
+            walker->counters[COUNTER_READ_BYTES] += size;
+            walker->counters[COUNTER_CLOSE_CALLS]++;
+        }
+        condSignal(&walker->doneCond);
+        lockRelease(&walker->readLock);
+    }
+    return 0;
+}
+
+static int emitEntryData(
+    char *out,
+    int capacity,
+    const char *path,
+    const EntryStat *info,
+    const char *link,
+    unsigned linkLen,
+    const char *data,
+    unsigned dataLen
+) {
+    unsigned pathLen = strLen(path);
+    unsigned long long need = (unsigned long long)RECORD_HEADER + pathLen + 1 + linkLen + 1 + dataLen;
+    if (need > (unsigned)capacity) return -ENOBUFS;
+    int header = emitEntry(out, capacity - (int)dataLen, path, info, link, linkLen);
+    if (header < 0) return header;
+    char *at = out + header;
+    for (unsigned i = 0; i < dataLen; i++) at[i] = data[i];
+    out[1] = 1; // payload follows the entry
+    return (int)need;
+}
+
+static int emitFront(Walker *walker, char *out, int capacity) {
+    Pending *slot = &walker->pending[walker->pendingHead % READ_WINDOW];
+    int need;
+    if (slot->error) {
+        need = emitError(out, capacity, slot->path, slot->error);
+        if (need < 0) return need;
+    } else if (slot->submitted) {
+        lockAcquire(&walker->readLock);
+        unsigned long long started = timeStart(walker);
+        while (!slot->done) condWait(&walker->doneCond, &walker->readLock);
+        timeAdd(walker, COUNTER_READ_WAIT_NS, started);
+        lockRelease(&walker->readLock);
+        if (slot->readError) {
+            need = emitError(out, capacity, slot->path, slot->readError);
+        } else {
+            need = emitEntryData(
+                out, capacity, slot->path, &slot->info, slot->link, slot->linkLen,
+                slot->data, (unsigned)slot->info.size
+            );
+        }
+        if (need < 0) return need;
+    } else {
+        need = emitEntry(out, capacity, slot->path, &slot->info, slot->link, slot->linkLen);
+        if (need < 0) return need;
+    }
+    free(slot->data);
+    slot->data = 0;
+    lockAcquire(&walker->readLock);
+    walker->pendingHead++;
+    lockRelease(&walker->readLock);
+    if (walker->timing) walker->counters[COUNTER_RECORDS]++;
+    return need;
+}
+
+// Advance the walk by one entry into the pending ring.
+static int walkOne(Walker *walker) {
+    for (;;) {
+        if (walker->pendingError) {
+            EntryStat info = { 0, 0, 0, 0, 0, 0, 0, 0 };
+            int error = walker->pendingError;
+            const char *path = walker->pendingPath ? walker->pendingPath : walker->path;
+            unsigned length = strLen(path);
+            int status = pushEntry(walker, path, length, &info, 0, 0, error, AT_FDCWD, path);
             free(walker->pendingPath);
             walker->pendingPath = 0;
             walker->pendingError = 0;
-            continue;
+            return status;
         }
         if (walker->rootPending) {
+            EntryStat info = walker->rootStat;
             char *link = 0;
             unsigned linkLen = 0;
             int error = 0;
-            if (isLink(walker->rootStat.mode)) {
-                unsigned long long started = timeStart(walker);
-                error = -readLink(AT_FDCWD, walker->path, walker->rootStat.size, &link, &linkLen);
-                timeAdd(walker, COUNTER_READLINK_NS, started);
-                if (walker->timing) walker->counters[COUNTER_READLINK_CALLS]++;
+            if (isLink(info.mode)) {
+                error = -readLink(AT_FDCWD, walker->path, info.size, &link, &linkLen);
             }
-            int need = error
-                ? emitError(out + used, capacity - used, walker->path, error)
-                : emitEntry(out + used, capacity - used, walker->path, &walker->rootStat, link, linkLen);
+            int status = pushEntry(walker, walker->path, walker->pathLen, &info, link, linkLen, error, AT_FDCWD, walker->path);
             free(link);
-            if (need < 0) return used ? used : need;
-            used += need;
-            records++;
-            if (walker->timing) walker->counters[COUNTER_RECORDS]++;
             walker->rootPending = 0;
-            continue;
+            return status;
         }
-        if (walker->depth == 0) break;
+        if (walker->depth == 0) return 0;
         unsigned top = walker->depth - 1;
         Frame *frame = &walker->frames[top];
         int ensured = ensureFrameFd(walker, frame);
@@ -847,7 +1187,7 @@ int walkNext(int handle, char *out, int capacity) {
             continue;
         }
         if (!frame->loaded) {
-            if (loadFrame(walker, frame) < 0) return used ? used : -ENOMEM;
+            if (loadFrame(walker, frame) < 0) return -1;
             continue;
         }
         if (frame->index >= frame->count) {
@@ -859,7 +1199,7 @@ int walkNext(int handle, char *out, int capacity) {
         unsigned long long started = timeStart(walker);
         int appended = appendPath(walker, name);
         timeAdd(walker, COUNTER_PATH_NS, started);
-        if (appended < 0) return used ? used : -ENOMEM;
+        if (appended < 0) return -1;
         EntryStat info;
         started = timeStart(walker);
         int status = statEntry(frame->fd, name, &info);
@@ -869,20 +1209,13 @@ int walkNext(int handle, char *out, int capacity) {
             int error = -status;
             if (error == ENOENT || error == ENOTDIR) {
                 restorePath(walker, parentLen);
-                frame->index++;
+                walker->frames[top].index++;
                 continue;
             }
-            int need = emitError(out + used, capacity - used, walker->path, error);
-            if (need < 0) {
-                restorePath(walker, parentLen);
-                return used ? used : need;
-            }
-            used += need;
-            records++;
-            if (walker->timing) walker->counters[COUNTER_RECORDS]++;
+            int pushed = pushEntry(walker, walker->path, walker->pathLen, &info, 0, 0, error, AT_FDCWD, walker->path);
             restorePath(walker, parentLen);
-            frame->index++;
-            continue;
+            walker->frames[top].index++;
+            return pushed;
         }
         char *link = 0;
         unsigned linkLen = 0;
@@ -892,36 +1225,30 @@ int walkNext(int handle, char *out, int capacity) {
             timeAdd(walker, COUNTER_READLINK_NS, started);
             if (walker->timing) walker->counters[COUNTER_READLINK_CALLS]++;
             if (linkStatus < 0) {
-                int need = emitError(out + used, capacity - used, walker->path, -linkStatus);
-                if (need < 0) {
-                    restorePath(walker, parentLen);
-                    return used ? used : need;
-                }
-                used += need;
-                records++;
-                if (walker->timing) walker->counters[COUNTER_RECORDS]++;
+                int pushed = pushEntry(walker, walker->path, walker->pathLen, &info, 0, 0, -linkStatus, AT_FDCWD, walker->path);
                 restorePath(walker, parentLen);
-                frame->index++;
-                continue;
+                walker->frames[top].index++;
+                return pushed;
             }
         }
-        int need = emitEntry(out + used, capacity - used, walker->path, &info, link, linkLen);
+        int pushed = pushEntry(walker, walker->path, walker->pathLen, &info, link, linkLen, 0, frame->fd, name);
         free(link);
-        if (need < 0) {
+        if (pushed < 0) {
             restorePath(walker, parentLen);
-            return used ? used : need;
+            return -1;
         }
-        used += need;
-        records++;
-        if (walker->timing) walker->counters[COUNTER_RECORDS]++;
-        frame->index++;
+        if (isFile(info.mode)) {
+            restorePath(walker, parentLen);
+            walker->frames[top].index++;
+            return 1;
+        }
         if (isDir(info.mode)) {
             int fd = openChildWithFallback(walker, frame->fd, name);
             if (fd >= 0) {
                 if (pushFrame(walker, fd, parentLen) < 0) {
                     close(fd);
                     restorePath(walker, parentLen);
-                    return used;
+                    return -1;
                 }
             } else {
                 int error = lastError();
@@ -931,9 +1258,36 @@ int walkNext(int handle, char *out, int capacity) {
                 }
                 restorePath(walker, parentLen);
             }
-        } else {
-            restorePath(walker, parentLen);
+            walker->frames[top].index++;
+            return 1;
         }
+        restorePath(walker, parentLen);
+        walker->frames[top].index++;
+        return 1;
+    }
+}
+
+int walkNext(int handle, char *out, int capacity) {
+    Walker *walker = getWalker(handle);
+    if (!walker || capacity < 0 || (capacity > 0 && !out)) return -EINVAL;
+    int used = 0;
+    unsigned records = 0;
+    while (records < MAX_RECORDS) {
+        // Keep the read window full before draining it, so readers overlap
+        // with walking instead of alternating with it.
+        if (pendingRoom(walker) && walkerHasMore(walker)) {
+            int status = walkOne(walker);
+            if (status < 0) return used ? used : -ENOMEM;
+            continue;
+        }
+        if (walker->pendingTail == walker->pendingHead) break;
+        int need = emitFront(walker, out + used, capacity - used);
+        if (need < 0) {
+            if (used) return used;
+            return need;
+        }
+        used += need;
+        records++;
     }
     return used;
 }
@@ -947,18 +1301,6 @@ unsigned long long walkCounter(int handle, int index) {
 void walkClose(int handle) {
     Walker *walker = getWalker(handle);
     if (!walker) return;
-    for (unsigned i = 0; i < walker->depth; i++) {
-        Frame *frame = &walker->frames[i];
-        if (frame->fd >= 0) {
-            close(frame->fd);
-            if (walker->timing) walker->counters[COUNTER_CLOSE_CALLS]++;
-        }
-        free(frame->blob);
-        free(frame->names);
-    }
-    free(walker->frames);
-    free(walker->path);
-    free(walker->pendingPath);
-    free(walker);
+    destroyWalker(walker);
     walkers[handle] = 0;
 }

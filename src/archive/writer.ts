@@ -174,6 +174,8 @@ interface WalkEntryInfo {
     ino: number;
     dev: number;
     linkname?: string;
+    /** File contents supplied by the native reader pool. */
+    data?: Uint8Array;
 }
 
 const ERRNO_NAMES: Record<number, string> = process.platform === "darwin"
@@ -509,21 +511,27 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
         if (padded <= slabSize) {
             if (used + padded > slabSize) pending.push(flush());
             if (size) {
-                // The walk already supplied the size. Read directly into the
-                // slab, leaving zeros if the file shrank after lstat.
-                const readStart = timing ? performance.now() : 0;
-                const fd = openSync(key, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-                try {
-                    let offset = 0;
-                    while (offset < size) {
-                        const bytes = readSync(fd, slab, used + offset, size - offset, null);
-                        if (!bytes) break;
-                        offset += bytes;
+                if (info.data) {
+                    // The native reader already produced the payload.
+                    const take = Math.min(info.data.length, size);
+                    slab.set(info.data.subarray(0, take), used);
+                } else {
+                    // The walk already supplied the size. Read directly into
+                    // the slab, leaving zeros if the file shrank after lstat.
+                    const readStart = timing ? performance.now() : 0;
+                    const fd = openSync(key, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+                    try {
+                        let offset = 0;
+                        while (offset < size) {
+                            const bytes = readSync(fd, slab, used + offset, size - offset, null);
+                            if (!bytes) break;
+                            offset += bytes;
+                        }
+                    } finally {
+                        closeSync(fd);
                     }
-                } finally {
-                    closeSync(fd);
+                    if (timing) saveReadMs += performance.now() - readStart;
                 }
-                if (timing) saveReadMs += performance.now() - readStart;
             }
             used += padded;
         } else {
@@ -542,7 +550,12 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
 
     const start = performance.now();
     const native = createNativeWalker();
+    const nativeReaders = Math.max(
+        0,
+        parseInt(process.env["FAST_CACHE_NATIVE_READERS"] ?? "0", 10) || 0
+    );
     metrics.setMeta("nativeWalk", native !== undefined);
+    metrics.setMeta("nativeReaders", nativeReaders);
     let ffiMs = 0;
     let decodeMs = 0;
     const nativeTotals: Record<string, number> = {};
@@ -557,7 +570,7 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
                 }
                 visitedPaths.add(root);
             }
-            const handle = native.symbols.walkOpen(root, timing);
+            const handle = native.symbols.walkOpen(root, timing, nativeReaders);
             if (handle < 0) {
                 // A root that disappeared or changed type is skipped, as the
                 // lstat path does.

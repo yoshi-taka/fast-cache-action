@@ -274,6 +274,8 @@ are low-risk to skip, but their saving is small compared with open/write/close.
     files; Linux syscalls are cheaper than promise allocation.
   - `FAST_CACHE_NATIVE_WALK=0` disables the native Linux x64 directory walk
     on save and keeps the JS fallback.
+  - `FAST_CACHE_NATIVE_READERS=<n>` reads up to `n` small files concurrently in
+    native reader threads while the walk continues (0 keeps reads in JS).
   - `FAST_CACHE_SYNC_EXTRACT_LIMIT=<bytes>` controls the small-file threshold
     for the write pool (256 KiB by default when workers are enabled).
 - Multi-GB archives are never materialised. Peak RSS is driven by the

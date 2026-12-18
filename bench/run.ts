@@ -35,11 +35,14 @@ function flag(name: string): boolean {
     return process.argv.includes(`--${name}`);
 }
 
-/** JS and native walk variants, alternating which one runs first per run. */
-function walkVariants(run: number, label: string): Array<[string, string]> {
-    const js: [string, string] = [`${label} (js walk)`, "0"];
-    const native: [string, string] = [`${label} (native walk)`, "1"];
-    return run % 2 === 0 ? [js, native] : [native, js];
+/** Walk variants, alternating the order on every run. */
+function walkVariants(run: number, label: string): Array<[string, Record<string, string>]> {
+    const variants: Array<[string, Record<string, string>]> = [
+        [`${label} (js walk)`, { FAST_CACHE_NATIVE_WALK: "0", FAST_CACHE_NATIVE_READERS: "0" }],
+        [`${label} (native walk)`, { FAST_CACHE_NATIVE_WALK: "1", FAST_CACHE_NATIVE_READERS: "0" }],
+        [`${label} (native walk, 4 readers)`, { FAST_CACHE_NATIVE_WALK: "1", FAST_CACHE_NATIVE_READERS: "4" }]
+    ];
+    return run % 2 === 0 ? variants : [...variants].reverse();
 }
 
 const require = createRequire(import.meta.url);
@@ -288,8 +291,9 @@ async function main(): Promise<void> {
         const oursOut = path.join(workdir, "ours-out");
         await removeTree(oursOut);
         await mkdir(oursOut, { recursive: true });
-        for (const [label, native] of walkVariants(run, "save-ours")) {
-            const oursMetrics = path.join(workdir, `ours-save-${native}-${run}.jsonl`);
+        for (const [label, walkEnv] of walkVariants(run, "save-ours")) {
+            const tag = `${walkEnv["FAST_CACHE_NATIVE_WALK"]}-${walkEnv["FAST_CACHE_NATIVE_READERS"]}`;
+            const oursMetrics = path.join(workdir, `ours-save-${tag}-${run}.jsonl`);
             await writeFile(oursMetrics, "");
             const oursSave = await runCommand(
                 label,
@@ -307,18 +311,19 @@ async function main(): Promise<void> {
                     "--method",
                     method
                 ],
-                { env: { FAST_CACHE_METRICS_FILE: oursMetrics, FAST_CACHE_NATIVE_WALK: native, FAST_CACHE_PARALLEL_SAVE: "0" }, run }
+                { env: { FAST_CACHE_METRICS_FILE: oursMetrics, ...walkEnv, FAST_CACHE_PARALLEL_SAVE: "0" }, run }
             );
             applyWorkerMetrics(oursSave, oursMetrics, await readFile(oursMetrics, "utf8"));
             await record(await collect(label, oursSave, oursArchive));
         }
-        for (const [label, native] of walkVariants(run, "tar-only (walk+encode)")) {
-            const tarOnlyMetrics = path.join(workdir, `tar-only-${native}-${run}.jsonl`);
+        for (const [label, walkEnv] of walkVariants(run, "tar-only (walk+encode)")) {
+            const tag = `${walkEnv["FAST_CACHE_NATIVE_WALK"]}-${walkEnv["FAST_CACHE_NATIVE_READERS"]}`;
+            const tarOnlyMetrics = path.join(workdir, `tar-only-${tag}-${run}.jsonl`);
             await writeFile(tarOnlyMetrics, "");
             const tarOnly = await runCommand(
                 label,
                 [process.execPath, "bench/worker.ts", "--mode", "tar-only", "--workspace", fixture, "--archive", path.join(workdir, "raw.tar"), "--root", treeName],
-                { env: { FAST_CACHE_METRICS_FILE: tarOnlyMetrics, FAST_CACHE_NATIVE_WALK: native, FAST_CACHE_PARALLEL_SAVE: "0" }, run }
+                { env: { FAST_CACHE_METRICS_FILE: tarOnlyMetrics, ...walkEnv, FAST_CACHE_PARALLEL_SAVE: "0" }, run }
             );
             applyWorkerMetrics(tarOnly, tarOnlyMetrics, await readFile(tarOnlyMetrics, "utf8"));
             await record(await collect(label, tarOnly));
