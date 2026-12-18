@@ -2,7 +2,14 @@
  * Benchmark worker. Each mode runs in its own process so peak RSS is isolated.
  */
 import { createReadStream, createWriteStream } from "node:fs";
-import { lstat, mkdir, open, readdir, readFile, stat } from "node:fs/promises";
+import {
+    closeSync,
+    lstatSync,
+    openSync,
+    readdirSync,
+    readSync
+} from "node:fs";
+import { mkdir, readFile, stat } from "node:fs/promises";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -68,27 +75,27 @@ async function saveOurs(workspace: string, archive: string, method: CompressionM
     }
 }
 
-/** Directory traversal and metadata only. */
+/** Directory traversal and metadata only, with the same sync fs calls as the writer. */
 async function walkOnly(workspace: string): Promise<void> {
     const roots = (await resolvePaths([arg("root", "tree")], workspace)).roots;
     let entries = 0;
     let bytes = 0;
-    const walk = async (dir: string): Promise<void> => {
-        for (const name of await readdir(dir)) {
+    const walk = (dir: string): void => {
+        for (const name of readdirSync(dir)) {
             const item = path.join(dir, name);
-            const info = await lstat(item);
+            const info = lstatSync(item);
             entries++;
             if (info.isDirectory()) {
-                await walk(item);
+                walk(item);
             } else if (info.isFile()) {
                 bytes += info.size;
             }
         }
     };
     for (const root of roots) {
-        const info = await lstat(root);
+        const info = lstatSync(root);
         if (info.isDirectory()) {
-            await walk(root);
+            walk(root);
         } else if (info.isFile()) {
             bytes += info.size;
         }
@@ -103,38 +110,38 @@ async function readOnly(workspace: string): Promise<void> {
     const buffer = Buffer.allocUnsafe(1024 * 1024);
     let entries = 0;
     let bytes = 0;
-    const read = async (file: string): Promise<void> => {
-        const handle = await open(file, "r");
+    const read = (file: string): void => {
+        const fd = openSync(file, "r");
         try {
             let position = 0;
             while (true) {
-                const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
-                if (bytesRead <= 0) break;
-                position += bytesRead;
-                bytes += bytesRead;
+                const n = readSync(fd, buffer, 0, buffer.length, position);
+                if (n <= 0) break;
+                position += n;
+                bytes += n;
             }
         } finally {
-            await handle.close();
+            closeSync(fd);
         }
     };
-    const walk = async (dir: string): Promise<void> => {
-        for (const name of await readdir(dir)) {
+    const walk = (dir: string): void => {
+        for (const name of readdirSync(dir)) {
             const item = path.join(dir, name);
-            const info = await lstat(item);
+            const info = lstatSync(item);
             entries++;
             if (info.isDirectory()) {
-                await walk(item);
+                walk(item);
             } else if (info.isFile()) {
-                await read(item);
+                read(item);
             }
         }
     };
     for (const root of roots) {
-        const info = await lstat(root);
+        const info = lstatSync(root);
         if (info.isDirectory()) {
-            await walk(root);
+            walk(root);
         } else if (info.isFile()) {
-            await read(root);
+            read(root);
         }
     }
     metrics.setMeta("entries", entries);

@@ -231,10 +231,10 @@ async function main(): Promise<void> {
 
     for (let run = 0; run < runs; run++) {
         // Save
-        for (const [stageName, stageMode] of [
+        for (const [stageName, stageMode] of run === 0 ? [
             ["walk-only", "walk-only"],
             ["read-only (walk+read)", "read-only"]
-        ] as const) {
+        ] as const : []) {
             const stageMetrics = path.join(workdir, `${stageMode}-${run}.jsonl`);
             await writeFile(stageMetrics, "");
             const stage = await runCommand(
