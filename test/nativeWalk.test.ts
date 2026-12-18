@@ -4,14 +4,10 @@ import { mkdir, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import {
-    createNativeWalker,
-    decodeWalkBatch,
-    type NativeWalkEntry,
-    type NativeWalker
-} from "../src/archive/nativeWalk";
+import { createNativeWalker, decodeWalkBatch, type NativeWalkEntry, type NativeWalker } from "../src/archive/nativeWalk";
+import { TarExtractor } from "../src/archive/reader";
 import { createIterativeTarStream } from "../src/archive/writer";
-import { captureEnv, cleanup, makeSampleTree, tempDir } from "./helpers";
+import { captureEnv, cleanup, makeSampleTree, tempDir, treeManifest } from "./helpers";
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -211,6 +207,52 @@ test("native tar encoder matches the JS encoder for a single root", async () => 
         }
         const encoded = await tarBytes(workspace, [tree]);
         expect(encoded.equals(fallback)).toBe(true);
+    } finally {
+        restore();
+    }
+});
+
+test("native PAX names round-trip and stay readable by system tar", async () => {
+    const restore = captureEnv(["FAST_CACHE_NATIVE_WALK", "FAST_CACHE_NATIVE_ENCODE"]);
+    try {
+        const workspace = await tempDir();
+        dirs.push(workspace);
+        const tree = path.join(workspace, "tree");
+        await mkdir(tree);
+        // Longer than 100 bytes: the ustar name is truncated, the PAX path
+        // carries the real one. The unicode makes the truncation differ from
+        // the JS UTF-16 slice, so this checks semantics, not identical bytes.
+        const longFile = "長い".repeat(40) + "-😀".repeat(20) + ".txt";
+        await writeFile(path.join(tree, longFile), "pax payload\n");
+        const longDir = "深い".repeat(50);
+        await mkdir(path.join(tree, longDir));
+        await writeFile(path.join(tree, longDir, "leaf.txt"), "leaf\n");
+        process.env["FAST_CACHE_NATIVE_WALK"] = "1";
+        process.env["FAST_CACHE_NATIVE_ENCODE"] = "1";
+        if (!createNativeWalker()) {
+            return;
+        }
+        const archive = await tarBytes(workspace, [tree]);
+        const out = path.join(workspace, "out");
+        await mkdir(out);
+        const extractor = new TarExtractor({ destination: out, fastTar: true });
+        await extractor.write(archive);
+        await extractor.finish();
+        expect(await treeManifest(path.join(out, "tree"))).toEqual(await treeManifest(tree));
+
+        if (Bun.which("tar")) {
+            const archiveFile = path.join(workspace, "native.tar");
+            await writeFile(archiveFile, archive);
+            const listed = Bun.spawnSync(["tar", "-tf", archiveFile]);
+            expect(listed.exitCode).toBe(0);
+            // BSD tar escapes non-ASCII in listings, so extract instead of
+            // matching the printed names.
+            const tarOut = path.join(workspace, "tar-out");
+            await mkdir(tarOut);
+            const extracted = Bun.spawnSync(["tar", "-xf", archiveFile, "-C", tarOut]);
+            expect(extracted.exitCode).toBe(0);
+            expect(await treeManifest(path.join(tarOut, "tree"))).toEqual(await treeManifest(tree));
+        }
     } finally {
         restore();
     }

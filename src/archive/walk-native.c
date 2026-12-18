@@ -152,7 +152,9 @@ enum {
     COUNTER_SUMMARY_BYTES = 22,
     COUNTER_FSTAT_NS = 23,
     COUNTER_FSTAT_CALLS = 24,
-    COUNTER_COUNT = 25
+    COUNTER_PAX = 25,
+    COUNTER_PAX_BYTES = 26,
+    COUNTER_COUNT = 27
 };
 
 #define S_IFMT_ 0170000
@@ -200,6 +202,7 @@ typedef struct {
     int headerWritten;
     unsigned long long remaining;
     unsigned long long padding;
+    unsigned reason;
 } Pending;
 
 typedef struct {
@@ -1019,6 +1022,7 @@ static Pending *pendingPush(Walker *walker) {
     slot->headerWritten = 0;
     slot->remaining = 0;
     slot->padding = 0;
+    slot->reason = 0;
     return slot;
 }
 
@@ -1532,25 +1536,107 @@ static unsigned makeName(Walker *walker, const char *absolute, int directory) {
 
 // Entries that fit a plain ustar header are written natively. Everything the
 // JS encoder owns (PAX extensions, hardlink identity) stays a record.
+// Fallback reasons carried in the record's third byte for the bench.
+enum { REASON_NONE = 0, REASON_ERROR = 1, REASON_TYPE = 2, REASON_HARDLINK = 3, REASON_META = 4, REASON_FD = 5 };
+
 static int nativeEligible(Walker *walker, Pending *slot, unsigned *nameLen) {
-    if (slot->error) return 0;
+    slot->reason = REASON_NONE;
+    if (slot->error) {
+        slot->reason = REASON_ERROR;
+        return 0;
+    }
     EntryStat *info = &slot->info;
-    if (!isDir(info->mode) && !isFile(info->mode) && !isLink(info->mode)) return 0;
-    if (isFile(info->mode) && info->nlink > 1) return 0;
-    if (info->size > 077777777777ULL) return 0;
-    if (info->mtime < 0 || info->mtime > 077777777777LL) return 0;
-    if (info->uid > 07777777 || info->gid > 07777777) return 0;
-    if (isLink(info->mode) && slot->linkLen > 100) return 0;
-    if (isFile(info->mode) && slot->fd < 0) return 0;
+    if (!isDir(info->mode) && !isFile(info->mode) && !isLink(info->mode)) {
+        slot->reason = REASON_TYPE;
+        return 0;
+    }
+    if (isFile(info->mode) && info->nlink > 1) {
+        slot->reason = REASON_HARDLINK;
+        return 0;
+    }
+    if (info->size > 077777777777ULL || info->mtime < 0 || info->mtime > 077777777777LL ||
+        info->uid > 07777777 || info->gid > 07777777) {
+        slot->reason = REASON_META;
+        return 0;
+    }
+    if (isFile(info->mode) && slot->fd < 0) {
+        slot->reason = REASON_FD;
+        return 0;
+    }
     unsigned length = makeName(walker, slot->path, isDir(info->mode));
-    if (!length || length > 100) return 0;
+    if (!length) {
+        slot->reason = REASON_FD;
+        return 0;
+    }
     *nameLen = length;
     return 1;
 }
 
+static void writeUstarMagic(char *block) {
+    block[257] = 'u';
+    block[258] = 's';
+    block[259] = 't';
+    block[260] = 'a';
+    block[261] = 'r';
+    block[263] = '0';
+    block[264] = '0';
+}
+
+static unsigned decimalDigits(unsigned value) {
+    unsigned digits = 1;
+    while (value >= 10) {
+        value /= 10;
+        digits++;
+    }
+    return digits;
+}
+
+// Length of "N key=value\n", where N counts itself. Mirrors paxRecord in
+// writer.ts.
+static unsigned paxRecordLength(const char *key, unsigned valueLen) {
+    unsigned keyLen = strLen(key);
+    unsigned length = keyLen + valueLen + 3;
+    for (;;) {
+        unsigned next = decimalDigits(length) + keyLen + valueLen + 3;
+        if (next == length) return length;
+        length = next;
+    }
+}
+
+static unsigned paxRecord(char *out, const char *key, const char *value, unsigned valueLen) {
+    unsigned keyLen = strLen(key);
+    unsigned length = paxRecordLength(key, valueLen);
+    unsigned at = 0;
+    char digits[12];
+    unsigned count = 0;
+    unsigned rest = length;
+    while (rest) {
+        digits[count++] = (char)('0' + rest % 10);
+        rest /= 10;
+    }
+    while (count) out[at++] = digits[--count];
+    out[at++] = ' ';
+    memcpy(out + at, key, keyLen);
+    at += keyLen;
+    out[at++] = '=';
+    memcpy(out + at, value, valueLen);
+    at += valueLen;
+    out[at++] = '\n';
+    return at;
+}
+
+static unsigned baseNameLength(const char *name, unsigned length, const char **out) {
+    unsigned end = length;
+    while (end > 1 && name[end - 1] == '/') end--;
+    unsigned start = end;
+    while (start > 0 && name[start - 1] != '/') start--;
+    *out = name + start;
+    return end - start;
+}
+
 static void encodeNativeHeader(char *block, Walker *walker, Pending *slot, unsigned nameLen) {
     memset(block, 0, 512);
-    memcpy(block, walker->nameBuf, nameLen);
+    memcpy(block, walker->nameBuf, nameLen < 100 ? nameLen : 100);
     unsigned mode = isLink(slot->info.mode) ? 0777 : (slot->info.mode & 07777);
     writeOctalField(block + 100, 8, mode);
     writeOctalField(block + 108, 8, slot->info.uid);
@@ -1559,13 +1645,7 @@ static void encodeNativeHeader(char *block, Walker *walker, Pending *slot, unsig
     writeOctalField(block + 136, 12, (unsigned long long)(slot->info.mtime < 0 ? 0 : slot->info.mtime));
     block[156] = isDir(slot->info.mode) ? '5' : isLink(slot->info.mode) ? '2' : '0';
     memcpy(block + 157, slot->link, slot->linkLen < 100 ? slot->linkLen : 100);
-    block[257] = 'u';
-    block[258] = 's';
-    block[259] = 't';
-    block[260] = 'a';
-    block[261] = 'r';
-    block[263] = '0';
-    block[264] = '0';
+    writeUstarMagic(block);
     writeOctalField(block + 329, 8, 0);
     writeOctalField(block + 337, 8, 0);
     finishChecksum(block);
@@ -1594,7 +1674,7 @@ static int emitFallbackSegment(char *out, int capacity, Pending *slot) {
     if (need < 0) return need;
     out[0] = 1;
     out[1] = 0;
-    out[2] = 0;
+    out[2] = (char)slot->reason;
     out[3] = 0;
     put32(out + 4, (unsigned)need);
     return need + 8;
@@ -1643,8 +1723,51 @@ static int encodeStep(Walker *walker, char *out, int capacity) {
             rawStart = used;
         }
         if (!slot->headerWritten) {
-            if (capacity - used < 512) break;
+            int needsPax = nameLen > 100 || slot->linkLen > 100;
+            unsigned paxLen = 0;
+            if (needsPax) {
+                if (nameLen > 100) paxLen += paxRecordLength("path", nameLen);
+                if (slot->linkLen > 100) paxLen += paxRecordLength("linkpath", slot->linkLen);
+            }
+            unsigned paxPadded = (paxLen + 511) & ~511u;
+            unsigned total = 512 + (needsPax ? 512 + paxPadded : 0);
+            if (capacity - used < (int)total) break;
             unsigned long long started = timeStart(walker);
+            if (needsPax) {
+                char *header = out + used;
+                memset(header, 0, 512);
+                const char *base = 0;
+                unsigned baseLen = baseNameLength(walker->nameBuf, nameLen, &base);
+                if (baseLen > 80) baseLen = 80;
+                memcpy(header, "PaxHeaders/", 11);
+                memcpy(header + 11, base, baseLen);
+                writeOctalField(header + 100, 8, 0644);
+                writeOctalField(header + 108, 8, slot->info.uid);
+                writeOctalField(header + 116, 8, slot->info.gid);
+                writeOctalField(header + 124, 12, paxLen);
+                writeOctalField(header + 136, 12, (unsigned long long)slot->info.mtime);
+                header[156] = 'x';
+                writeUstarMagic(header);
+                writeOctalField(header + 329, 8, 0);
+                writeOctalField(header + 337, 8, 0);
+                finishChecksum(header);
+                used += 512;
+                char *payload = out + used;
+                unsigned written = 0;
+                if (nameLen > 100) {
+                    written += paxRecord(payload + written, "path", walker->nameBuf, nameLen);
+                }
+                if (slot->linkLen > 100) {
+                    written += paxRecord(payload + written, "linkpath", slot->link, slot->linkLen);
+                }
+                used += (int)paxLen;
+                if (paxPadded > paxLen) {
+                    memset(out + used, 0, paxPadded - paxLen);
+                    used += (int)(paxPadded - paxLen);
+                }
+                walker->counters[COUNTER_PAX]++;
+                walker->counters[COUNTER_PAX_BYTES] += 512 + paxLen;
+            }
             encodeNativeHeader(out + used, walker, slot, nameLen);
             timeAdd(walker, COUNTER_ENCODE_NS, started);
             used += 512;

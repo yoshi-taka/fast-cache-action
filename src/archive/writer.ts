@@ -571,6 +571,9 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
     if (native && encodeEligible) {
         metrics.setMeta("nativeWalkEncode", true);
         const buffer = Buffer.allocUnsafe(1024 * 1024);
+        const fallbackCount: Record<number, number> = {};
+        const fallbackBytes: Record<number, number> = {};
+        const fallbackMs: Record<number, number> = {};
         for (const root of [...roots].sort()) {
             signal?.throwIfAborted();
             if (dedupe) {
@@ -610,6 +613,8 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
                             }
                         } else {
                             for (const entry of decodeWalkBatch(buffer.subarray(body, body + length), length)) {
+                                const reason = entry.reason;
+                                const started = timing ? performance.now() : 0;
                                 processEntry(entry.path, entry);
                                 for (const chunk of pending) {
                                     yield chunk;
@@ -625,6 +630,12 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
                                 // next native segment.
                                 if (used) {
                                     yield flush();
+                                }
+                                fallbackCount[reason] = (fallbackCount[reason] ?? 0) + 1;
+                                fallbackBytes[reason] = (fallbackBytes[reason] ?? 0) + entry.size;
+                                if (timing) {
+                                    fallbackMs[reason] = (fallbackMs[reason] ?? 0) +
+                                        performance.now() - started;
                                 }
                             }
                         }
@@ -649,6 +660,13 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
         stats.symlinks += nativeTotals["summarySymlinks"] ?? 0;
         stats.hardlinks += nativeTotals["summaryHardlinks"] ?? 0;
         stats.uncompressedBytes += nativeBytes;
+        const reasonNames = ["none", "error", "type", "hardlink", "meta", "fd"];
+        for (const [reason, count] of Object.entries(fallbackCount)) {
+            const name = reasonNames[Number(reason)] ?? `reason${reason}`;
+            metrics.setMeta(`fallback.${name}.count`, count);
+            metrics.setMeta(`fallback.${name}.bytes`, fallbackBytes[Number(reason)] ?? 0);
+            metrics.setMeta(`fallback.${name}.ms`, fallbackMs[Number(reason)] ?? 0);
+        }
     } else if (native) {
         const buffer = Buffer.allocUnsafe(256 * 1024);
         for (const root of [...roots].sort()) {

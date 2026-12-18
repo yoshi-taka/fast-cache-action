@@ -2,6 +2,8 @@ name: Walk A/B
 
 on:
   workflow_dispatch:
+  push:
+    branches: [walk-ab]
 
 permissions:
   contents: read
@@ -220,4 +222,109 @@ jobs:
             ${{ runner.temp }}/size.txt
             ${{ runner.temp }}/files.txt
             ${{ runner.temp }}/timings.txt
+          if-no-files-found: ignore
+
+  save-variants:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repo: etcd-io/etcd
+          - repo: hashicorp/terraform
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: bun install --frozen-lockfile
+      - name: Build main, D1 and PAX dists
+        run: |
+          set -euo pipefail
+          BASE="$RUNNER_TEMP/variants"
+          mkdir -p "$BASE"
+          git worktree add --detach "$BASE/src-main" origin/main
+          git worktree add --detach "$BASE/src-d1" b4ae186
+          for name in main d1; do
+            ln -sfn "$GITHUB_WORKSPACE/node_modules" "$BASE/src-$name/node_modules"
+            (cd "$BASE/src-$name" && bun run build)
+            cp -r "$BASE/src-$name/dist" "$BASE/dist-$name"
+          done
+          bun run build
+          cp -r dist "$BASE/dist-pax"
+      - name: Populate the repository cache
+        run: |
+          git clone --depth 1 "https://github.com/${{ matrix.repo }}.git" "$RUNNER_TEMP/repo"
+          cd "$RUNNER_TEMP/repo"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go mod download
+          du -sm "$RUNNER_TEMP/modcache" | cut -f1 > "$RUNNER_TEMP/size.txt"
+          echo "cache $(cat "$RUNNER_TEMP/size.txt") MiB"
+      - name: Time the three fast-cache variants
+        run: |
+          set -euo pipefail
+          BASE="$RUNNER_TEMP/variants"
+          OUT="$RUNNER_TEMP/variants-timings.txt"
+          : > "$OUT"
+          for round in 1 2; do
+            if [ "$round" = 1 ]; then ORDER="main d1 pax"; else ORDER="pax d1 main"; fi
+            for variant in $ORDER; do
+              rm -rf dist
+              cp -r "$BASE/dist-$variant" dist
+              KEY="variants-${{ matrix.repo }}-$variant-$round-${{ github.run_id }}"
+              : > "$RUNNER_TEMP/output"
+              : > "$RUNNER_TEMP/state"
+              START=$(date +%s%3N)
+              INPUT_PATH="$RUNNER_TEMP/modcache" \
+              INPUT_KEY="$KEY" \
+              INPUT_ENABLECROSSOSARCHIVE=false \
+              GITHUB_OUTPUT="$RUNNER_TEMP/output" \
+              GITHUB_STATE="$RUNNER_TEMP/state" \
+              FAST_CACHE_METRICS_FILE="$RUNNER_TEMP/variant-$variant-$round.jsonl" \
+                /usr/bin/time -f "%U %S %M" -o "$RUNNER_TEMP/variant-$variant-$round.time" \
+                node dist/save-only/index.js
+              MS=$(( $(date +%s%3N) - START ))
+              echo "$variant round=$round wallMs=$MS usage=$(cat "$RUNNER_TEMP/variant-$variant-$round.time")" | tee -a "$OUT"
+            done
+          done
+      - name: Start upstream round 1
+        run: echo "UP1_START=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - name: Save with actions/cache (round 1)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: variants-${{ matrix.repo }}-upstream-1-${{ github.run_id }}
+      - name: Stop upstream round 1
+        run: echo "upstream round=1 wallMs=$(( $(date +%s%3N) - UP1_START ))" | tee -a "$RUNNER_TEMP/variants-timings.txt"
+      - name: Start upstream round 2
+        run: echo "UP2_START=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - name: Save with actions/cache (round 2)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: variants-${{ matrix.repo }}-upstream-2-${{ github.run_id }}
+      - name: Stop upstream round 2
+        run: echo "upstream round=2 wallMs=$(( $(date +%s%3N) - UP2_START ))" | tee -a "$RUNNER_TEMP/variants-timings.txt"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## save variants ${{ matrix.repo }}"
+            echo '```'
+            cat "$RUNNER_TEMP/variants-timings.txt" 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: save-variants-${{ strategy.job-index }}
+          path: |
+            ${{ runner.temp }}/variants-timings.txt
+            ${{ runner.temp }}/variant-*.jsonl
+            ${{ runner.temp }}/variant-*.time
           if-no-files-found: ignore

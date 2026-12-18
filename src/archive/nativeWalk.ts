@@ -41,7 +41,9 @@ export const WALK_COUNTERS = {
     summaryHardlinks: 21,
     summaryBytes: 22,
     fstatNs: 23,
-    fstatCalls: 24
+    fstatCalls: 24,
+    pax: 25,
+    paxBytes: 26
 } as const;
 
 export type WalkKind = "dir" | "file" | "symlink" | "other" | "error";
@@ -62,6 +64,8 @@ export interface NativeWalkEntry {
     linkname: string;
     /** File contents when a native reader supplied them. */
     data?: Buffer;
+    /** Why a fallback record was emitted (0 when handled natively). */
+    reason: number;
     /** Set only for error records. */
     errno: number;
 }
@@ -190,6 +194,7 @@ export function decodeWalkBatch(buffer: Buffer, length: number): NativeWalkEntry
     while (offset + WALK_RECORD_HEADER <= length) {
         const kindCode = view.getUint8(offset);
         const flags = view.getUint8(offset + 1);
+        const reason = view.getUint8(offset + 2);
         const nameLen = view.getUint32(offset + 4, true);
         const mode = view.getUint32(offset + 8, true);
         const uid = view.getUint32(offset + 12, true);
@@ -229,6 +234,7 @@ export function decodeWalkBatch(buffer: Buffer, length: number): NativeWalkEntry
             mtime,
             linkname,
             data: payloadLen ? buffer.subarray(payloadStart, end) : undefined,
+            reason,
             errno: kindCode === 255 ? mode : 0
         });
         offset = end;
