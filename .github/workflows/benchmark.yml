@@ -357,6 +357,11 @@ jobs:
         with:
           path: ${{ runner.temp }}/modcache
           key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Verify the restored module cache against go.sum
+        continue-on-error: true
+        run: |
+          cd "$RUNNER_TEMP/repo"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go mod verify
       - name: Wipe before the cross-check
         run: |
           chmod -R u+w "$RUNNER_TEMP/modcache" 2>/dev/null || true
