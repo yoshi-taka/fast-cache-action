@@ -90,10 +90,6 @@ export function downloadConcurrency(
     platform: NodeJS.Platform = process.platform,
     bun = typeof Bun !== "undefined"
 ): number {
-    // Internal experiment switch: exercise the range path on any platform.
-    if (env["FAST_CACHE_FORCE_RANGES"] === "1") {
-        return parseDownloadConcurrency(env["FAST_CACHE_DOWNLOAD_CONCURRENCY"] ?? "4");
-    }
     if (platform !== "linux" || !bun) {
         return 1;
     }
@@ -211,80 +207,7 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
         1,
         Math.min(concurrency, totalBlocks, Math.floor(windowBytes / blockBytes) || 1)
     );
-    // Fixed segment pool shared by every in-flight range. The consumer owns a
-    // segment until it calls the chunk's release callback (the decompressor
-    // does that after processing the chunk), so later ranges cannot starve the
-    // head of the memory it needs to make progress.
-    const segmentBytes = 256 * 1024;
-    const poolBytes = (() => {
-        const configured = Number(process.env["FAST_CACHE_SEGMENT_POOL_BYTES"]);
-        // Default: the whole window fits, so ranges never starve each other.
-        // A smaller pool is an experiment and has shown deadlocks.
-        return Number.isInteger(configured) && configured >= 4 * segmentBytes && configured <= 1024 * MiB
-            ? configured
-            : Math.min(1024 * MiB, downloadConcurrency() * rangeBlockBytes(downloadConcurrency()));
-
-    })();
-    const segmentCount = Math.max(8, Math.floor(poolBytes / segmentBytes));
-    const freeSegments: Uint8Array[] = Array.from({ length: segmentCount }, () => new Uint8Array(segmentBytes));
-    const segmentWaiters: Array<() => void> = [];
-    // The head range must be able to finish its whole range: otherwise the
-    // consumer waits for it, it waits for segments, and later ranges that the
-    // consumer cannot reach yet never return theirs (a real deadlock with a
-    // pool smaller than the window).
-    const reserve = Math.min(
-        segmentCount,
-        Math.max(4, Math.ceil(blockBytes / segmentBytes) + 1)
-    );
-    const acquireTimeoutMs = Number(process.env["FAST_CACHE_SEGMENT_TIMEOUT_MS"] ?? 60_000);
-    let headIndex = 1;
-    let heldSegments = 0;
-    let peakHeldSegments = 0;
-    let segmentsAcquired = 0;
-    let poolWaits = 0;
-    let quarantinedBytes = 0;
-    const acquireSegment = (index: number): Promise<Uint8Array> => {
-        const isHead = index === headIndex;
-        if (freeSegments.length > (isHead ? 0 : reserve)) {
-            segmentsAcquired++;
-            heldSegments++;
-            if (heldSegments > peakHeldSegments) peakHeldSegments = heldSegments;
-            return Promise.resolve(freeSegments.pop()!);
-        }
-        if (quarantinedBytes >= segmentCount * segmentBytes) {
-            // Every segment is quarantined after cancellations: reusing one
-            // could overwrite a buffer the old consumer still holds.
-            throw new Error("segment pool exhausted by repeated cancellation");
-        }
-        poolWaits++;
-        return new Promise((resolve, reject) => {
-            // The timer also keeps the event loop alive, so a stuck pool fails
-            // instead of exiting successfully with nothing written.
-            const timer = setTimeout(
-                () =>
-                    reject(
-                        new Error(
-                            `segment pool made no progress for ${acquireTimeoutMs} ms ` +
-                                `(index=${index} head=${headIndex} free=${freeSegments.length} held=${heldSegments} waiters=${segmentWaiters.length})`
-                        )
-                    ),
-                acquireTimeoutMs
-            );
-            segmentWaiters.push(() => {
-                clearTimeout(timer);
-                resolve(acquireSegment(index));
-            });
-        });
-    };
-    const releaseSegment = (segment: Uint8Array): void => {
-        freeSegments.push(segment);
-        heldSegments--;
-        // Wake everyone: the head may be queued behind ranges that will only
-        // re-wait, and a single wakeup can then stall forever.
-        for (const waiter of segmentWaiters.splice(0)) waiter();
-    };
-
-    const blocks = new Map<number, Promise<Array<{ segment: Uint8Array; length: number }>>>();
+    const blocks = new Map<number, Promise<Uint8Array>>();
     let next = 1;
     let failure: unknown;
     let closed = false;
@@ -296,7 +219,7 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
         const startOffset = index * blockBytes;
         const endOffset = Math.min(startOffset + blockBytes, total) - 1;
         const expected = endOffset - startOffset + 1;
-        const promise = (async (): Promise<Array<{ segment: Uint8Array; length: number }>> => {
+        const promise = (async (): Promise<Uint8Array> => {
             const response = await fetchRange(url, startOffset, endOffset, etag, controller, idleTimeoutMs);
             if (response.status === 412) {
                 throw new Error("ETag changed while downloading; range request rejected");
@@ -323,50 +246,28 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
             if (length !== null && Number(length) !== expected) {
                 throw new Error("Range response Content-Length does not match Content-Range");
             }
-            // Drain the body now, in parallel with the other blocks, into
-            // pooled segments. No bytes are counted until delivery.
+            // Drain the body now, in parallel with the other blocks, straight
+            // into its final buffer. No bytes are counted until delivery.
             const stream = await streamResponse(url, response, controller, { idleTimeoutMs });
-            const parts: Array<{ segment: Uint8Array; length: number }> = [];
-            let current: Uint8Array | undefined;
-            let filled = 0;
-            let received = 0;
-            const write = async (chunk: Uint8Array): Promise<void> => {
-                let data = chunk;
-                while (data.byteLength > 0) {
-                    if (!current) {
-                        current = await acquireSegment(index);
-                    }
-                    const take = Math.min(data.byteLength, segmentBytes - filled);
-                    current.set(data.subarray(0, take), filled);
-                    data = data.subarray(take);
-                    filled += take;
-                    received += take;
-                    if (filled === segmentBytes) {
-                        parts.push({ segment: current, length: filled });
-                        current = undefined;
-                        filled = 0;
-                    }
+            const buffer = new Uint8Array(expected);
+            let offset = 0;
+            const write = (chunk: Uint8Array): void => {
+                if (offset + chunk.byteLength > expected) {
+                    throw new Error(`Range ${index} exceeded the expected ${expected} bytes`);
                 }
+                buffer.set(chunk, offset);
+                offset += chunk.byteLength;
             };
-            try {
-                if (stream.first.byteLength > 0) {
-                    await write(stream.first);
-                }
-                for await (const chunk of stream.rest) {
-                    await write(chunk);
-                }
-                if (received !== expected) {
-                    throw new Error(`Range ${index} ended after ${received} of ${expected} bytes`);
-                }
-                if (current && filled > 0) {
-                    parts.push({ segment: current, length: filled });
-                }
-                return parts;
-            } catch (err) {
-                if (current && filled > 0) releaseSegment(current);
-                for (const part of parts) releaseSegment(part.segment);
-                throw err;
+            if (stream.first.byteLength > 0) {
+                write(stream.first);
             }
+            for await (const chunk of stream.rest) {
+                write(chunk);
+            }
+            if (offset !== expected) {
+                throw new Error(`Range ${index} ended after ${offset} of ${expected} bytes`);
+            }
+            return buffer;
         })();
         // Handle the rejection here, but keep it for the consumer to observe:
         // the first failure aborts every other request.
@@ -422,9 +323,6 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
         }
     };
 
-    let outstanding: Array<Uint8Array & { release?: () => void }> = [];
-    const outstandingStates: Array<{ done: boolean }> = [];
-    let released = 0;
     const rest: AsyncIterable<Uint8Array> = {
         [Symbol.asyncIterator]() {
             return (async function* () {
@@ -446,9 +344,9 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
                             throw failure ?? new Error("Range request was not started");
                         }
                         const waitStart = performance.now();
-                        let parts: Array<{ segment: Uint8Array; length: number }>;
+                        let block: Uint8Array;
                         try {
-                            parts = await pending;
+                            block = await pending;
                         } catch (err) {
                             throw failure ?? err;
                         }
@@ -460,51 +358,13 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
                         // Refill as soon as a block is ready, before the consumer
                         // has handled it, so the next body drains in parallel.
                         blocks.delete(index);
-                        headIndex = index + 1;
-                        // The next head may already be waiting behind ranges
-                        // that can only re-wait; re-check every waiter.
-                        for (const waiter of segmentWaiters.splice(0)) waiter();
                         fill(limit);
-                        outstanding = parts.map(part => {
-                            const view = part.segment.subarray(0, part.length) as Uint8Array & { release?: () => void };
-                            const state = { done: false };
-                            outstandingStates.push(state);
-                            view.release = () => {
-                                if (state.done) return;
-                                state.done = true;
-                                releaseSegment(part.segment);
-                            };
-                            return view;
-                        });
-                        released = 0;
-                        for (const view of outstanding) {
-                            onChunk(view);
-                            lastYield = performance.now();
-                            yield view;
-                            view.release?.();
-                            released++;
-                        }
-                        outstanding = [];
+                        onChunk(block);
+                        lastYield = performance.now();
+                        yield block;
                     }
                 } finally {
                     setMeta("downloadWindowFinal", limit);
-                    setMeta("segmentPoolPeakBytes", peakHeldSegments * segmentBytes);
-                    setMeta("segmentPoolBytes", poolBytes);
-                    setMeta("segmentPoolSegments", segmentCount);
-                    setMeta("segmentAcquired", segmentsAcquired);
-                    setMeta("segmentPoolWaits", poolWaits);
-                    setMeta("quarantinedBytes", quarantinedBytes);
-                    // After an error the old consumer may still hold these
-                    // buffers, so they are quarantined: the shared flag makes a
-                    // late callback a no-op and the segments are never returned
-                    // to the pool. This leaks pool memory only for the failing
-                    // process, which is preferable to overwriting a live view.
-                    for (let i = released; i < outstanding.length; i++) {
-                        outstandingStates[i].done = true;
-                        quarantinedBytes += segmentBytes;
-                    }
-                    outstanding = [];
-                    outstandingStates.length = 0;
                     closed = true;
                     options.signal?.removeEventListener("abort", onAbort);
                     if (blocks.size) {
