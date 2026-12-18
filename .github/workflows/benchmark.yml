@@ -362,6 +362,7 @@ jobs:
           chmod -R u+w "$RUNNER_TEMP/modcache" 2>/dev/null || true
           rm -rf "$RUNNER_TEMP/modcache"
       - name: Restore with fast-cache
+        id: fastrestore
         # A failed restore is recorded as a measurement, not a reason to lose
         # the download-only comparisons that follow.
         continue-on-error: true
