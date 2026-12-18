@@ -142,7 +142,7 @@ function measureJsWalk(roots: string[]): WalkSample {
 
 /** Walker + record decode, counting children like measureJsWalk. */
 function measureNativeWalk(native: NativeWalker, roots: string[]): WalkSample {
-    const buffer = Buffer.allocUnsafe(64 * 1024);
+    const buffer = Buffer.allocUnsafe(256 * 1024);
     let entries = 0;
     let bytes = 0;
     let ffiMs = 0;

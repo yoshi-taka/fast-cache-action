@@ -548,7 +548,7 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
     const nativeTotals: Record<string, number> = {};
     const counterIndexes = Object.entries(WALK_COUNTERS);
     if (native) {
-        const buffer = Buffer.allocUnsafe(64 * 1024);
+        const buffer = Buffer.allocUnsafe(256 * 1024);
         for (const root of [...roots].sort()) {
             signal?.throwIfAborted();
             if (dedupe) {

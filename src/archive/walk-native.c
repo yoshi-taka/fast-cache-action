@@ -74,7 +74,7 @@ enum {
     KIND_OTHER = 3,
     KIND_ERROR = 255,
     SYS_GETDENTS64 = 217,
-    MAX_RECORDS = 256,
+    MAX_RECORDS = 1024,
     MAX_SLOTS = 4,
     MAX_LINK = 65536,
     // walkCounter indices. Timing counters are nanoseconds; the rest are calls.
@@ -468,10 +468,19 @@ static unsigned nextUnit(const unsigned char **cursor, unsigned *pendingLow) {
     return code;
 }
 
-// JS Array#sort compares UTF-16 code units, not UTF-8 bytes.
+// JS Array#sort compares UTF-16 code units, not UTF-8 bytes. ASCII prefixes
+// compare identically as bytes, and almost every path here is ASCII, so skip
+// the decoder until the first differing or non-ASCII byte.
 static int compareNames(const void *left, const void *right) {
     const unsigned char *a = (const unsigned char *)*(const char *const *)left;
     const unsigned char *b = (const unsigned char *)*(const char *const *)right;
+    while (*a == *b && *a && *a < 0x80) {
+        a++;
+        b++;
+    }
+    if (*a < 0x80 && *b < 0x80) {
+        return *a < *b ? -1 : *a > *b ? 1 : 0;
+    }
     unsigned pendingA = 0;
     unsigned pendingB = 0;
     for (;;) {
