@@ -56,6 +56,35 @@ etcd x64 save ranged from 7.6 s to 12.8 s across VMs. Extending the native
 encoder to PAX names is the targeted follow-up; the compression step is not
 yet implicated.
 
+### PAX long names and fallback attribution
+
+Fallback records carry a reason (error, type, hardlink, metadata, descriptor)
+and the writer reports count, bytes and wall time per reason. Encoding PAX
+path/linkpath records in C removed the remaining x64 fallbacks on Go module
+caches:
+
+| repo | fallback before | after | PAX headers |
+|---|---:|---:|---:|
+| etcd (x64) | 47.7% | 0% | 42,375 |
+| cobra | 16.3% | 0% | 50 |
+| grpc-go | 44.4% | 0% | 5,168 |
+| terraform | 88.2% | 0% | 213,862 |
+| prometheus | 65.0% | 0% | 100,714 |
+
+[Run 50319751363](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50319751363)
+repeated the real-service inventory with PAX: save won on all six repositories
+and restore on five of six (cobra, 3 MiB, lost by 125 ms). Save
+fast/upstream ms: etcd 5,761/7,852; cobra 321/407; grpc-go 2,102/2,922;
+terraform 7,247/11,523; prometheus 6,180/9,000; etcd arm 6,072/6,805. The arm
+runner still uses the JS walker.
+
+[Run 50321004983](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50321004983)
+compared main, D1, PAX-D1 and actions/cache on one VM per repository in
+alternating order (save wall ms, median of two): etcd main 4,942 / D1 6,338 /
+PAX 4,511 / upstream 6,896; terraform 5,543 / 7,800 / 3,659 / 8,442. D1 is
+slower than main when most entries fall back, because the C walk's work is
+repeated by the JS encoder; PAX removes that penalty.
+
 ### TCC versus gcc -O2
 
 [Run 50313762362](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50313762362)
@@ -71,8 +100,8 @@ syscall-bound, so compiler choice is not the lever.
 The native encoder writes ustar headers and streams payloads from the open
 directory-relative descriptor, so plain entries never enter JS. Path-resolving
 stats drop from 315,556 to 151 per save; the other 315,556 metadata lookups
-become `fstat` on an already-open descriptor. Entries needing PAX records,
-hardlink identity or overlapping roots stay on the JS encoder in archive order.
+become `fstat` on an already-open descriptor. Hardlink identity, metadata
+overflow or overlapping roots stay on the JS encoder in archive order.
 
 300k files, medians of three runs, tar-only / save-ours in ms:
 
