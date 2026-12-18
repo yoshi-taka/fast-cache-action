@@ -2,7 +2,7 @@
  * Benchmark worker. Each mode runs in its own process so peak RSS is isolated.
  */
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, readFile, stat } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, readFile, stat } from "node:fs/promises";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -66,6 +66,79 @@ async function saveOurs(workspace: string, archive: string, method: CompressionM
     } finally {
         metrics.end("save.pack");
     }
+}
+
+/** Directory traversal and metadata only. */
+async function walkOnly(workspace: string): Promise<void> {
+    const roots = (await resolvePaths([arg("root", "tree")], workspace)).roots;
+    let entries = 0;
+    let bytes = 0;
+    const walk = async (dir: string): Promise<void> => {
+        for (const name of await readdir(dir)) {
+            const item = path.join(dir, name);
+            const info = await lstat(item);
+            entries++;
+            if (info.isDirectory()) {
+                await walk(item);
+            } else if (info.isFile()) {
+                bytes += info.size;
+            }
+        }
+    };
+    for (const root of roots) {
+        const info = await lstat(root);
+        if (info.isDirectory()) {
+            await walk(root);
+        } else if (info.isFile()) {
+            bytes += info.size;
+        }
+    }
+    metrics.setMeta("entries", entries);
+    metrics.setMeta("bytes", bytes);
+}
+
+/** Traversal plus reading every file's bytes into a reused buffer. */
+async function readOnly(workspace: string): Promise<void> {
+    const roots = (await resolvePaths([arg("root", "tree")], workspace)).roots;
+    const buffer = Buffer.allocUnsafe(1024 * 1024);
+    let entries = 0;
+    let bytes = 0;
+    const read = async (file: string): Promise<void> => {
+        const handle = await open(file, "r");
+        try {
+            let position = 0;
+            while (true) {
+                const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+                if (bytesRead <= 0) break;
+                position += bytesRead;
+                bytes += bytesRead;
+            }
+        } finally {
+            await handle.close();
+        }
+    };
+    const walk = async (dir: string): Promise<void> => {
+        for (const name of await readdir(dir)) {
+            const item = path.join(dir, name);
+            const info = await lstat(item);
+            entries++;
+            if (info.isDirectory()) {
+                await walk(item);
+            } else if (info.isFile()) {
+                await read(item);
+            }
+        }
+    };
+    for (const root of roots) {
+        const info = await lstat(root);
+        if (info.isDirectory()) {
+            await walk(root);
+        } else if (info.isFile()) {
+            await read(root);
+        }
+    }
+    metrics.setMeta("entries", entries);
+    metrics.setMeta("bytes", bytes);
 }
 
 async function tarOnly(workspace: string, archive: string, writeFile: boolean): Promise<void> {
@@ -316,6 +389,12 @@ try {
             break;
         case "extract-only":
             await extractOnly(workspace, archive);
+            break;
+        case "walk-only":
+            await walkOnly(workspace);
+            break;
+        case "read-only":
+            await readOnly(workspace);
             break;
         case "tar-only":
             await tarOnly(workspace, archive, process.argv.includes("--write"));

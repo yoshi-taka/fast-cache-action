@@ -225,12 +225,26 @@ async function main(): Promise<void> {
         );
     };
     const record = async (result: RunResult): Promise<void> => {
-        await record(result);
+        results.push(result);
         await writeReport();
     };
 
     for (let run = 0; run < runs; run++) {
         // Save
+        for (const [stageName, stageMode] of [
+            ["walk-only", "walk-only"],
+            ["read-only (walk+read)", "read-only"]
+        ] as const) {
+            const stageMetrics = path.join(workdir, `${stageMode}-${run}.jsonl`);
+            await writeFile(stageMetrics, "");
+            const stage = await runCommand(
+                stageName,
+                [process.execPath, "bench/worker.ts", "--mode", stageMode, "--workspace", fixture, "--archive", path.join(workdir, "unused"), "--root", treeName],
+                { env: { FAST_CACHE_METRICS_FILE: stageMetrics }, run }
+            );
+            applyWorkerMetrics(stage, stageMetrics, await readFile(stageMetrics, "utf8"));
+            await record(await collect(stageName, stage));
+        }
         const oursOut = path.join(workdir, "ours-out");
         await removeTree(oursOut);
         await mkdir(oursOut, { recursive: true });
