@@ -207,7 +207,44 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
         1,
         Math.min(concurrency, totalBlocks, Math.floor(windowBytes / blockBytes) || 1)
     );
-    const blocks = new Map<number, Promise<Uint8Array>>();
+    // Fixed segment pool shared by every in-flight range. The consumer owns a
+    // segment until it calls the chunk's release callback (the decompressor
+    // does that after processing the chunk), so later ranges cannot starve the
+    // head of the memory it needs to make progress.
+    const segmentBytes = 256 * 1024;
+    const poolBytes = (() => {
+        const configured = Number(process.env["FAST_CACHE_SEGMENT_POOL_BYTES"]);
+        return Number.isInteger(configured) && configured >= 4 * segmentBytes && configured <= 1024 * MiB
+            ? configured
+            : 64 * MiB;
+    })();
+    const segmentCount = Math.max(8, Math.floor(poolBytes / segmentBytes));
+    const freeSegments: Uint8Array[] = Array.from({ length: segmentCount }, () => new Uint8Array(segmentBytes));
+    const headWaiters: Array<() => void> = [];
+    const tailWaiters: Array<() => void> = [];
+    const reserve = 4;
+    let headIndex = 1;
+    let heldSegments = 0;
+    let peakHeldSegments = 0;
+    const acquireSegment = (index: number): Promise<Uint8Array> => {
+        const isHead = index === headIndex;
+        if (freeSegments.length > (isHead ? 0 : reserve)) {
+            heldSegments++;
+            if (heldSegments > peakHeldSegments) peakHeldSegments = heldSegments;
+            return Promise.resolve(freeSegments.pop()!);
+        }
+        return new Promise(resolve => {
+            (isHead ? headWaiters : tailWaiters).push(() => resolve(acquireSegment(index)));
+        });
+    };
+    const releaseSegment = (segment: Uint8Array): void => {
+        freeSegments.push(segment);
+        heldSegments--;
+        const waiter = headWaiters.shift() ?? tailWaiters.shift();
+        if (waiter) waiter();
+    };
+
+    const blocks = new Map<number, Promise<Array<{ segment: Uint8Array; length: number }>>>();
     let next = 1;
     let failure: unknown;
     let closed = false;
@@ -219,7 +256,7 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
         const startOffset = index * blockBytes;
         const endOffset = Math.min(startOffset + blockBytes, total) - 1;
         const expected = endOffset - startOffset + 1;
-        const promise = (async (): Promise<Uint8Array> => {
+        const promise = (async (): Promise<Array<{ segment: Uint8Array; length: number }>> => {
             const response = await fetchRange(url, startOffset, endOffset, etag, controller, idleTimeoutMs);
             if (response.status === 412) {
                 throw new Error("ETag changed while downloading; range request rejected");
@@ -246,28 +283,50 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
             if (length !== null && Number(length) !== expected) {
                 throw new Error("Range response Content-Length does not match Content-Range");
             }
-            // Drain the body now, in parallel with the other blocks, straight
-            // into its final buffer. No bytes are counted until delivery.
+            // Drain the body now, in parallel with the other blocks, into
+            // pooled segments. No bytes are counted until delivery.
             const stream = await streamResponse(url, response, controller, { idleTimeoutMs });
-            const buffer = new Uint8Array(expected);
-            let offset = 0;
-            const write = (chunk: Uint8Array): void => {
-                if (offset + chunk.byteLength > expected) {
-                    throw new Error(`Range ${index} exceeded the expected ${expected} bytes`);
+            const parts: Array<{ segment: Uint8Array; length: number }> = [];
+            let current: Uint8Array | undefined;
+            let filled = 0;
+            let received = 0;
+            const write = async (chunk: Uint8Array): Promise<void> => {
+                let data = chunk;
+                while (data.byteLength > 0) {
+                    if (!current) {
+                        current = await acquireSegment(index);
+                    }
+                    const take = Math.min(data.byteLength, segmentBytes - filled);
+                    current.set(data.subarray(0, take), filled);
+                    data = data.subarray(take);
+                    filled += take;
+                    received += take;
+                    if (filled === segmentBytes) {
+                        parts.push({ segment: current, length: filled });
+                        current = undefined;
+                        filled = 0;
+                    }
                 }
-                buffer.set(chunk, offset);
-                offset += chunk.byteLength;
             };
-            if (stream.first.byteLength > 0) {
-                write(stream.first);
+            try {
+                if (stream.first.byteLength > 0) {
+                    await write(stream.first);
+                }
+                for await (const chunk of stream.rest) {
+                    await write(chunk);
+                }
+                if (received !== expected) {
+                    throw new Error(`Range ${index} ended after ${received} of ${expected} bytes`);
+                }
+                if (current && filled > 0) {
+                    parts.push({ segment: current, length: filled });
+                }
+                return parts;
+            } catch (err) {
+                if (current && filled > 0) releaseSegment(current);
+                for (const part of parts) releaseSegment(part.segment);
+                throw err;
             }
-            for await (const chunk of stream.rest) {
-                write(chunk);
-            }
-            if (offset !== expected) {
-                throw new Error(`Range ${index} ended after ${offset} of ${expected} bytes`);
-            }
-            return buffer;
         })();
         // Handle the rejection here, but keep it for the consumer to observe:
         // the first failure aborts every other request.
@@ -323,6 +382,8 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
         }
     };
 
+    let outstanding: Array<Uint8Array & { release?: () => void }> = [];
+    let released = 0;
     const rest: AsyncIterable<Uint8Array> = {
         [Symbol.asyncIterator]() {
             return (async function* () {
@@ -344,9 +405,9 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
                             throw failure ?? new Error("Range request was not started");
                         }
                         const waitStart = performance.now();
-                        let block: Uint8Array;
+                        let parts: Array<{ segment: Uint8Array; length: number }>;
                         try {
-                            block = await pending;
+                            parts = await pending;
                         } catch (err) {
                             throw failure ?? err;
                         }
@@ -358,13 +419,37 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
                         // Refill as soon as a block is ready, before the consumer
                         // has handled it, so the next body drains in parallel.
                         blocks.delete(index);
+                        headIndex = index + 1;
                         fill(limit);
-                        onChunk(block);
-                        lastYield = performance.now();
-                        yield block;
+                        outstanding = parts.map(part => {
+                            const view = part.segment.subarray(0, part.length) as Uint8Array & { release?: () => void };
+                            let done = false;
+                            view.release = () => {
+                                if (done) return;
+                                done = true;
+                                releaseSegment(part.segment);
+                            };
+                            return view;
+                        });
+                        released = 0;
+                        for (const view of outstanding) {
+                            onChunk(view);
+                            lastYield = performance.now();
+                            yield view;
+                            view.release?.();
+                            released++;
+                        }
+                        outstanding = [];
                     }
                 } finally {
                     setMeta("downloadWindowFinal", limit);
+                    setMeta("segmentPoolPeakBytes", peakHeldSegments * segmentBytes);
+                    // Late callbacks are ignored by the per-view flag, so a
+                    // double release after reallocation cannot happen.
+                    for (let i = released; i < outstanding.length; i++) {
+                        outstanding[i].release?.();
+                    }
+                    outstanding = [];
                     closed = true;
                     options.signal?.removeEventListener("abort", onAbort);
                     if (blocks.size) {

@@ -70,7 +70,8 @@ async function feedNativeStream(
         child.on("exit", code => resolve(code ?? 1));
     });
     const send = (chunk: Uint8Array): Promise<void> | undefined => {
-        if (!child.stdin!.write(chunk)) {
+        // The segment returns only once the child consumed the chunk.
+        if (!child.stdin!.write(chunk, () => releaseChunk(chunk))) {
             return new Promise(resolve => child.stdin!.once("drain", () => resolve()));
         }
         return undefined;
@@ -89,6 +90,13 @@ async function feedNativeStream(
         child.kill("SIGTERM");
         throw error;
     }
+}
+
+/** Pooled download chunks carry a release callback for their segment. */
+type Releasable = Uint8Array & { release?: () => void };
+
+function releaseChunk(chunk: Uint8Array): void {
+    (chunk as Releasable).release?.();
 }
 
 function checkPaths(paths: string[]): void {
@@ -262,12 +270,14 @@ async function feedPlain(
         const t = performance.now();
         await extractor.write(stream.first);
         extractMs += performance.now() - t;
+        releaseChunk(stream.first);
     }
     for await (const chunk of stream.rest) {
         downloaded += chunk.byteLength;
         const t = performance.now();
         await extractor.write(chunk);
         extractMs += performance.now() - t;
+        releaseChunk(chunk);
     }
     if (stream.contentLength !== undefined && downloaded !== stream.contentLength) {
         throw new Error(
@@ -316,7 +326,8 @@ async function feedCompressed(
         const first = stream.first;
         if (first.byteLength > 0) {
             const t = performance.now();
-            if (!decompressor.write(first)) {
+            const release = (first as Releasable).release;
+            if (!(release ? decompressor.write(first, release) : decompressor.write(first))) {
                 await waitForDrain(decompressor);
             }
             decompressMs += performance.now() - t;
@@ -325,7 +336,8 @@ async function feedCompressed(
             signal?.throwIfAborted();
             downloaded += chunk.byteLength;
             const t = performance.now();
-            if (!decompressor.write(chunk)) {
+            const release = (chunk as Releasable).release;
+            if (!(release ? decompressor.write(chunk, release) : decompressor.write(chunk))) {
                 await waitForDrain(decompressor);
             }
             decompressMs += performance.now() - t;
@@ -476,9 +488,11 @@ export async function restoreCache(
             const hash = hashing ? createHash("sha256") : undefined;
             let bytes = stream.first.byteLength;
             hash?.update(stream.first);
+            releaseChunk(stream.first);
             for await (const chunk of stream.rest) {
                 bytes += chunk.byteLength;
                 hash?.update(chunk);
+                releaseChunk(chunk);
             }
             if (stream.contentLength !== undefined && bytes !== stream.contentLength) {
                 throw new Error(`Incomplete download. Expected ${stream.contentLength} bytes, got ${bytes}`);

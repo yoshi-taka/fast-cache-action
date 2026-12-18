@@ -60,12 +60,14 @@ function rangeHeaders(request: Request, tag = etag): Record<string, string> {
 }
 
 async function collect(stream: DownloadStream): Promise<Uint8Array> {
+    // Pooled chunks are only valid until the next chunk is requested, so a
+    // collector that keeps them must copy.
     const parts: Uint8Array[] = [];
     if (stream.first.byteLength > 0) {
-        parts.push(stream.first);
+        parts.push(Buffer.from(stream.first));
     }
     for await (const chunk of stream.rest) {
-        parts.push(chunk);
+        parts.push(Buffer.from(chunk));
     }
     const out = new Uint8Array(parts.reduce((sum, part) => sum + part.byteLength, 0));
     let offset = 0;
@@ -337,6 +339,47 @@ test("cancelling the consumer stops new ranges", async () => {
     await iterator.return?.();
     await Bun.sleep(100);
     expect(requests).toBe(started);
+});
+
+test("pooled segments stay valid until the consumer is done with them", async () => {
+    const previous = process.env["FAST_CACHE_SEGMENT_POOL_BYTES"];
+    // A pool far smaller than the payload forces segment recycling.
+    process.env["FAST_CACHE_SEGMENT_POOL_BYTES"] = String(8 * 256 * 1024);
+    try {
+        const big = new Uint8Array(3 * 1024 * 1024);
+        for (let i = 0; i < big.length; i++) big[i] = (i * 31) % 256;
+        const { url } = makeServer(request => {
+            const { start, end } = rangeOf(request);
+            return new Response(big.subarray(start, end + 1), {
+                status: 206,
+                headers: {
+                    "Content-Range": `bytes ${start}-${end}/${big.byteLength}`,
+                    "Content-Length": String(end - start + 1),
+                    ETag: etag
+                }
+            });
+        });
+        const stream = await openRanges(url, { concurrency: 4, blockBytes: 256 * 1024 });
+        const parts: Uint8Array[] = [Buffer.from(stream.first)];
+        for await (const chunk of stream.rest) {
+            // A slow consumer holds the chunk across an await.
+            await Bun.sleep(1);
+            parts.push(Buffer.from(chunk));
+        }
+        const out = new Uint8Array(parts.reduce((sum, part) => sum + part.byteLength, 0));
+        let offset = 0;
+        for (const part of parts) {
+            out.set(part, offset);
+            offset += part.byteLength;
+        }
+        expect(out).toEqual(big);
+    } finally {
+        if (previous === undefined) {
+            delete process.env["FAST_CACHE_SEGMENT_POOL_BYTES"];
+        } else {
+            process.env["FAST_CACHE_SEGMENT_POOL_BYTES"] = previous;
+        }
+    }
 });
 
 test("range policy: explicit 2/4/8 on Linux Bun, Azure HTTPS hosts only", () => {

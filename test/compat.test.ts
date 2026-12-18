@@ -38,17 +38,11 @@ test("extracts an archive created by system tar + zstd", async () => {
     await writeFile(manifest, resolved.names.join("\n"));
     const archive = path.join(workspace, "upstream.tzst");
     // This is the exact pipeline actions/cache uses on Linux.
-    const tar = Bun.spawnSync([
-        "tar",
-        "--posix",
-        "-cf",
-        "-",
-        "-C",
-        workspace,
-        "-P",
-        "--files-from",
-        manifest
-    ]);
+    const tar = Bun.spawnSync(
+        ["tar", "--posix", "-cf", "-", "-C", workspace, "-P", "--files-from", manifest],
+        // macOS tar would otherwise add ._ AppleDouble entries for xattrs.
+        { env: { ...process.env, COPYFILE_DISABLE: "1" } }
+    );
     if (tar.exitCode !== 0) {
         throw new Error(tar.stderr.toString());
     }
