@@ -33,6 +33,26 @@ versus 20 k, so per-file synchronization rather than the read syscalls
 dominates; the traced times themselves are inflated. Reads stay in JS and
 the reader pool remains opt-in.
 
+### Native tar encoding (D1)
+
+The native encoder writes ustar headers and streams payloads from the open
+directory-relative descriptor, so plain entries never enter JS. Path-resolving
+stats drop from 315,556 to 151 per save; the other 315,556 metadata lookups
+become `fstat` on an already-open descriptor. Entries needing PAX records,
+hardlink identity or overlapping roots stay on the JS encoder in archive order.
+
+300k files, medians of three runs, tar-only / save-ours in ms:
+
+| Host | JS walk | native walk | native encode |
+|---|---:|---:|---:|
+| Xeon 6975P-C | 1,694 / 1,971 | 1,932 / 2,217 | 1,640 / 1,845 |
+| EPYC 9V74 | 2,970 / 3,115 | 2,811 / 2,945 | 2,355 / 2,491 |
+
+Encode peak RSS was 65–81 MiB against 76–99 MiB for the JS path. A third
+host, EPYC 9V45, measured 2,276 / 2,402 for encode before the libc-copy
+change. The provisional tar-only 2,000 ms and save 2,200 ms targets are met
+on the Xeon sample and not on the EPYC samples.
+
 Each measured process is isolated. `results.json` contains per-run wall time,
 CPU time, peak RSS, archive size and phase metrics:
 

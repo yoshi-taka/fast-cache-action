@@ -224,7 +224,7 @@ async function walkAb(workspace: string): Promise<void> {
     }
     const roots = (await resolvePaths([arg("root", "tree")], workspace)).roots.sort();
     const rounds = parseInt(arg("rounds", "5"), 10);
-    const readerCounts = [0, 4];
+    const readerCounts = [0];
     // Warm every path before the alternating samples.
     measureJsWalk(roots);
     for (const readers of readerCounts) measureNativeWalk(native, roots, readers);

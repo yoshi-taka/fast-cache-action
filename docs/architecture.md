@@ -113,7 +113,8 @@ the stream without scanning a decompressed tar. On Linux the leaf walk fills a
 `open`/`readSync` (`O_NOFOLLOW`). Entries that need PAX records use the general
 encoder. On Linux x64 with Bun the directory walk itself is native
 (`walk-native.c`): one descriptor per open level, `getdents64` entries
-resolved with `openat`/`fstatat`, and packed records handed to JS in 256 KiB
+resolved with `openat`, metadata taken from the opened descriptor (`fstat`)
+or `fstatat` for links, and packed records handed to JS in 256 KiB
 batches. Children are sorted by JS UTF-16 string order so the archive is
 identical to the JS walk, which remains the fallback on other hosts and when
 `FAST_CACHE_NATIVE_WALK=0` is set. The native encoder can also write the
