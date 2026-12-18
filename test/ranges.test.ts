@@ -339,6 +339,28 @@ test("cancelling the consumer stops new ranges", async () => {
     expect(requests).toBe(started);
 });
 
+test("fills the window on a small archive with smaller follow-up ranges", async () => {
+    const big = new Uint8Array(64 * 1024 * 1024);
+    for (let i = 0; i < big.length; i++) big[i] = (i * 7) % 256;
+    const requests: string[] = [];
+    const { url } = makeServer(request => {
+        requests.push(request.headers.get("range") ?? "");
+        const { start, end } = rangeOf(request);
+        return new Response(big.subarray(start, end + 1), {
+            status: 206,
+            headers: {
+                "Content-Range": `bytes ${start}-${end}/${big.byteLength}`,
+                "Content-Length": String(end - start + 1),
+                ETag: etag
+            }
+        });
+    });
+    const stream = await openRanges(url, { concurrency: 16, blockBytes: 8 * 1024 * 1024 });
+    expect(await collect(stream)).toEqual(big);
+    // 8 MiB blocks would need eight requests; the remainder is split to fill 16.
+    expect(requests.length).toBe(17);
+});
+
 test("range policy: explicit 2/4/8 on Linux Bun, Azure HTTPS hosts only", () => {
     expect(parseDownloadConcurrency(undefined)).toBe(1);
     expect(parseDownloadConcurrency("1")).toBe(1);

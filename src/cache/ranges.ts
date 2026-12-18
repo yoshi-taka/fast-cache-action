@@ -203,9 +203,23 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
     }
 
     const totalBlocks = Math.ceil(total / blockBytes);
+    // The initial range covered 0..initialEnd. For a small archive the default
+    // block size leaves fewer ranges than the window allows, so the remaining
+    // bytes are split into smaller ranges instead of running one or two.
+    const firstBlock = initialEnd + 1;
+    const followBlockBytes = (() => {
+        const remaining = total - firstBlock;
+        if (remaining <= 0 || totalBlocks >= concurrency) {
+            return blockBytes;
+        }
+        const wanted = Math.ceil(remaining / concurrency);
+        const step = 64 * 1024;
+        return Math.max(step, Math.min(blockBytes, Math.ceil(wanted / step) * step));
+    })();
+    const followBlocks = firstBlock >= total ? 0 : Math.ceil((total - firstBlock) / followBlockBytes);
     const window = Math.max(
         1,
-        Math.min(concurrency, totalBlocks, Math.floor(windowBytes / blockBytes) || 1)
+        Math.min(concurrency, followBlocks || 1, Math.floor(windowBytes / followBlockBytes) || 1)
     );
     const blocks = new Map<number, Promise<Uint8Array>>();
     let next = 1;
@@ -216,8 +230,9 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
         if (failure !== undefined || closed) {
             return;
         }
-        const startOffset = index * blockBytes;
-        const endOffset = Math.min(startOffset + blockBytes, total) - 1;
+        const startOffset =
+            index === 1 ? firstBlock : firstBlock + (index - 1) * followBlockBytes;
+        const endOffset = Math.min(startOffset + followBlockBytes, total) - 1;
         const expected = endOffset - startOffset + 1;
         const promise = (async (): Promise<Uint8Array> => {
             const response = await fetchRange(url, startOffset, endOffset, etag, controller, idleTimeoutMs);
@@ -281,7 +296,7 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
     };
 
     const fill = (limit: number): void => {
-        while (failure === undefined && !closed && next < totalBlocks && blocks.size < limit) {
+        while (failure === undefined && !closed && next <= followBlocks && blocks.size < limit) {
             start(next++);
         }
     };
@@ -338,7 +353,7 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
                     }
                     fill(limit);
                     let lastYield = performance.now();
-                    for (let index = 1; index < totalBlocks; index++) {
+                    for (let index = 1; index <= followBlocks; index++) {
                         const pending = blocks.get(index);
                         if (!pending) {
                             throw failure ?? new Error("Range request was not started");
