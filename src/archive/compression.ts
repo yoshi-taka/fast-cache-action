@@ -161,15 +161,11 @@ export function zstdProcessAvailable(): boolean {
 }
 
 /**
- * The compressor used by the save path. The in-process stream is the default
- * because a child process cannot propagate backpressure: pausing its stdout
- * blocks zstd, which stops draining stdin, which never emits drain. The
- * process path stays available with FAST_CACHE_ZSTD_PROCESS=1 for hosts that
- * prefer its threading and accept unbounded compressed buffering.
+ * The compressor used by the save path: a zstd process when one is available,
+ * otherwise the in-process zlib stream.
  */
 export function createSaveCompressor(method: CompressionMethod): Transform {
-    const processRequested = process.env["FAST_CACHE_ZSTD_PROCESS"] === "1";
-    if (method !== CompressionMethod.Gzip && processRequested && zstdProcessAvailable()) {
+    if (method !== CompressionMethod.Gzip && zstdProcessAvailable()) {
         const level = process.env["FAST_CACHE_ZSTD_LEVEL"] ?? "3";
         const threads = process.env["FAST_CACHE_ZSTD_THREADS"] ?? "0";
         return new ZstdProcessCompressor(["-q", `-${level}`, `-T${threads}`]);
@@ -242,24 +238,13 @@ export async function* compressIterable(
     compressorFactory: (method: CompressionMethod) => Transform = createCompressor
 ): AsyncGenerator<Uint8Array> {
     const compressor = compressorFactory(method);
-    // zstd can outrun the uploader. Without a bound the data listener drains
-    // the readable side into this array and the whole compressed archive is
-    // held in memory, defeating the stream's backpressure.
-    const MAX_BUFFERED_BYTES = 64 * 1024 * 1024;
     const chunks: Uint8Array[] = [];
-    let bufferedBytes = 0;
-    let paused = false;
     let wake: (() => void) | undefined;
     let ended = false;
     let writeDone = false;
     let failure: Error | undefined;
     compressor.on("data", (chunk: Buffer) => {
         chunks.push(chunk);
-        bufferedBytes += chunk.byteLength;
-        if (!paused && bufferedBytes >= MAX_BUFFERED_BYTES) {
-            paused = true;
-            compressor.pause();
-        }
         wake?.();
     });
     compressor.on("error", (err: Error) => {
@@ -309,13 +294,7 @@ export async function* compressIterable(
     try {
         while (true) {
             while (chunks.length) {
-                const chunk = chunks.shift()!;
-                bufferedBytes -= chunk.byteLength;
-                if (paused && bufferedBytes <= MAX_BUFFERED_BYTES / 2) {
-                    paused = false;
-                    compressor.resume();
-                }
-                yield chunk;
+                yield chunks.shift()!;
             }
             if (ended) {
                 break;
