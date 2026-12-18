@@ -13,13 +13,12 @@ bun run bench -- --workdir /tmp/real-bench --tree ~/go/pkg/mod --runs 2
 ```
 
 `--save-ab` runs only the save side and pairs the JS walk with the native
-walker, alternating which one goes first on each run. Native variants run
-with 0 and 4 reader threads. It records `walk-ab` (medians of alternating
-in-process walk samples, including the C counter breakdown), plus `tar-only`
-and `save-ours` for each walker. `FAST_CACHE_NATIVE_WALK=0` disables the
-native walk; `1` forces the portable branch on non-Linux hosts.
-`FAST_CACHE_NATIVE_READERS` sets the reader thread count (0 keeps reads in
-JS).
+walker, alternating which one goes first on each run. Variants are JS walk,
+native walk, and native tar encoding. It records `walk-ab` (medians of
+alternating in-process walk samples, including the C counter breakdown),
+plus `tar-only` and `save-ours` for each variant. `FAST_CACHE_NATIVE_WALK=0`
+disables the native walk; `1` forces the portable branch on non-Linux hosts.
+`FAST_CACHE_NATIVE_ENCODE=0` keeps JS tar encoding.
 
 ### Native readers (not adopted)
 

@@ -560,7 +560,96 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
     let decodeMs = 0;
     const nativeTotals: Record<string, number> = {};
     const counterIndexes = Object.entries(WALK_COUNTERS);
-    if (native) {
+    const encodeEligible =
+        process.env["FAST_CACHE_NATIVE_ENCODE"] !== "0" &&
+        !options.onEntry &&
+        !options.linkedFilesOnly &&
+        !options.deferLinkedPath &&
+        !options.reemitParentDirs &&
+        // Overlapping roots rely on JS name deduplication.
+        (roots.length === 1 || options.disjointRoots === true);
+    if (native && encodeEligible) {
+        metrics.setMeta("nativeWalkEncode", true);
+        const buffer = Buffer.allocUnsafe(1024 * 1024);
+        for (const root of [...roots].sort()) {
+            signal?.throwIfAborted();
+            if (dedupe) {
+                if (visitedPaths.has(root)) {
+                    continue;
+                }
+                visitedPaths.add(root);
+            }
+            const handle = native.symbols.walkOpen(root, timing, 0, true);
+            if (handle < 0) {
+                if (handle === -2 || handle === -20) {
+                    continue;
+                }
+                throw walkError(handle, root);
+            }
+            native.symbols.walkWorkspace(handle, workspace);
+            try {
+                for (;;) {
+                    const bytes = native.symbols.walkNext(handle, buffer, buffer.length);
+                    if (bytes === 0) {
+                        break;
+                    }
+                    if (bytes < 0) {
+                        throw walkError(bytes, root);
+                    }
+                    let offset = 0;
+                    while (offset + 8 <= bytes) {
+                        const tag = buffer[offset];
+                        const length = buffer.readUInt32LE(offset + 4);
+                        const body = offset + 8;
+                        if (body + length > bytes) {
+                            throw new Error("Truncated native encode segment");
+                        }
+                        if (tag === 0) {
+                            if (length) {
+                                yield buffer.subarray(body, body + length);
+                            }
+                        } else {
+                            for (const entry of decodeWalkBatch(buffer.subarray(body, body + length), length)) {
+                                processEntry(entry.path, entry);
+                                for (const chunk of pending) {
+                                    yield chunk;
+                                }
+                                if (pendingLarge) {
+                                    yield* pendingLarge;
+                                    if (pendingLargePad) {
+                                        yield Buffer.alloc(pendingLargePad);
+                                    }
+                                }
+                                // Fallback entries encode through the shared
+                                // slab, which must reach the stream before the
+                                // next native segment.
+                                if (used) {
+                                    yield flush();
+                                }
+                            }
+                        }
+                        offset = body + length;
+                    }
+                }
+            } finally {
+                for (const [name, index] of counterIndexes) {
+                    nativeTotals[name] = (nativeTotals[name] ?? 0) +
+                        native.symbols.walkCounter(handle, index);
+                }
+                native.symbols.walkClose(handle);
+            }
+        }
+        const nativeBytes = nativeTotals["summaryBytes"] ?? 0;
+        if (nativeBytes) {
+            options.onFileBytes?.(nativeBytes);
+        }
+        stats.entries += nativeTotals["summaryEntries"] ?? 0;
+        stats.files += nativeTotals["summaryFiles"] ?? 0;
+        stats.directories += nativeTotals["summaryDirs"] ?? 0;
+        stats.symlinks += nativeTotals["summarySymlinks"] ?? 0;
+        stats.hardlinks += nativeTotals["summaryHardlinks"] ?? 0;
+        stats.uncompressedBytes += nativeBytes;
+    } else if (native) {
         const buffer = Buffer.allocUnsafe(256 * 1024);
         for (const root of [...roots].sort()) {
             signal?.throwIfAborted();

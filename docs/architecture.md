@@ -116,7 +116,10 @@ encoder. On Linux x64 with Bun the directory walk itself is native
 resolved with `openat`/`fstatat`, and packed records handed to JS in 256 KiB
 batches. Children are sorted by JS UTF-16 string order so the archive is
 identical to the JS walk, which remains the fallback on other hosts and when
-`FAST_CACHE_NATIVE_WALK=0` is set.
+`FAST_CACHE_NATIVE_WALK=0` is set. The native encoder can also write the
+ustar header and stream the payload straight into the output buffer; entries
+that need PAX records or hardlink identity stay on the JS encoder, and both
+kinds are interleaved in archive order.
 
 Multiply-linked files are not resolved by a pre-walk. Each fragment records
 their paths in a sidecar, and the parent emits one links frame, before the
@@ -274,8 +277,11 @@ are low-risk to skip, but their saving is small compared with open/write/close.
     files; Linux syscalls are cheaper than promise allocation.
   - `FAST_CACHE_NATIVE_WALK=0` disables the native Linux x64 directory walk
     on save and keeps the JS fallback.
+  - `FAST_CACHE_NATIVE_ENCODE=0` keeps JS tar encoding on save even when the
+    native walker is available.
   - `FAST_CACHE_NATIVE_READERS=<n>` reads up to `n` small files concurrently in
-    native reader threads while the walk continues (0 keeps reads in JS).
+    native reader threads while the walk continues (0 keeps reads in JS; not
+    adopted, see the benchmark notes).
   - `FAST_CACHE_SYNC_EXTRACT_LIMIT=<bytes>` controls the small-file threshold
     for the write pool (256 KiB by default when workers are enabled).
 - Multi-GB archives are never materialised. Peak RSS is driven by the

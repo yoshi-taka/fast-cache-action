@@ -38,9 +38,9 @@ function flag(name: string): boolean {
 /** Walk variants, alternating the order on every run. */
 function walkVariants(run: number, label: string): Array<[string, Record<string, string>]> {
     const variants: Array<[string, Record<string, string>]> = [
-        [`${label} (js walk)`, { FAST_CACHE_NATIVE_WALK: "0", FAST_CACHE_NATIVE_READERS: "0" }],
-        [`${label} (native walk)`, { FAST_CACHE_NATIVE_WALK: "1", FAST_CACHE_NATIVE_READERS: "0" }],
-        [`${label} (native walk, 4 readers)`, { FAST_CACHE_NATIVE_WALK: "1", FAST_CACHE_NATIVE_READERS: "4" }]
+        [`${label} (js walk)`, { FAST_CACHE_NATIVE_WALK: "0", FAST_CACHE_NATIVE_ENCODE: "0" }],
+        [`${label} (native walk)`, { FAST_CACHE_NATIVE_WALK: "1", FAST_CACHE_NATIVE_ENCODE: "0" }],
+        [`${label} (native encode)`, { FAST_CACHE_NATIVE_WALK: "1", FAST_CACHE_NATIVE_ENCODE: "1" }]
     ];
     return run % 2 === 0 ? variants : [...variants].reverse();
 }

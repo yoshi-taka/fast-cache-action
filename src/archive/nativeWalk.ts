@@ -32,7 +32,14 @@ export const WALK_COUNTERS = {
     readNs: 12,
     readWaitNs: 13,
     readCalls: 14,
-    readBytes: 15
+    readBytes: 15,
+    encodeNs: 16,
+    summaryEntries: 17,
+    summaryFiles: 18,
+    summaryDirs: 19,
+    summarySymlinks: 20,
+    summaryHardlinks: 21,
+    summaryBytes: 22
 } as const;
 
 export type WalkKind = "dir" | "file" | "symlink" | "other" | "error";
@@ -59,7 +66,8 @@ export interface NativeWalkEntry {
 
 export interface NativeWalker {
     symbols: {
-        walkOpen(root: string, timing?: boolean, readers?: number): number;
+        walkOpen(root: string, timing?: boolean, readers?: number, encode?: boolean): number;
+        walkWorkspace(handle: number, workspace: string): void;
         walkNext(handle: number, buffer: Buffer, capacity: number): number;
         walkClose(handle: number): void;
         walkCounter(handle: number, index: number): number;
@@ -69,6 +77,7 @@ export interface NativeWalker {
 interface RawWalker {
     symbols: {
         walkOpen(root: Buffer, flags: number): number;
+        walkWorkspace(handle: number, workspace: Buffer): void;
         walkNext(handle: number, buffer: Buffer, capacity: number): number;
         walkClose(handle: number): void;
         walkCounter(handle: number, index: number): bigint;
@@ -119,6 +128,7 @@ export function createNativeWalker(): NativeWalker | undefined {
                 // A JS string is not accepted for a cstring argument on every
                 // Bun version, so the root is passed as an explicit buffer.
                 walkOpen: { args: ["ptr", "i32"], returns: "i32" },
+                walkWorkspace: { args: ["i32", "ptr"], returns: "void" },
                 walkNext: { args: ["i32", "ptr", "i32"], returns: "i32" },
                 walkClose: { args: ["i32"], returns: "void" },
                 walkCounter: { args: ["i32", "i32"], returns: "u64" }
@@ -126,11 +136,13 @@ export function createNativeWalker(): NativeWalker | undefined {
         });
         cached = {
             symbols: {
-                walkOpen: (root, timing, readers) =>
+                walkOpen: (root, timing, readers, encode) =>
                     raw.symbols.walkOpen(
                         Buffer.from(`${root}\0`),
-                        (timing ? 1 : 0) | ((readers ?? 0) << 8)
+                        (timing ? 1 : 0) | ((readers ?? 0) << 8) | (encode ? 2 : 0)
                     ),
+                walkWorkspace: (handle, workspace) =>
+                    raw.symbols.walkWorkspace(handle, Buffer.from(`${workspace}\0`)),
                 walkNext: raw.symbols.walkNext,
                 walkClose: raw.symbols.walkClose,
                 walkCounter: (handle, index) => Number(raw.symbols.walkCounter(handle, index))

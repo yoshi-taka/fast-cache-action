@@ -100,6 +100,14 @@ function walkNative(root: string, native: NativeWalker, readers = 0): NativeWalk
     return entries;
 }
 
+async function tarBytes(workspace: string, roots: string[]): Promise<Buffer> {
+    const chunks: Buffer[] = [];
+    for await (const chunk of createIterativeTarStream({ workspace, roots })) {
+        chunks.push(Buffer.from(chunk));
+    }
+    return Buffer.concat(chunks);
+}
+
 function comparable(entry: NativeWalkEntry): ReferenceEntry {
     return {
         path: entry.path,
@@ -170,13 +178,7 @@ test("native and JS walks produce byte-identical tar streams", async () => {
         } catch {
             // The filesystem may reject arbitrary bytes; the rest still runs.
         }
-        const collect = async (): Promise<Buffer> => {
-            const chunks: Buffer[] = [];
-            for await (const chunk of createIterativeTarStream({ workspace, roots })) {
-                chunks.push(Buffer.from(chunk));
-            }
-            return Buffer.concat(chunks);
-        };
+        const collect = (): Promise<Buffer> => tarBytes(workspace, roots);
         process.env["FAST_CACHE_NATIVE_WALK"] = "0";
         const fallback = await collect();
         process.env["FAST_CACHE_NATIVE_WALK"] = "1";
@@ -188,6 +190,27 @@ test("native and JS walks produce byte-identical tar streams", async () => {
             const native = await collect();
             expect(native.equals(fallback)).toBe(true);
         }
+    } finally {
+        restore();
+    }
+});
+
+test("native tar encoder matches the JS encoder for a single root", async () => {
+    const restore = captureEnv(["FAST_CACHE_NATIVE_WALK", "FAST_CACHE_NATIVE_ENCODE"]);
+    try {
+        const workspace = await tempDir();
+        dirs.push(workspace);
+        await makeSampleTree(workspace);
+        const tree = path.join(workspace, "tree");
+        process.env["FAST_CACHE_NATIVE_WALK"] = "0";
+        const fallback = await tarBytes(workspace, [tree]);
+        process.env["FAST_CACHE_NATIVE_WALK"] = "1";
+        process.env["FAST_CACHE_NATIVE_ENCODE"] = "1";
+        if (!createNativeWalker()) {
+            return;
+        }
+        const encoded = await tarBytes(workspace, [tree]);
+        expect(encoded.equals(fallback)).toBe(true);
     } finally {
         restore();
     }

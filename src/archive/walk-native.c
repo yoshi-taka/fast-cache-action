@@ -136,7 +136,14 @@ enum {
     COUNTER_READ_WAIT_NS = 13,
     COUNTER_READ_CALLS = 14,
     COUNTER_READ_BYTES = 15,
-    COUNTER_COUNT = 16
+    COUNTER_ENCODE_NS = 16,
+    COUNTER_SUMMARY_ENTRIES = 17,
+    COUNTER_SUMMARY_FILES = 18,
+    COUNTER_SUMMARY_DIRS = 19,
+    COUNTER_SUMMARY_SYMLINKS = 20,
+    COUNTER_SUMMARY_HARDLINKS = 21,
+    COUNTER_SUMMARY_BYTES = 22,
+    COUNTER_COUNT = 23
 };
 
 #define S_IFMT_ 0170000
@@ -181,6 +188,9 @@ typedef struct {
     int done;
     int readError;
     char *data;
+    int headerWritten;
+    unsigned long long remaining;
+    unsigned long long padding;
 } Pending;
 
 typedef struct {
@@ -207,6 +217,11 @@ typedef struct {
     WalkCond doneCond;
     int locksReady;
     int shutdown;
+    int encode;
+    char *workspace;
+    unsigned workspaceLen;
+    char *nameBuf;
+    unsigned nameCap;
 } Walker;
 
 static Walker *walkers[MAX_SLOTS];
@@ -214,6 +229,7 @@ static Walker *walkers[MAX_SLOTS];
 static int releaseFrameFd(Walker *walker, unsigned exclude);
 static void *readerMain(void *argument);
 static void attachRead(Walker *walker, int dirfd, const char *name, Pending *slot);
+static void openFile(Walker *walker, int dirfd, const char *name, Pending *slot);
 
 #if defined(__linux__)
 // x86-64 Linux stat layout written by fstatat. Field offsets are part of the
@@ -776,6 +792,8 @@ static void destroyWalker(Walker *walker) {
     free(walker->frames);
     free(walker->path);
     free(walker->pendingPath);
+    free(walker->workspace);
+    free(walker->nameBuf);
     if (walker->locksReady) {
         condDestroy(&walker->doneCond);
         condDestroy(&walker->workCond);
@@ -813,6 +831,11 @@ int walkOpen(const char *root, int flags) {
     walker->threads = 0;
     walker->locksReady = 0;
     walker->shutdown = 0;
+    walker->encode = (flags >> 1) & 1;
+    walker->workspace = 0;
+    walker->workspaceLen = 0;
+    walker->nameBuf = 0;
+    walker->nameCap = 0;
     for (int i = 0; i < COUNTER_COUNT; i++) walker->counters[i] = 0;
 
     walker->pending = malloc(READ_WINDOW * sizeof(Pending));
@@ -841,6 +864,11 @@ int walkOpen(const char *root, int flags) {
     }
     walker->locksReady = 1;
     unsigned requested = (flags >> 8) & 0xff;
+    if (walker->encode) {
+        // Encoding streams payloads in the walking thread; reader threads
+        // would only add synchronization.
+        requested = 0;
+    }
     if (requested) {
         walker->threads = malloc(requested * sizeof(WalkThread));
         if (walker->threads) {
@@ -975,6 +1003,9 @@ static Pending *pendingPush(Walker *walker) {
     slot->readError = 0;
     slot->data = 0;
     slot->linkLen = 0;
+    slot->headerWritten = 0;
+    slot->remaining = 0;
+    slot->padding = 0;
     return slot;
 }
 
@@ -1007,7 +1038,11 @@ static int pushEntry(
     }
     // Attach the read before the slot becomes visible to reader threads.
     if (!error && isFile(info->mode)) {
-        attachRead(walker, dirfd, openName, slot);
+        if (walker->encode) {
+            openFile(walker, dirfd, openName, slot);
+        } else {
+            attachRead(walker, dirfd, openName, slot);
+        }
     }
     pendingPublish(walker, slot->submitted);
     return 0;
@@ -1030,6 +1065,18 @@ static void attachRead(Walker *walker, int dirfd, const char *name, Pending *slo
     }
     slot->fd = fd;
     slot->submitted = 1;
+}
+
+static void openFile(Walker *walker, int dirfd, const char *name, Pending *slot) {
+    unsigned long long started = timeStart(walker);
+    int fd = openat(dirfd, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    timeAdd(walker, COUNTER_OPEN_NS, started);
+    if (walker->timing) walker->counters[COUNTER_OPEN_CALLS]++;
+    if (fd < 0) {
+        slot->error = lastError();
+        return;
+    }
+    slot->fd = fd;
 }
 
 static void *readerMain(void *argument) {
@@ -1267,9 +1314,254 @@ static int walkOne(Walker *walker) {
     }
 }
 
+static void writeOctalField(char *field, unsigned length, unsigned long long value) {
+    unsigned long long max = 1;
+    for (unsigned i = 1; i < length; i++) max *= 8;
+    max -= 1;
+    if (value > max) value = max;
+    for (unsigned i = length - 1; i > 0; i--) {
+        field[i - 1] = (char)('0' + (value & 7));
+        value >>= 3;
+    }
+    field[length - 1] = 0;
+}
+
+static void finishChecksum(char *block) {
+    unsigned sum = 0;
+    for (unsigned i = 0; i < 512; i++) {
+        sum += (i >= 148 && i < 156) ? 0x20 : (unsigned char)block[i];
+    }
+    for (int i = 153; i >= 148; i--) {
+        block[i] = (char)('0' + (sum & 7));
+        sum >>= 3;
+    }
+    block[154] = 0;
+    block[155] = ' ';
+}
+
+// Archive name with the same workspace-relative rule as toArchiveName in
+// writer.ts. Returns the length, or 0 on allocation failure.
+static unsigned makeName(Walker *walker, const char *absolute, int directory) {
+    unsigned absoluteLen = strLen(absolute);
+    const char *name = absolute;
+    unsigned length = absoluteLen;
+    if (walker->workspaceLen) {
+        unsigned ws = walker->workspaceLen;
+        int same = 1;
+        unsigned compare = absoluteLen < ws ? absoluteLen : ws;
+        for (unsigned i = 0; i < compare; i++) {
+            if (absolute[i] != walker->workspace[i]) {
+                same = 0;
+                break;
+            }
+        }
+        if (ws == 1 && walker->workspace[0] == '/' && absoluteLen && absolute[0] == '/') {
+            name = absolute + 1;
+            length = absoluteLen - 1;
+        } else if (same && absoluteLen == ws) {
+            name = ".";
+            length = 1;
+        } else if (same && absoluteLen > ws && absolute[ws] == '/') {
+            name = absolute + ws + 1;
+            length = absoluteLen - ws - 1;
+        }
+    }
+    unsigned need = length + (directory ? 1 : 0) + 1;
+    if (need > walker->nameCap) {
+        unsigned cap = walker->nameCap ? walker->nameCap : 256;
+        while (cap < need) cap *= 2;
+        char *grown = realloc(walker->nameBuf, cap);
+        if (!grown) return 0;
+        walker->nameBuf = grown;
+        walker->nameCap = cap;
+    }
+    for (unsigned i = 0; i < length; i++) walker->nameBuf[i] = name[i];
+    unsigned at = length;
+    if (directory && (at == 0 || walker->nameBuf[at - 1] != '/')) walker->nameBuf[at++] = '/';
+    walker->nameBuf[at] = 0;
+    return at;
+}
+
+// Entries that fit a plain ustar header are written natively. Everything the
+// JS encoder owns (PAX extensions, hardlink identity) stays a record.
+static int nativeEligible(Walker *walker, Pending *slot, unsigned *nameLen) {
+    if (slot->error) return 0;
+    EntryStat *info = &slot->info;
+    if (!isDir(info->mode) && !isFile(info->mode) && !isLink(info->mode)) return 0;
+    if (isFile(info->mode) && info->nlink > 1) return 0;
+    if (info->size > 077777777777ULL) return 0;
+    if (info->mtime < 0 || info->mtime > 077777777777LL) return 0;
+    if (info->uid > 07777777 || info->gid > 07777777) return 0;
+    if (isLink(info->mode) && slot->linkLen > 100) return 0;
+    if (isFile(info->mode) && slot->fd < 0) return 0;
+    unsigned length = makeName(walker, slot->path, isDir(info->mode));
+    if (!length || length > 100) return 0;
+    *nameLen = length;
+    return 1;
+}
+
+static void encodeNativeHeader(char *block, Walker *walker, Pending *slot, unsigned nameLen) {
+    for (unsigned i = 0; i < 512; i++) block[i] = 0;
+    for (unsigned i = 0; i < nameLen; i++) block[i] = walker->nameBuf[i];
+    unsigned mode = isLink(slot->info.mode) ? 0777 : (slot->info.mode & 07777);
+    writeOctalField(block + 100, 8, mode);
+    writeOctalField(block + 108, 8, slot->info.uid);
+    writeOctalField(block + 116, 8, slot->info.gid);
+    writeOctalField(block + 124, 12, isFile(slot->info.mode) ? slot->info.size : 0);
+    writeOctalField(block + 136, 12, (unsigned long long)(slot->info.mtime < 0 ? 0 : slot->info.mtime));
+    block[156] = isDir(slot->info.mode) ? '5' : isLink(slot->info.mode) ? '2' : '0';
+    for (unsigned i = 0; i < slot->linkLen && i < 100; i++) block[157 + i] = slot->link[i];
+    block[257] = 'u';
+    block[258] = 's';
+    block[259] = 't';
+    block[260] = 'a';
+    block[261] = 'r';
+    block[263] = '0';
+    block[264] = '0';
+    writeOctalField(block + 329, 8, 0);
+    writeOctalField(block + 337, 8, 0);
+    finishChecksum(block);
+}
+
+static void releasePending(Walker *walker) {
+    Pending *slot = &walker->pending[walker->pendingHead % READ_WINDOW];
+    if (slot->fd >= 0) {
+        close(slot->fd);
+        if (walker->timing) walker->counters[COUNTER_CLOSE_CALLS]++;
+        slot->fd = -1;
+    }
+    free(slot->data);
+    slot->data = 0;
+    lockAcquire(&walker->readLock);
+    walker->pendingHead++;
+    lockRelease(&walker->readLock);
+    if (walker->timing) walker->counters[COUNTER_RECORDS]++;
+}
+
+static int emitFallbackSegment(char *out, int capacity, Pending *slot) {
+    if (capacity < 8) return -ENOBUFS;
+    int need = slot->error
+        ? emitError(out + 8, capacity - 8, slot->path, slot->error)
+        : emitEntry(out + 8, capacity - 8, slot->path, &slot->info, slot->link, slot->linkLen);
+    if (need < 0) return need;
+    out[0] = 1;
+    out[1] = 0;
+    out[2] = 0;
+    out[3] = 0;
+    put32(out + 4, (unsigned)need);
+    return need + 8;
+}
+
+// Raw tar bytes (tag 0) and fallback records (tag 1) share one segment stream:
+//   u8 tag, u8 reserved, u16 reserved, u32 length, body
+static int encodeStep(Walker *walker, char *out, int capacity) {
+    int used = 0;
+    int rawHeader = -1;
+    int rawStart = 0;
+    for (;;) {
+        if (walker->pendingHead == walker->pendingTail) {
+            if (pendingRoom(walker) && walkerHasMore(walker)) {
+                if (walkOne(walker) < 0) break;
+                continue;
+            }
+            break;
+        }
+        Pending *slot = &walker->pending[walker->pendingHead % READ_WINDOW];
+        unsigned nameLen = 0;
+        if (!nativeEligible(walker, slot, &nameLen)) {
+            if (rawHeader >= 0) {
+                unsigned length = (unsigned)(used - rawStart);
+                if (length) {
+                    out[rawHeader] = 0;
+                    out[rawHeader + 1] = 0;
+                    out[rawHeader + 2] = 0;
+                    out[rawHeader + 3] = 0;
+                    put32(out + rawHeader + 4, length);
+                } else {
+                    used = rawHeader;
+                }
+                rawHeader = -1;
+            }
+            int need = emitFallbackSegment(out + used, capacity - used, slot);
+            if (need < 0) break;
+            used += need;
+            releasePending(walker);
+            continue;
+        }
+        if (rawHeader < 0) {
+            if (capacity - used < 8) break;
+            rawHeader = used;
+            used += 8;
+            rawStart = used;
+        }
+        if (!slot->headerWritten) {
+            if (capacity - used < 512) break;
+            unsigned long long started = timeStart(walker);
+            encodeNativeHeader(out + used, walker, slot, nameLen);
+            timeAdd(walker, COUNTER_ENCODE_NS, started);
+            used += 512;
+            slot->headerWritten = 1;
+            if (isFile(slot->info.mode)) {
+                slot->remaining = slot->info.size;
+                slot->padding = (512 - (slot->info.size % 512)) % 512;
+            }
+            walker->counters[COUNTER_SUMMARY_ENTRIES]++;
+            if (isDir(slot->info.mode)) {
+                walker->counters[COUNTER_SUMMARY_DIRS]++;
+            } else if (isFile(slot->info.mode)) {
+                walker->counters[COUNTER_SUMMARY_FILES]++;
+            } else {
+                walker->counters[COUNTER_SUMMARY_SYMLINKS]++;
+            }
+        }
+        if (slot->remaining) {
+            int room = capacity - used;
+            if (room <= 0) break;
+            unsigned want = slot->remaining < (unsigned long long)room
+                ? (unsigned)slot->remaining
+                : (unsigned)room;
+            unsigned long long started = timeStart(walker);
+            long got = read(slot->fd, out + used, want);
+            int error = got < 0 ? lastError() : 0;
+            timeAdd(walker, COUNTER_READ_NS, started);
+            if (got < 0 && error == EINTR) continue;
+            if (got <= 0) {
+                // Match the JS writer: a short file leaves zero padding.
+                slot->padding += slot->remaining;
+                slot->remaining = 0;
+            } else {
+                used += (int)got;
+                slot->remaining -= (unsigned long long)got;
+                walker->counters[COUNTER_SUMMARY_BYTES] += (unsigned long long)got;
+            }
+            if (slot->remaining) break;
+        }
+        while (slot->padding && used < capacity) {
+            out[used++] = 0;
+            slot->padding--;
+        }
+        if (slot->padding) break;
+        releasePending(walker);
+    }
+    if (rawHeader >= 0) {
+        unsigned length = (unsigned)(used - rawStart);
+        if (length) {
+            out[rawHeader] = 0;
+            out[rawHeader + 1] = 0;
+            out[rawHeader + 2] = 0;
+            out[rawHeader + 3] = 0;
+            put32(out + rawHeader + 4, length);
+        } else {
+            used = rawHeader;
+        }
+    }
+    return used;
+}
+
 int walkNext(int handle, char *out, int capacity) {
     Walker *walker = getWalker(handle);
     if (!walker || capacity < 0 || (capacity > 0 && !out)) return -EINVAL;
+    if (walker->encode) return encodeStep(walker, out, capacity);
     int used = 0;
     unsigned records = 0;
     while (records < MAX_RECORDS) {
@@ -1296,6 +1588,20 @@ unsigned long long walkCounter(int handle, int index) {
     Walker *walker = getWalker(handle);
     if (!walker || index < 0 || index >= COUNTER_COUNT) return 0;
     return walker->counters[index];
+}
+
+void walkWorkspace(int handle, const char *workspace) {
+    Walker *walker = getWalker(handle);
+    if (!walker) return;
+    unsigned length = strLen(workspace);
+    while (length > 1 && workspace[length - 1] == '/') length--;
+    char *copy = malloc(length + 1);
+    if (!copy) return;
+    for (unsigned i = 0; i < length; i++) copy[i] = workspace[i];
+    copy[length] = 0;
+    free(walker->workspace);
+    walker->workspace = copy;
+    walker->workspaceLen = length;
 }
 
 void walkClose(int handle) {
