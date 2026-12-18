@@ -21,6 +21,19 @@ native walk; `1` forces the portable branch on non-Linux hosts.
 `FAST_CACHE_NATIVE_READERS` sets the reader thread count (0 keeps reads in
 JS).
 
+### Native readers (not adopted)
+
+[Run 50299974802](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50299974802)
+on the 300k fixture (AMD EPYC 7763, 4 vCPU) compared JS reads, the native
+walker with JS reads, and the native walker with four reader threads.
+Medians of three runs, in that order: tar-only 3,380 / 3,274 / 5,450 ms,
+save-ours 3,615 / 3,467 / 5,590 ms. In the alternating walk alone,
+4,649 ms with readers versus 1,057 ms without (JS: 1,316 ms), including
+2.5 s of read time and 0.9 s of open time. strace shows 1.6 M futex calls
+versus 20 k, so per-file synchronization rather than the read syscalls
+dominates; the traced times themselves are inflated. Reads stay in JS and
+the reader pool remains opt-in.
+
 Each measured process is isolated. `results.json` contains per-run wall time,
 CPU time, peak RSS, archive size and phase metrics:
 
