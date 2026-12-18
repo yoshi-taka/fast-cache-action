@@ -245,6 +245,20 @@ async function main(): Promise<void> {
             applyWorkerMetrics(stage, stageMetrics, await readFile(stageMetrics, "utf8"));
             await record(await collect(stageName, stage));
         }
+        if (run === 0) {
+            const nativeWalk = path.join(workdir, "native-walk");
+            const compiledWalk = Bun.spawnSync(["cc", "-O2", "-o", nativeWalk, "bench/native-walk.c"], {
+                cwd: root,
+                stdout: "ignore",
+                stderr: "pipe"
+            });
+            if (compiledWalk.exitCode === 0) {
+                await record(await collect("walk-native", await runCommand("walk-native", [nativeWalk, treeRoot])));
+            } else {
+                const message = compiledWalk.stderr.toString().trim().split("\n").slice(-1)[0];
+                console.log(`walk-native skipped: ${message}`);
+            }
+        }
         const oursOut = path.join(workdir, "ours-out");
         await removeTree(oursOut);
         await mkdir(oursOut, { recursive: true });
