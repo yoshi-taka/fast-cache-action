@@ -238,13 +238,24 @@ export async function* compressIterable(
     compressorFactory: (method: CompressionMethod) => Transform = createCompressor
 ): AsyncGenerator<Uint8Array> {
     const compressor = compressorFactory(method);
+    // zstd can outrun the uploader. Without a bound the data listener drains
+    // the readable side into this array and the whole compressed archive is
+    // held in memory, defeating the stream's backpressure.
+    const MAX_BUFFERED_BYTES = 64 * 1024 * 1024;
     const chunks: Uint8Array[] = [];
+    let bufferedBytes = 0;
+    let paused = false;
     let wake: (() => void) | undefined;
     let ended = false;
     let writeDone = false;
     let failure: Error | undefined;
     compressor.on("data", (chunk: Buffer) => {
         chunks.push(chunk);
+        bufferedBytes += chunk.byteLength;
+        if (!paused && bufferedBytes >= MAX_BUFFERED_BYTES) {
+            paused = true;
+            compressor.pause();
+        }
         wake?.();
     });
     compressor.on("error", (err: Error) => {
@@ -294,7 +305,13 @@ export async function* compressIterable(
     try {
         while (true) {
             while (chunks.length) {
-                yield chunks.shift()!;
+                const chunk = chunks.shift()!;
+                bufferedBytes -= chunk.byteLength;
+                if (paused && bufferedBytes <= MAX_BUFFERED_BYTES / 2) {
+                    paused = false;
+                    compressor.resume();
+                }
+                yield chunk;
             }
             if (ended) {
                 break;
