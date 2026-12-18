@@ -143,6 +143,26 @@ if [ "$buggy_code" -eq 0 ] || ! grep -q 'Invariant DependentOrder is violated' "
 else
     echo "  StreamOrdering (no drain): DependentOrder violated as expected"
 fi
+"$JAVA" -cp tools/tla2tools.jar tlc2.TLC -config tla/SegmentPool.cfg tla/SegmentPool.tla > "$tmp/segment.out" 2>&1 || {
+    cat "$tmp/segment.out" >&2
+    exit 1
+}
+grep -q 'No error has been found' "$tmp/segment.out" || {
+    echo "FAIL: TLC found a SegmentPool invariant violation" >&2
+    fail=1
+}
+echo "  SegmentPool: $(grep -o '[0-9]* distinct states found' "$tmp/segment.out" | head -1)"
+# Without the head reservation the pool must starve the head range.
+set +e
+"$JAVA" -cp tools/tla2tools.jar tlc2.TLC -config tla/SegmentPoolBuggy.cfg tla/SegmentPool.tla > "$tmp/segment-buggy.out" 2>&1
+segment_code=$?
+set -e
+if [ "$segment_code" -eq 0 ] || ! grep -q 'Invariant HeadProgress is violated' "$tmp/segment-buggy.out"; then
+    echo "FAIL: SegmentPool without the reservation did not starve the head range" >&2
+    fail=1
+else
+    echo "  SegmentPool (no reservation): HeadProgress violated as expected"
+fi
 for cfg in CacheLifecycle.cfg CacheLifecycle.read.cfg; do
     out="$tmp/lifecycle-${cfg%.cfg}.out"
     "$JAVA" -cp tools/tla2tools.jar tlc2.TLC -config "tla/$cfg" tla/CacheLifecycle.tla > "$out" 2>&1 || {
