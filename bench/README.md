@@ -33,6 +33,39 @@ versus 20 k, so per-file synchronization rather than the read syscalls
 dominates; the traced times themselves are inflated. Reads stay in JS and
 the reader pool remains opt-in.
 
+### Real repositories against actions/cache
+
+[Run 50315167555](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50315167555)
+timed the save and restore steps in milliseconds around both actions for six
+Go module caches. The arm runner cannot use the native walker (x64 only), so
+it is the JS baseline. Fallback is the share of walked entries that still go
+through the JS encoder (PAX long names, hardlinks).
+
+| repo | cache MiB | save fast / upstream ms | restore fast / upstream ms | JS fallback |
+|---|---:|---:|---:|---:|
+| etcd (x64) | 2,203 | 12,945 / 7,436 | 5,491 / 9,512 | 47.7% |
+| cobra | 3 | 659 / 772 | 619 / 713 | 16.3% |
+| grpc-go | 199 | 2,374 / 3,189 | 2,021 / 2,632 | 44.4% |
+| terraform | 2,406 | 11,023 / 10,777 | 6,363 / 9,310 | 88.2% |
+| prometheus | 2,827 | 7,472 / 8,619 | 5,331 / 10,689 | 65.0% |
+| etcd (arm64, JS) | 2,203 | 6,001 / 6,831 | 5,460 / 8,626 | – |
+
+Save won four, tied one and lost one; restore won all six. The save result
+tracks the native share: terraform, with 88% fallback, only ties, while the
+etcd x64 save ranged from 7.6 s to 12.8 s across VMs. Extending the native
+encoder to PAX names is the targeted follow-up; the compression step is not
+yet implicated.
+
+### TCC versus gcc -O2
+
+[Run 50313762362](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50313762362)
+compiled the same walker with Bun TCC and with `gcc -O2` and loaded both in
+one process on a 120k fixture (five alternating rounds, medians): TCC 695 ms
+versus 627 ms for the optimised build (1.11x). `openat`, `read` and `fstat`
+were identical; the difference is in header encoding (89 versus 39 ms), path
+work (6.8 versus 3.4 ms) and sorting (6.9 versus 5.8 ms). The walk is
+syscall-bound, so compiler choice is not the lever.
+
 ### Native tar encoding (D1)
 
 The native encoder writes ustar headers and streams payloads from the open
