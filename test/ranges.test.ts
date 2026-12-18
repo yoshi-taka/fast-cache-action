@@ -421,6 +421,35 @@ test("cancelling mid-stream quarantines the segments instead of reusing them", a
     }
 });
 
+test("a pool smaller than one window still completes", async () => {
+    const previous = process.env["FAST_CACHE_SEGMENT_POOL_BYTES"];
+    // Eight 256 KiB segments: less than one 2 MiB block per request window.
+    process.env["FAST_CACHE_SEGMENT_POOL_BYTES"] = String(8 * 256 * 1024);
+    try {
+        const big = new Uint8Array(8 * 1024 * 1024);
+        for (let i = 0; i < big.length; i++) big[i] = (i * 29) % 256;
+        const { url } = makeServer(request => {
+            const { start, end } = rangeOf(request);
+            return new Response(big.subarray(start, end + 1), {
+                status: 206,
+                headers: {
+                    "Content-Range": `bytes ${start}-${end}/${big.byteLength}`,
+                    "Content-Length": String(end - start + 1),
+                    ETag: etag
+                }
+            });
+        });
+        const stream = await openRanges(url, { concurrency: 4, blockBytes: 2 * 1024 * 1024 });
+        expect(await collect(stream)).toEqual(big);
+    } finally {
+        if (previous === undefined) {
+            delete process.env["FAST_CACHE_SEGMENT_POOL_BYTES"];
+        } else {
+            process.env["FAST_CACHE_SEGMENT_POOL_BYTES"] = previous;
+        }
+    }
+});
+
 test("range policy: explicit 2/4/8 on Linux Bun, Azure HTTPS hosts only", () => {
     expect(parseDownloadConcurrency(undefined)).toBe(1);
     expect(parseDownloadConcurrency("1")).toBe(1);

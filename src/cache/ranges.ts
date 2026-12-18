@@ -222,7 +222,15 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
     const freeSegments: Uint8Array[] = Array.from({ length: segmentCount }, () => new Uint8Array(segmentBytes));
     const headWaiters: Array<() => void> = [];
     const tailWaiters: Array<() => void> = [];
-    const reserve = 4;
+    // The head range must be able to finish its whole range: otherwise the
+    // consumer waits for it, it waits for segments, and later ranges that the
+    // consumer cannot reach yet never return theirs (a real deadlock with a
+    // pool smaller than the window).
+    const reserve = Math.min(
+        segmentCount - 1,
+        Math.max(4, Math.ceil(blockBytes / segmentBytes) + 1)
+    );
+    const acquireTimeoutMs = Number(process.env["FAST_CACHE_SEGMENT_TIMEOUT_MS"] ?? 60_000);
     let headIndex = 1;
     let heldSegments = 0;
     let peakHeldSegments = 0;
@@ -243,8 +251,17 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
             throw new Error("segment pool exhausted by repeated cancellation");
         }
         poolWaits++;
-        return new Promise(resolve => {
-            (isHead ? headWaiters : tailWaiters).push(() => resolve(acquireSegment(index)));
+        return new Promise((resolve, reject) => {
+            // The timer also keeps the event loop alive, so a stuck pool fails
+            // instead of exiting successfully with nothing written.
+            const timer = setTimeout(
+                () => reject(new Error(`segment pool made no progress for ${acquireTimeoutMs} ms`)),
+                acquireTimeoutMs
+            );
+            (isHead ? headWaiters : tailWaiters).push(() => {
+                clearTimeout(timer);
+                resolve(acquireSegment(index));
+            });
         });
     };
     const releaseSegment = (segment: Uint8Array): void => {
