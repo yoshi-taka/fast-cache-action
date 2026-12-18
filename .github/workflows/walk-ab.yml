@@ -265,33 +265,6 @@ jobs:
           GOMODCACHE="$RUNNER_TEMP/modcache" go mod download
           du -sm "$RUNNER_TEMP/modcache" | cut -f1 > "$RUNNER_TEMP/size.txt"
           echo "cache $(cat "$RUNNER_TEMP/size.txt") MiB"
-      - name: Time the three fast-cache variants
-        run: |
-          set -euo pipefail
-          BASE="$RUNNER_TEMP/variants"
-          OUT="$RUNNER_TEMP/variants-timings.txt"
-          : > "$OUT"
-          for round in 1 2; do
-            if [ "$round" = 1 ]; then ORDER="main d1 pax"; else ORDER="pax d1 main"; fi
-            for variant in $ORDER; do
-              rm -rf dist
-              cp -r "$BASE/dist-$variant" dist
-              KEY="variants-${{ matrix.repo }}-$variant-$round-${{ github.run_id }}"
-              : > "$RUNNER_TEMP/output"
-              : > "$RUNNER_TEMP/state"
-              START=$(date +%s%3N)
-              INPUT_PATH="$RUNNER_TEMP/modcache" \
-              INPUT_KEY="$KEY" \
-              INPUT_ENABLECROSSOSARCHIVE=false \
-              GITHUB_OUTPUT="$RUNNER_TEMP/output" \
-              GITHUB_STATE="$RUNNER_TEMP/state" \
-              FAST_CACHE_METRICS_FILE="$RUNNER_TEMP/variant-$variant-$round.jsonl" \
-                /usr/bin/time -f "%U %S %M" -o "$RUNNER_TEMP/variant-$variant-$round.time" \
-                node dist/save-only/index.js
-              MS=$(( $(date +%s%3N) - START ))
-              echo "$variant round=$round wallMs=$MS usage=$(cat "$RUNNER_TEMP/variant-$variant-$round.time")" | tee -a "$OUT"
-            done
-          done
       - name: Start upstream round 1
         run: echo "UP1_START=$(date +%s%3N)" >> "$GITHUB_ENV"
       - name: Save with actions/cache (round 1)
@@ -310,6 +283,66 @@ jobs:
           key: variants-${{ matrix.repo }}-upstream-2-${{ github.run_id }}
       - name: Stop upstream round 2
         run: echo "upstream round=2 wallMs=$(( $(date +%s%3N) - UP2_START ))" | tee -a "$RUNNER_TEMP/variants-timings.txt"
+      - name: Use main dist (round 1)
+        run: rm -rf dist && cp -r "$RUNNER_TEMP/variants/dist-main" dist
+      - name: Save main (round 1)
+        uses: ./save
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/variant-main-1.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: variants-${{ matrix.repo }}-main-1-${{ github.run_id }}
+      - name: Use D1 dist (round 1)
+        run: rm -rf dist && cp -r "$RUNNER_TEMP/variants/dist-d1" dist
+      - name: Save D1 (round 1)
+        uses: ./save
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/variant-d1-1.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: variants-${{ matrix.repo }}-d1-1-${{ github.run_id }}
+      - name: Use PAX dist (round 1)
+        run: rm -rf dist && cp -r "$RUNNER_TEMP/variants/dist-pax" dist
+      - name: Save PAX (round 1)
+        uses: ./save
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/variant-pax-1.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: variants-${{ matrix.repo }}-pax-1-${{ github.run_id }}
+      - name: Use PAX dist (round 2)
+        run: rm -rf dist && cp -r "$RUNNER_TEMP/variants/dist-pax" dist
+      - name: Save PAX (round 2)
+        uses: ./save
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/variant-pax-2.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: variants-${{ matrix.repo }}-pax-2-${{ github.run_id }}
+      - name: Use D1 dist (round 2)
+        run: rm -rf dist && cp -r "$RUNNER_TEMP/variants/dist-d1" dist
+      - name: Save D1 (round 2)
+        uses: ./save
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/variant-d1-2.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: variants-${{ matrix.repo }}-d1-2-${{ github.run_id }}
+      - name: Use main dist (round 2)
+        run: rm -rf dist && cp -r "$RUNNER_TEMP/variants/dist-main" dist
+      - name: Save main (round 2)
+        uses: ./save
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/variant-main-2.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: variants-${{ matrix.repo }}-main-2-${{ github.run_id }}
+      - name: Collect variant timings
+        run: |
+          for file in "$RUNNER_TEMP"/variant-*.jsonl; do
+            echo "$(basename "$file") $(tail -1 "$file")" >> "$RUNNER_TEMP/variants-timings.txt"
+          done
+          cat "$RUNNER_TEMP/variants-timings.txt"
       - name: Summary
         if: always()
         run: |
