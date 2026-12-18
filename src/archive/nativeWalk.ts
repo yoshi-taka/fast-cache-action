@@ -39,7 +39,9 @@ export const WALK_COUNTERS = {
     summaryDirs: 19,
     summarySymlinks: 20,
     summaryHardlinks: 21,
-    summaryBytes: 22
+    summaryBytes: 22,
+    fstatNs: 23,
+    fstatCalls: 24
 } as const;
 
 export type WalkKind = "dir" | "file" | "symlink" | "other" | "error";
