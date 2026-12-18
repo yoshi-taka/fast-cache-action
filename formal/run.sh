@@ -157,11 +157,11 @@ set +e
 "$JAVA" -cp tools/tla2tools.jar tlc2.TLC -config tla/SegmentPoolBuggy.cfg tla/SegmentPool.tla > "$tmp/segment-buggy.out" 2>&1
 segment_code=$?
 set -e
-if [ "$segment_code" -eq 0 ] || ! grep -q 'Invariant HeadProgress is violated' "$tmp/segment-buggy.out"; then
-    echo "FAIL: SegmentPool without the reservation did not starve the head range" >&2
+if [ "$segment_code" -eq 0 ] || ! grep -q 'Invariant Balanced is violated' "$tmp/segment-buggy.out"; then
+    echo "FAIL: SegmentPool without the epoch check did not double free" >&2
     fail=1
 else
-    echo "  SegmentPool (no reservation): HeadProgress violated as expected"
+    echo "  SegmentPool (no epoch check): Balanced violated as expected"
 fi
 for cfg in CacheLifecycle.cfg CacheLifecycle.read.cfg; do
     out="$tmp/lifecycle-${cfg%.cfg}.out"

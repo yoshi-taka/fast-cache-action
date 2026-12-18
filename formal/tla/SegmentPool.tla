@@ -16,7 +16,7 @@
 
 EXTENDS Naturals, FiniteSets, TLC
 
-CONSTANTS Segments, RangeCount, Needed, Reserve
+CONSTANTS Segments, RangeCount, Needed, Reserve, CheckEpoch
 
 Ranges == 0..RangeCount-1
 NONE == RangeCount
@@ -24,9 +24,11 @@ NONE == RangeCount
 Statuses == {"FREE", "RECEIVING", "READY", "CONSUMING"}
 RangeStates == {"idle", "receiving", "ready", "consuming", "done"}
 
-VARIABLES status, owner, segCount, rangeState, started, head, allocs, frees
+VARIABLES status, owner, segCount, rangeState, started, head, allocs, frees,
+          epoch, callbacks, stale, lastConsumed
 
-vars == <<status, owner, segCount, rangeState, started, head, allocs, frees>>
+vars == <<status, owner, segCount, rangeState, started, head, allocs, frees,
+         epoch, callbacks, stale, lastConsumed>>
 
 freeCount == Cardinality({ s \in Segments : status[s] = "FREE" })
 
@@ -39,13 +41,17 @@ Init ==
   /\ head = 0
   /\ allocs = [s \in Segments |-> 0]
   /\ frees = [s \in Segments |-> 0]
+  /\ epoch = [s \in Segments |-> 1]
+  /\ callbacks = {}
+  /\ stale = 0
+  /\ lastConsumed = {}
 
 StartRange ==
   /\ started < RangeCount
   /\ rangeState[started] = "idle"
   /\ rangeState' = [rangeState EXCEPT ![started] = "receiving"]
   /\ started' = started + 1
-  /\ UNCHANGED <<status, owner, segCount, head, allocs, frees>>
+  /\ UNCHANGED <<status, owner, segCount, head, allocs, frees, epoch, callbacks, stale, lastConsumed>>
 
 \* Give range i one more segment while it is receiving.
 Request(i) ==
@@ -60,27 +66,29 @@ Request(i) ==
        /\ owner' = [owner EXCEPT ![s] = i]
        /\ segCount' = [segCount EXCEPT ![i] = @ + 1]
        /\ allocs' = [allocs EXCEPT ![s] = @ + 1]
+       /\ epoch' = [epoch EXCEPT ![s] = @ + 1]
        /\ IF segCount[i] + 1 = Needed
           THEN rangeState' = [rangeState EXCEPT ![i] = "ready"]
           ELSE rangeState' = rangeState
-       /\ UNCHANGED <<started, head, frees>>
+       /\ UNCHANGED <<started, head, frees, callbacks, stale, lastConsumed>>
 
 ConsumeStart ==
   /\ head < RangeCount
   /\ rangeState[head] = "ready"
   /\ rangeState' = [rangeState EXCEPT ![head] = "consuming"]
-  /\ UNCHANGED <<status, owner, segCount, started, head, allocs, frees>>
+  /\ UNCHANGED <<status, owner, segCount, started, head, allocs, frees, epoch, callbacks, stale, lastConsumed>>
 
 ConsumeEnd ==
   /\ head < RangeCount
   /\ rangeState[head] = "consuming"
-  /\ status' = [s \in Segments |-> IF owner[s] = head THEN "FREE" ELSE status[s]]
-  /\ owner' = [s \in Segments |-> IF owner[s] = head THEN NONE ELSE owner[s]]
-  /\ segCount' = [segCount EXCEPT ![head] = 0]
+  \* The consumer callback, not the consumption itself, returns memory.
+  /\ LET owned == { s \in Segments : owner[s] = head }
+     IN /\ callbacks' = callbacks \union { [seg |-> s, e |-> epoch[s]] : s \in owned }
+        /\ lastConsumed' = owned
   /\ rangeState' = [rangeState EXCEPT ![head] = "done"]
   /\ head' = head + 1
-  /\ frees' = [s \in Segments |-> IF owner[s] = head THEN frees[s] + 1 ELSE frees[s]]
-  /\ UNCHANGED <<started, allocs>>
+  /\ segCount' = [segCount EXCEPT ![head] = 0]
+  /\ UNCHANGED <<status, owner, started, allocs, frees, epoch, stale>>
 
 \* Failure or cancellation releases everything the range holds.
 Fail(i) ==
@@ -89,9 +97,36 @@ Fail(i) ==
   /\ owner' = [s \in Segments |-> IF owner[s] = i THEN NONE ELSE owner[s]]
   /\ segCount' = [segCount EXCEPT ![i] = 0]
   /\ frees' = [s \in Segments |-> IF owner[s] = i THEN frees[s] + 1 ELSE frees[s]]
-  /\ UNCHANGED <<rangeState, started, head, allocs>>
+  /\ UNCHANGED <<rangeState, started, head, allocs, epoch, callbacks, stale, lastConsumed>>
 
-Done == \A i \in Ranges : rangeState[i] = "done"
+\* The stream failed after consumption: the error path frees the segments
+\* while the callbacks it already queued are still pending.
+StreamError ==
+  \* Only segments whose callback has not run yet are still owned.
+  LET pending == { s \in lastConsumed : owner[s] # NONE }
+  IN /\ pending # {}
+     /\ status' = [s \in Segments |-> IF s \in pending THEN "FREE" ELSE status[s]]
+     /\ owner' = [s \in Segments |-> IF s \in pending THEN NONE ELSE owner[s]]
+     /\ frees' = [s \in Segments |-> IF s \in pending THEN frees[s] + 1 ELSE frees[s]]
+     /\ lastConsumed' = {}
+     /\ callbacks' = IF CheckEpoch
+          THEN callbacks \ { [seg |-> s, e |-> epoch[s]] : s \in pending }
+          ELSE callbacks
+     /\ UNCHANGED <<segCount, rangeState, started, head, allocs, epoch, stale>>
+
+\* A queued callback runs, possibly long after the segment was freed.
+Callback(c) ==
+  /\ c \in callbacks
+  /\ callbacks' = callbacks \ { c }
+  /\ IF CheckEpoch /\ c.e # epoch[c.seg]
+     THEN stale' = stale + 1 /\ UNCHANGED <<status, owner, frees>>
+     ELSE status' = [status EXCEPT ![c.seg] = "FREE"]
+          /\ owner' = [owner EXCEPT ![c.seg] = NONE]
+          /\ frees' = [frees EXCEPT ![c.seg] = @ + 1]
+          /\ stale' = stale
+  /\ UNCHANGED <<segCount, rangeState, started, head, allocs, epoch, lastConsumed>>
+
+Done == \A i \in Ranges : rangeState[i] = "done" /\ callbacks = {}
 
 Finish ==
   /\ Done
@@ -103,6 +138,8 @@ Next ==
   \/ ConsumeStart
   \/ ConsumeEnd
   \/ \E i \in Ranges : Fail(i)
+  \/ StreamError
+  \/ \E c \in callbacks : Callback(c)
   \/ Finish
 
 Spec == Init /\ [][Next]_vars
@@ -116,6 +153,10 @@ TypeOK ==
   /\ head \in 0..RangeCount
   /\ allocs \in [Segments -> Nat]
   /\ frees \in [Segments -> Nat]
+  /\ epoch \in [Segments -> Nat]
+  /\ callbacks \subseteq { [seg |-> s, e |-> n] : s \in Segments, n \in 1..4 }
+  /\ stale \in Nat
+  /\ lastConsumed \subseteq Segments
 
 OwnerConsistent ==
   \A s \in Segments : (status[s] = "FREE") <=> (owner[s] = NONE)
@@ -131,13 +172,13 @@ Balanced ==
 \* enough to finish it; otherwise later ranges have taken its memory.
 HeadProgress ==
   head < RangeCount /\ rangeState[head] = "receiving"
-    => freeCount + segCount[head] >= Needed
+    => freeCount + segCount[head] + Cardinality({ c.seg : c \in callbacks }) >= Needed
 
 \* Exploration bound, not an invariant: counters are unbounded in the model.
 AllocBound ==
   \A s \in Segments : allocs[s] <= 3 /\ frees[s] <= 3
 
 Reclaimed ==
-  \A i \in Ranges : rangeState[i] \in {"idle", "done"} => \A s \in Segments : owner[s] # i
+  \A i \in Ranges : rangeState[i] = "idle" => \A s \in Segments : owner[s] # i
 
 =============================================================================
