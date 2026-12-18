@@ -32,6 +32,8 @@ extern int openat(int, const char *, int, ...);
 extern int close(int);
 extern int fstatat(int, const char *, void *, int);
 extern int fstat(int, void *);
+extern void *memcpy(void *, const void *, unsigned long);
+extern void *memset(void *, int, unsigned long);
 extern long readlinkat(int, const char *, char *, unsigned long);
 extern long syscall(long, ...);
 extern int *__errno_location(void);
@@ -305,7 +307,7 @@ static char *dupString(const char *text) {
     unsigned length = strLen(text);
     char *copy = malloc(length + 1);
     if (!copy) return 0;
-    for (unsigned i = 0; i <= length; i++) copy[i] = text[i];
+    memcpy(copy, text, length + 1);
     return copy;
 }
 
@@ -388,7 +390,8 @@ static int appendBlob(char **blob, unsigned *length, unsigned *capacity, unsigne
         *capacity = cap;
     }
     (*blob)[(*length)++] = (char)type;
-    for (unsigned i = 0; i + 1 < nameLen; i++) (*blob)[(*length)++] = name[i];
+    memcpy(*blob + *length, name, nameLen - 1);
+    *length += nameLen - 1;
     return 0;
 }
 
@@ -732,9 +735,11 @@ static int emitEntry(
     put32(out + 56, (unsigned)((unsigned long long)info->mtime >> 32));
     put32(out + 60, 0);
     char *at = out + RECORD_HEADER;
-    for (unsigned i = 0; i < pathLen; i++) *at++ = path[i];
+    memcpy(at, path, pathLen);
+    at += pathLen;
     *at++ = 0;
-    for (unsigned i = 0; i < linkLen; i++) *at++ = link[i];
+    memcpy(at, link, linkLen);
+    at += linkLen;
     *at++ = 0;
     return (int)need;
 }
@@ -760,7 +765,8 @@ static int emitError(char *out, int capacity, const char *path, int error) {
     put32(out + 56, 0);
     put32(out + 60, 0);
     char *at = out + RECORD_HEADER;
-    for (unsigned i = 0; i < pathLen; i++) *at++ = path[i];
+    memcpy(at, path, pathLen);
+    at += pathLen;
     *at++ = 0;
     *at++ = 0;
     return (int)need;
@@ -995,7 +1001,7 @@ static int copyString(char **target, unsigned *capacity, const char *source, uns
         *target = grown;
         *capacity = cap;
     }
-    for (unsigned i = 0; i < length; i++) (*target)[i] = source[i];
+    memcpy(*target, source, length);
     (*target)[length] = 0;
     return 0;
 }
@@ -1116,7 +1122,7 @@ static void *readerMain(void *argument) {
                 offset += (unsigned)got;
             }
             // Match the writer: a file that shrank leaves zero padding.
-            while (offset < size) data[offset++] = 0;
+            if (offset < size) memset(data + offset, 0, size - offset);
         }
         close(job->fd);
 
@@ -1517,7 +1523,7 @@ static unsigned makeName(Walker *walker, const char *absolute, int directory) {
         walker->nameBuf = grown;
         walker->nameCap = cap;
     }
-    for (unsigned i = 0; i < length; i++) walker->nameBuf[i] = name[i];
+    memcpy(walker->nameBuf, name, length);
     unsigned at = length;
     if (directory && (at == 0 || walker->nameBuf[at - 1] != '/')) walker->nameBuf[at++] = '/';
     walker->nameBuf[at] = 0;
@@ -1543,8 +1549,8 @@ static int nativeEligible(Walker *walker, Pending *slot, unsigned *nameLen) {
 }
 
 static void encodeNativeHeader(char *block, Walker *walker, Pending *slot, unsigned nameLen) {
-    for (unsigned i = 0; i < 512; i++) block[i] = 0;
-    for (unsigned i = 0; i < nameLen; i++) block[i] = walker->nameBuf[i];
+    memset(block, 0, 512);
+    memcpy(block, walker->nameBuf, nameLen);
     unsigned mode = isLink(slot->info.mode) ? 0777 : (slot->info.mode & 07777);
     writeOctalField(block + 100, 8, mode);
     writeOctalField(block + 108, 8, slot->info.uid);
@@ -1552,7 +1558,7 @@ static void encodeNativeHeader(char *block, Walker *walker, Pending *slot, unsig
     writeOctalField(block + 124, 12, isFile(slot->info.mode) ? slot->info.size : 0);
     writeOctalField(block + 136, 12, (unsigned long long)(slot->info.mtime < 0 ? 0 : slot->info.mtime));
     block[156] = isDir(slot->info.mode) ? '5' : isLink(slot->info.mode) ? '2' : '0';
-    for (unsigned i = 0; i < slot->linkLen && i < 100; i++) block[157 + i] = slot->link[i];
+    memcpy(block + 157, slot->link, slot->linkLen < 100 ? slot->linkLen : 100);
     block[257] = 'u';
     block[258] = 's';
     block[259] = 't';
@@ -1678,9 +1684,12 @@ static int encodeStep(Walker *walker, char *out, int capacity) {
             }
             if (slot->remaining) break;
         }
-        while (slot->padding && used < capacity) {
-            out[used++] = 0;
-            slot->padding--;
+        if (slot->padding) {
+            unsigned room = (unsigned)(capacity - used);
+            unsigned take = slot->padding < room ? (unsigned)slot->padding : room;
+            if (take) memset(out + used, 0, take);
+            used += take;
+            slot->padding -= take;
         }
         if (slot->padding) break;
         releasePending(walker);
