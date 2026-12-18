@@ -350,6 +350,20 @@ jobs:
           path: ${{ runner.temp }}/modcache
           key: inventory-up-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
 
+      - name: Wipe before the cross-check
+        run: |
+          chmod -R u+w "$RUNNER_TEMP/modcache" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/modcache"
+      - name: Restore the fast-cache entry with actions/cache
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: inventory-fast-${{ matrix.repo }}-${{ matrix.os }}-${{ github.run_id }}
+      - name: Check the cross-restored cache
+        run: |
+          du -sm "$RUNNER_TEMP/modcache" | cut -f1
+          test "$(du -sm "$RUNNER_TEMP/modcache" | cut -f1)" -ge "$(( $(cat "$RUNNER_TEMP/size.txt") - 1 ))"
       - name: Save with fast-cache
         uses: ./save
         env:
