@@ -21,6 +21,7 @@ import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 
 import * as metrics from "../metrics";
+import { createNativeWalker, decodeWalkBatch } from "./nativeWalk";
 import { BLOCK_SIZE, encodeEntry, encodeHeaderInto, needsPax, TAR_END, type TarEntry } from "./tar";
 
 export interface TarCreateOptions {
@@ -143,6 +144,50 @@ export function toArchiveName(absolute: string, workspace: string): string {
 
 export function mtimeOf(stat: { mtimeMs: number }): number {
     return Math.floor(stat.mtimeMs / 1000);
+}
+
+const S_IFMT = 0o170000;
+const S_IFDIR = 0o040000;
+const S_IFREG = 0o100000;
+const S_IFLNK = 0o120000;
+
+function isDirectoryMode(mode: number): boolean {
+    return (mode & S_IFMT) === S_IFDIR;
+}
+
+function isRegularMode(mode: number): boolean {
+    return (mode & S_IFMT) === S_IFREG;
+}
+
+function isSymlinkMode(mode: number): boolean {
+    return (mode & S_IFMT) === S_IFLNK;
+}
+
+/** Metadata shared by the JS walk and the native walker records. */
+interface WalkEntryInfo {
+    mode: number;
+    size: number;
+    uid: number;
+    gid: number;
+    mtime: number;
+    nlink: number;
+    ino: number;
+    dev: number;
+    linkname?: string;
+}
+
+const ERRNO_NAMES: Record<number, string> = process.platform === "darwin"
+    ? { 2: "ENOENT", 12: "ENOMEM", 13: "EACCES", 20: "ENOTDIR", 22: "EINVAL", 24: "EMFILE", 55: "ENOBUFS", 62: "ELOOP", 63: "ENAMETOOLONG" }
+    : { 2: "ENOENT", 12: "ENOMEM", 13: "EACCES", 20: "ENOTDIR", 22: "EINVAL", 24: "EMFILE", 36: "ENAMETOOLONG", 40: "ELOOP", 105: "ENOBUFS" };
+
+function walkError(code: number, target: string): NodeJS.ErrnoException {
+    const errno = -code;
+    const name = ERRNO_NAMES[errno] ?? "EWALK";
+    const error = new Error(`Cannot access ${target}: ${name} (errno ${errno})`) as NodeJS.ErrnoException;
+    error.code = name;
+    error.errno = errno;
+    error.path = target;
+    return error;
 }
 
 /** Prefer Bun's native file stream; fall back to node:fs on the Node bundle. */
@@ -302,50 +347,46 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
     }
 
     const dedupe = roots.length > 1 && !options.disjointRoots;
-    const stack = [...roots].sort().reverse();
-    const start = performance.now();
-    while (stack.length > 0) {
-        signal?.throwIfAborted();
-        const key = stack.pop()!;
-        if (dedupe) {
-            if (visitedPaths.has(key)) {
-                continue;
-            }
-            visitedPaths.add(key);
-        }
-        let stat;
-        try {
-            stat = lstatSync(key);
-        } catch (err) {
-            const code = (err as NodeJS.ErrnoException).code;
-            if (code === "ENOENT" || code === "ENOTDIR") {
-                continue;
-            }
-            throw err;
-        }
-        if (options.linkedFilesOnly && !stat.isFile()) {
+
+    // Chunks produced by the synchronous entry processor. Reused so the hot
+    // path does not allocate a generator or result object per entry.
+    const pending: Uint8Array[] = [];
+    let pendingLarge: AsyncGenerator<Uint8Array> | undefined;
+    let pendingLargePad = 0;
+
+    /**
+     * Process one entry and update the shared counters. Returns whether the
+     * caller should descend into a directory (the fallback walk does; the
+     * native walker descends itself). Emitted chunks land in `pending`; a
+     * large file leaves its stream in `pendingLarge`.
+     */
+    function processEntry(key: string, info: WalkEntryInfo): boolean {
+        pending.length = 0;
+        pendingLarge = undefined;
+        pendingLargePad = 0;
+        if (options.linkedFilesOnly && !isRegularMode(info.mode)) {
             throw new Error(`Hardlinked file changed type during save: ${key}`);
         }
-        if (options.deferLinkedPath && stat.nlink > 1 && stat.isFile()) {
+        if (options.deferLinkedPath && info.nlink > 1 && isRegularMode(info.mode)) {
             options.deferLinkedPath(key);
-            continue;
+            return false;
         }
         const name = toArchiveName(key, workspace);
         if (dedupe) {
             if (visitedNames.has(name)) {
-                continue;
+                return false;
             }
             visitedNames.add(name);
         }
 
-        if (stat.isDirectory()) {
+        if (isDirectoryMode(info.mode)) {
             const entry: TarEntry = {
                 name: name.endsWith("/") ? name : `${name}/`,
-                mode: stat.mode & 0o7777,
-                uid: stat.uid,
-                gid: stat.gid,
+                mode: info.mode & 0o7777,
+                uid: info.uid,
+                gid: info.gid,
                 size: 0,
-                mtime: mtimeOf(stat),
+                mtime: info.mtime,
                 type: "dir",
                 linkname: "",
                 uname: "",
@@ -356,34 +397,22 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
             stats.entries++;
             stats.directories++;
             options.onEntry?.(entry);
-            yield* emit(entry);
-            let children;
-            try {
-                children = readdirSync(key);
-            } catch (err) {
-                const code = (err as NodeJS.ErrnoException).code;
-                if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES") {
-                    continue;
-                }
-                throw err;
+            for (const block of emit(entry)) {
+                pending.push(block);
             }
-            children.sort();
-            for (let i = children.length - 1; i >= 0; i--) {
-                stack.push(path.sep === "/" && key !== "/" ? `${key}/${children[i]}` : path.join(key, children[i]));
-            }
-            continue;
+            return true;
         }
 
-        if (stat.isSymbolicLink()) {
+        if (isSymlinkMode(info.mode)) {
             const entry: TarEntry = {
                 name,
                 mode: 0o777,
-                uid: stat.uid,
-                gid: stat.gid,
+                uid: info.uid,
+                gid: info.gid,
                 size: 0,
-                mtime: mtimeOf(stat),
+                mtime: info.mtime,
                 type: "symlink",
-                linkname: readlinkSync(key),
+                linkname: info.linkname ?? readlinkSync(key),
                 uname: "",
                 gname: "",
                 devmajor: 0,
@@ -393,26 +422,26 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
             stats.symlinks++;
             options.onEntry?.(entry);
             for (const block of emit(entry)) {
-                yield block;
+                pending.push(block);
             }
-            continue;
+            return false;
         }
 
-        if (!stat.isFile()) {
-            continue;
+        if (!isRegularMode(info.mode)) {
+            return false;
         }
 
-        if (stat.nlink > 1) {
-            const inodeKey = `${stat.dev}:${stat.ino}`;
+        if (info.nlink > 1) {
+            const inodeKey = `${info.dev}:${info.ino}`;
             const existing = inodeToName.get(inodeKey);
             if (existing !== undefined && existing !== name) {
                 const entry: TarEntry = {
                     name,
-                    mode: stat.mode & 0o7777,
-                    uid: stat.uid,
-                    gid: stat.gid,
+                    mode: info.mode & 0o7777,
+                    uid: info.uid,
+                    gid: info.gid,
                     size: 0,
-                    mtime: mtimeOf(stat),
+                    mtime: info.mtime,
                     type: "hardlink",
                     linkname: existing,
                     uname: "",
@@ -420,26 +449,28 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
                     devmajor: 0,
                     devminor: 0
                 };
-                yield* announceParent(key);
+                for (const block of announceParent(key)) {
+                    pending.push(block);
+                }
                 stats.entries++;
                 stats.hardlinks++;
                 options.onEntry?.(entry);
                 for (const block of emit(entry)) {
-                    yield block;
+                    pending.push(block);
                 }
-                continue;
+                return false;
             }
             inodeToName.set(inodeKey, name);
         }
 
-        const size = stat.size;
+        const size = info.size;
         const entry: TarEntry = {
             name,
-            mode: stat.mode & 0o7777,
-            uid: stat.uid,
-            gid: stat.gid,
+            mode: info.mode & 0o7777,
+            uid: info.uid,
+            gid: info.gid,
             size,
-            mtime: mtimeOf(stat),
+            mtime: info.mtime,
             type: "file",
             linkname: "",
             uname: "",
@@ -447,7 +478,9 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
             devmajor: 0,
             devminor: 0
         };
-        yield* announceParent(key);
+        for (const block of announceParent(key)) {
+            pending.push(block);
+        }
         stats.entries++;
         stats.files++;
         options.onEntry?.(entry);
@@ -455,14 +488,16 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
         stats.uncompressedBytes += size;
         const padded = Math.ceil(size / BLOCK_SIZE) * BLOCK_SIZE;
         if (!needsPax(entry)) {
-            if (used + BLOCK_SIZE > slabSize) yield flush();
+            if (used + BLOCK_SIZE > slabSize) pending.push(flush());
             encodeHeaderInto(entry, slab.subarray(used, used + BLOCK_SIZE));
             used += BLOCK_SIZE;
         } else {
-            yield* emit(entry);
+            for (const block of emit(entry)) {
+                pending.push(block);
+            }
         }
         if (padded <= slabSize) {
-            if (used + padded > slabSize) yield flush();
+            if (used + padded > slabSize) pending.push(flush());
             if (size) {
                 // The walk already supplied the size. Read directly into the
                 // slab, leaving zeros if the file shrank after lstat.
@@ -480,14 +515,127 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
             }
             used += padded;
         } else {
-            if (used) yield flush();
-            yield* streamLarge(key, size);
-            if (padded !== size) yield Buffer.alloc(padded - size);
+            if (used) pending.push(flush());
+            pendingLarge = streamLarge(key, size);
+            pendingLargePad = padded - size;
         }
         if (gcEvery > 0 && ++completedFiles % gcEvery === 0) {
             const bun = (globalThis as { Bun?: { gc?: (force: boolean) => void } }).Bun;
             if (typeof bun?.gc === "function") {
                 bun.gc(true);
+            }
+        }
+        return false;
+    }
+
+    const start = performance.now();
+    const native = createNativeWalker();
+    metrics.setMeta("nativeWalk", native !== undefined);
+    if (native) {
+        const buffer = Buffer.allocUnsafe(64 * 1024);
+        for (const root of [...roots].sort()) {
+            signal?.throwIfAborted();
+            if (dedupe) {
+                if (visitedPaths.has(root)) {
+                    continue;
+                }
+                visitedPaths.add(root);
+            }
+            const handle = native.symbols.walkOpen(root);
+            if (handle < 0) {
+                // A root that disappeared or changed type is skipped, as the
+                // lstat path does.
+                if (handle === -2 || handle === -20) {
+                    continue;
+                }
+                throw walkError(handle, root);
+            }
+            try {
+                for (;;) {
+                    const bytes = native.symbols.walkNext(handle, buffer, buffer.length);
+                    if (bytes === 0) {
+                        break;
+                    }
+                    if (bytes < 0) {
+                        throw walkError(bytes, root);
+                    }
+                    for (const entry of decodeWalkBatch(buffer, bytes)) {
+                        signal?.throwIfAborted();
+                        if (entry.kind === "error") {
+                            throw walkError(-entry.errno, entry.path);
+                        }
+                        processEntry(entry.path, entry);
+                        for (const chunk of pending) {
+                            yield chunk;
+                        }
+                        if (pendingLarge) {
+                            yield* pendingLarge;
+                            if (pendingLargePad) {
+                                yield Buffer.alloc(pendingLargePad);
+                            }
+                        }
+                    }
+                }
+            } finally {
+                native.symbols.walkClose(handle);
+            }
+        }
+    } else {
+        const stack = [...roots].sort().reverse();
+        while (stack.length > 0) {
+            signal?.throwIfAborted();
+            const key = stack.pop()!;
+            if (dedupe) {
+                if (visitedPaths.has(key)) {
+                    continue;
+                }
+                visitedPaths.add(key);
+            }
+            let stat;
+            try {
+                stat = lstatSync(key);
+            } catch (err) {
+                const code = (err as NodeJS.ErrnoException).code;
+                if (code === "ENOENT" || code === "ENOTDIR") {
+                    continue;
+                }
+                throw err;
+            }
+            const descend = processEntry(key, {
+                mode: stat.mode,
+                size: stat.size,
+                uid: stat.uid,
+                gid: stat.gid,
+                mtime: mtimeOf(stat),
+                nlink: stat.nlink,
+                ino: stat.ino,
+                dev: stat.dev
+            });
+            for (const chunk of pending) {
+                yield chunk;
+            }
+            if (pendingLarge) {
+                yield* pendingLarge;
+                if (pendingLargePad) {
+                    yield Buffer.alloc(pendingLargePad);
+                }
+            }
+            if (!descend) {
+                continue;
+            }
+            let children;
+            try {
+                children = readdirSync(key);
+            } catch (err) {
+                const code = (err as NodeJS.ErrnoException).code;
+                if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES") {
+                    continue;
+                }
+                throw err;
+            }
+            children.sort();
+            for (let i = children.length - 1; i >= 0; i--) {
+                stack.push(path.sep === "/" && key !== "/" ? `${key}/${children[i]}` : path.join(key, children[i]));
             }
         }
     }

@@ -111,7 +111,12 @@ the stream without scanning a decompressed tar. On Linux the leaf walk fills a
 256 KiB slab: zero padding is shared, a ustar header is encoded in place with
 `encodeHeaderInto`, and small files are read directly into the slab with
 `open`/`readSync` (`O_NOFOLLOW`). Entries that need PAX records use the general
-encoder.
+encoder. On Linux x64 with Bun the directory walk itself is native
+(`walk-native.c`): one descriptor per open level, `getdents64` entries
+resolved with `openat`/`fstatat`, and packed records handed to JS in 64 KiB
+batches. Children are sorted by JS UTF-16 string order so the archive is
+identical to the JS walk, which remains the fallback on other hosts and when
+`FAST_CACHE_NATIVE_WALK=0` is set.
 
 Multiply-linked files are not resolved by a pre-walk. Each fragment records
 their paths in a sidecar, and the parent emits one links frame, before the
@@ -267,6 +272,8 @@ are low-risk to skip, but their saving is small compared with open/write/close.
 - Optional sync paths:
   - `FAST_CACHE_SYNC_READ=1` (default on Linux) uses `readFileSync` for small
     files; Linux syscalls are cheaper than promise allocation.
+  - `FAST_CACHE_NATIVE_WALK=0` disables the native Linux x64 directory walk
+    on save and keeps the JS fallback.
   - `FAST_CACHE_SYNC_EXTRACT_LIMIT=<bytes>` controls the small-file threshold
     for the write pool (256 KiB by default when workers are enabled).
 - Multi-GB archives are never materialised. Peak RSS is driven by the
@@ -305,9 +312,10 @@ faster. AOT is not enabled for the pinned 1.4.5 artifacts.
 - Sparse-file tar entries are not reconstructed.
 - Linux, macOS and Windows are validated against the real cache service in
   both directions (upstream save → this restore, this save → upstream restore).
-- On Linux, save still walks in JavaScript; the slab loop removes per-entry
-  allocations, but syscall throughput remains the limit when the page cache is
-  warm. Extraction uses parallel workers and a smaller archive, but raw
-  syscall throughput is close to GNU tar on ext4/overlayfs.
+- On Linux, save's directory walk is native on x64 Bun hosts, but file reads,
+  tar encoding and compression still run in JavaScript; syscall throughput
+  remains the limit when the page cache is warm. Extraction uses parallel
+  workers and a smaller archive, but raw syscall throughput is close to GNU
+  tar on ext4/overlayfs.
 - The archive size is smaller than upstream because upstream emits a PAX header
   per entry; this is valid but not byte-identical.

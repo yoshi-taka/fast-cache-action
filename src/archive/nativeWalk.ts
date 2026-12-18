@@ -1,0 +1,184 @@
+/**
+ * Native directory walker for the save path.
+ *
+ * Linux x64 on Bun compiles walk-native.c in memory (Bun's bundled TCC) and
+ * uses it by default; other hosts keep the JS walk. Records are decoded here
+ * and the C layout lives next to the source.
+ */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import walkSource from "./walk-native.c" with { type: "text" };
+
+const requireModule = createRequire(import.meta.url);
+
+export const WALK_RECORD_HEADER = 56;
+
+export type WalkKind = "dir" | "file" | "symlink" | "other" | "error";
+
+export interface NativeWalkEntry {
+    path: string;
+    kind: WalkKind;
+    /** Full st_mode, or the errno for an error record. */
+    mode: number;
+    uid: number;
+    gid: number;
+    nlink: number;
+    size: number;
+    ino: number;
+    dev: number;
+    /** Whole seconds, floor of mtimeMs / 1000. */
+    mtime: number;
+    linkname: string;
+    /** Set only for error records. */
+    errno: number;
+}
+
+export interface NativeWalker {
+    symbols: {
+        walkOpen(root: string): number;
+        walkNext(handle: number, buffer: Buffer, capacity: number): number;
+        walkClose(handle: number): void;
+    };
+}
+
+interface RawWalker {
+    symbols: {
+        walkOpen(root: Buffer): number;
+        walkNext(handle: number, buffer: Buffer, capacity: number): number;
+        walkClose(handle: number): void;
+    };
+}
+
+/**
+ * Production uses the walker only on Linux x64 Bun. FAST_CACHE_NATIVE_WALK=1
+ * forces the portable branch for tests and local benchmarks; 0 disables it.
+ */
+export function nativeWalkHost(): boolean {
+    if (typeof Bun === "undefined") {
+        return false;
+    }
+    if (process.env["FAST_CACHE_NATIVE_WALK"] === "0") {
+        return false;
+    }
+    if (process.platform === "linux" && process.arch === "x64") {
+        return true;
+    }
+    return process.env["FAST_CACHE_NATIVE_WALK"] === "1";
+}
+
+let cached: NativeWalker | null | undefined;
+
+/** Compile the walker once per process. Returns undefined when unsupported. */
+export function createNativeWalker(): NativeWalker | undefined {
+    if (!nativeWalkHost()) {
+        return undefined;
+    }
+    if (cached !== undefined) {
+        return cached ?? undefined;
+    }
+    let dir: string | undefined;
+    try {
+        const { cc } = requireModule("bun:ffi") as {
+            cc: (options: {
+                source: string;
+                symbols: Record<string, { args: string[]; returns: string }>;
+            }) => RawWalker;
+        };
+        dir = mkdtempSync(join(tmpdir(), "fast-cache-"));
+        const source = join(dir, "walk.c");
+        writeFileSync(source, walkSource, { flag: "wx" });
+        const raw = cc({
+            source,
+            symbols: {
+                // A JS string is not accepted for a cstring argument on every
+                // Bun version, so the root is passed as an explicit buffer.
+                walkOpen: { args: ["ptr"], returns: "i32" },
+                walkNext: { args: ["i32", "ptr", "i32"], returns: "i32" },
+                walkClose: { args: ["i32"], returns: "void" }
+            }
+        });
+        cached = {
+            symbols: {
+                walkOpen: root => raw.symbols.walkOpen(Buffer.from(`${root}\0`)),
+                walkNext: raw.symbols.walkNext,
+                walkClose: raw.symbols.walkClose
+            }
+        };
+        return cached;
+    } catch {
+        cached = null;
+        return undefined;
+    } finally {
+        if (dir) {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    }
+}
+
+export function decodeWalkBatch(buffer: Buffer, length: number): NativeWalkEntry[] {
+    const entries: NativeWalkEntry[] = [];
+    const view = new DataView(buffer.buffer, buffer.byteOffset, length);
+    let offset = 0;
+    while (offset + WALK_RECORD_HEADER <= length) {
+        const kindCode = view.getUint8(offset);
+        const nameLen = view.getUint16(offset + 2, true);
+        const mode = view.getUint32(offset + 4, true);
+        const uid = view.getUint32(offset + 8, true);
+        const gid = view.getUint32(offset + 12, true);
+        const nlink = view.getUint32(offset + 16, true);
+        const linkLen = view.getUint32(offset + 20, true);
+        const size = view.getUint32(offset + 28, true) * 0x100000000 +
+            view.getUint32(offset + 24, true);
+        const ino = view.getUint32(offset + 36, true) * 0x100000000 +
+            view.getUint32(offset + 32, true);
+        const dev = view.getUint32(offset + 44, true) * 0x100000000 +
+            view.getUint32(offset + 40, true);
+        const mtime = view.getInt32(offset + 52, true) * 0x100000000 +
+            view.getUint32(offset + 48, true);
+        const nameStart = offset + WALK_RECORD_HEADER;
+        const linkStart = nameStart + nameLen + 1;
+        const end = linkStart + linkLen + 1;
+        if (end > length) {
+            throw new Error("Truncated native walk record");
+        }
+        const path = buffer.toString("utf8", nameStart, nameStart + nameLen);
+        const linkname = linkLen
+            ? buffer.toString("utf8", linkStart, linkStart + linkLen)
+            : "";
+        entries.push({
+            path,
+            kind: decodeKind(kindCode),
+            mode,
+            uid,
+            gid,
+            nlink,
+            size,
+            ino,
+            dev,
+            mtime,
+            linkname,
+            errno: kindCode === 255 ? mode : 0
+        });
+        offset = end;
+    }
+    return entries;
+}
+
+function decodeKind(code: number): WalkKind {
+    switch (code) {
+        case 0:
+            return "dir";
+        case 1:
+            return "file";
+        case 2:
+            return "symlink";
+        case 3:
+            return "other";
+        case 255:
+            return "error";
+        default:
+            throw new Error(`Unknown native walk record kind ${code}`);
+    }
+}

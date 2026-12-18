@@ -119,8 +119,9 @@ to disable.
 
 `FAST_CACHE_WRITE_WORKERS`, `FAST_CACHE_GC_EVERY`, `FAST_CACHE_PARALLEL_SAVE`,
 `FAST_CACHE_PARALLEL_MIN_CHILDREN`, `FAST_CACHE_SYNC_READ`,
-`FAST_CACHE_SYNC_EXTRACT_LIMIT` and `FAST_CACHE_SOCKET_TIMEOUT_MS` expose
-lower-level tuning and keep their built-in defaults unless set.
+`FAST_CACHE_NATIVE_WALK`, `FAST_CACHE_SYNC_EXTRACT_LIMIT` and
+`FAST_CACHE_SOCKET_TIMEOUT_MS` expose lower-level tuning and keep their
+built-in defaults unless set.
 
 ## Documentation and benchmarks
 
