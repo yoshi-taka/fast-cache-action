@@ -101,7 +101,7 @@ export function downloadConcurrency(
     if (raw !== undefined) {
         return parseDownloadConcurrency(raw);
     }
-    return hostedLinuxRunner(env, platform) ? 4 : 1;
+    return hostedLinuxRunner(env, platform) ? 16 : 1;
 }
 
 /** The cache service hands out signed Azure Blob URLs; other hosts stay single. */
