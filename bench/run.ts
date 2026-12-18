@@ -35,6 +35,13 @@ function flag(name: string): boolean {
     return process.argv.includes(`--${name}`);
 }
 
+/** JS and native walk variants, alternating which one runs first per run. */
+function walkVariants(run: number, label: string): Array<[string, string]> {
+    const js: [string, string] = [`${label} (js walk)`, "0"];
+    const native: [string, string] = [`${label} (native walk)`, "1"];
+    return run % 2 === 0 ? [js, native] : [native, js];
+}
+
 const require = createRequire(import.meta.url);
 const host = require("./race/host.cjs") as {
     collectHost: (options?: { dir?: string }) => Record<string, unknown>;
@@ -49,6 +56,7 @@ const treeRoot = explicitTree ? path.resolve(explicitTree) : path.join(workdir, 
 const fixture = path.dirname(treeRoot);
 const treeName = path.basename(treeRoot);
 const method = arg("method", "zstd");
+const saveAb = flag("save-ab");
 
 async function runCommand(
     name: string,
@@ -151,7 +159,7 @@ async function prepare(): Promise<void> {
     const manifest = path.join(workdir, "manifest.txt");
     await writeFile(manifest, resolved.names.join("\n"));
     const refArchive = path.join(workdir, "upstream.tzst");
-    if (!(await Bun.file(refArchive).exists())) {
+    if (!saveAb && !(await Bun.file(refArchive).exists())) {
         console.log("creating upstream (tar + zstd) archive...");
         const result = await runCommand(
             "upstream-save",
@@ -212,10 +220,12 @@ async function main(): Promise<void> {
     const oursFlatArchive = path.join(workdir, `ours-flat.${method === "gzip" ? "tgz" : "tzst"}`);
     let framedArchive: boolean | undefined;
     const rawTar = path.join(workdir, "raw.tar");
-    await runCommand(
-        "raw-tar",
-        [process.execPath, "bench/worker.ts", "--mode", "tar-only", "--workspace", fixture, "--archive", rawTar, "--root", treeName, "--write"]
-    );
+    if (!saveAb) {
+        await runCommand(
+            "raw-tar",
+            [process.execPath, "bench/worker.ts", "--mode", "tar-only", "--workspace", fixture, "--archive", rawTar, "--root", treeName, "--write"]
+        );
+    }
     const results: RunResult[] = [];
     // Persist after every variant so one failure does not lose the others.
     const writeReport = async (): Promise<void> => {
@@ -253,46 +263,69 @@ async function main(): Promise<void> {
                 stderr: "pipe"
             });
             if (compiledWalk.exitCode === 0) {
-                await record(await collect("walk-native", await runCommand("walk-native", [nativeWalk, treeRoot])));
+                await record(await collect(
+                    "walk-native (C prototype)",
+                    await runCommand("walk-native (C prototype)", [nativeWalk, treeRoot])
+                ));
             } else {
                 const message = compiledWalk.stderr.toString().trim().split("\n").slice(-1)[0];
                 console.log(`walk-native skipped: ${message}`);
             }
+            const walkAbMetrics = path.join(workdir, "walk-ab.jsonl");
+            await writeFile(walkAbMetrics, "");
+            const walkAb = await runCommand(
+                "walk-ab (JS/native alternating)",
+                [
+                    process.execPath, "bench/worker.ts", "--mode", "walk-ab",
+                    "--workspace", fixture, "--archive", path.join(workdir, "unused"),
+                    "--root", treeName, "--rounds", "5"
+                ],
+                { env: { FAST_CACHE_METRICS_FILE: walkAbMetrics, FAST_CACHE_NATIVE_WALK: "1" }, run }
+            );
+            applyWorkerMetrics(walkAb, walkAbMetrics, await readFile(walkAbMetrics, "utf8"));
+            await record(await collect("walk-ab (JS/native alternating)", walkAb));
         }
         const oursOut = path.join(workdir, "ours-out");
         await removeTree(oursOut);
         await mkdir(oursOut, { recursive: true });
-        const oursMetrics = path.join(workdir, `ours-save-${run}.jsonl`);
-        await writeFile(oursMetrics, "");
-        const oursSave = await runCommand(
-            "save-ours",
-            [
-                process.execPath,
-                "bench/worker.ts",
-                "--mode",
-                "save-ours",
-                "--workspace",
-                fixture,
-                "--archive",
-                oursArchive,
-                "--root",
-                treeName,
-                "--method",
-                method
-            ],
-            { env: { FAST_CACHE_METRICS_FILE: oursMetrics }, run }
-        );
-        applyWorkerMetrics(oursSave, oursMetrics, await readFile(oursMetrics, "utf8"));
-        await record(await collect("save-ours", oursSave, oursArchive));
-        const tarOnlyMetrics = path.join(workdir, `tar-only-${run}.jsonl`);
-        await writeFile(tarOnlyMetrics, "");
-        const tarOnly = await runCommand(
-            "tar-only (walk+encode)",
-            [process.execPath, "bench/worker.ts", "--mode", "tar-only", "--workspace", fixture, "--archive", path.join(workdir, "raw.tar"), "--root", treeName],
-            { env: { FAST_CACHE_METRICS_FILE: tarOnlyMetrics }, run }
-        );
-        applyWorkerMetrics(tarOnly, tarOnlyMetrics, await readFile(tarOnlyMetrics, "utf8"));
-        await record(await collect("tar-only (walk+encode)", tarOnly));
+        for (const [label, native] of walkVariants(run, "save-ours")) {
+            const oursMetrics = path.join(workdir, `ours-save-${native}-${run}.jsonl`);
+            await writeFile(oursMetrics, "");
+            const oursSave = await runCommand(
+                label,
+                [
+                    process.execPath,
+                    "bench/worker.ts",
+                    "--mode",
+                    "save-ours",
+                    "--workspace",
+                    fixture,
+                    "--archive",
+                    oursArchive,
+                    "--root",
+                    treeName,
+                    "--method",
+                    method
+                ],
+                { env: { FAST_CACHE_METRICS_FILE: oursMetrics, FAST_CACHE_NATIVE_WALK: native }, run }
+            );
+            applyWorkerMetrics(oursSave, oursMetrics, await readFile(oursMetrics, "utf8"));
+            await record(await collect(label, oursSave, oursArchive));
+        }
+        for (const [label, native] of walkVariants(run, "tar-only (walk+encode)")) {
+            const tarOnlyMetrics = path.join(workdir, `tar-only-${native}-${run}.jsonl`);
+            await writeFile(tarOnlyMetrics, "");
+            const tarOnly = await runCommand(
+                label,
+                [process.execPath, "bench/worker.ts", "--mode", "tar-only", "--workspace", fixture, "--archive", path.join(workdir, "raw.tar"), "--root", treeName],
+                { env: { FAST_CACHE_METRICS_FILE: tarOnlyMetrics, FAST_CACHE_NATIVE_WALK: native }, run }
+            );
+            applyWorkerMetrics(tarOnly, tarOnlyMetrics, await readFile(tarOnlyMetrics, "utf8"));
+            await record(await collect(label, tarOnly));
+        }
+        if (saveAb) {
+            continue;
+        }
         const compressOnlyMetrics = path.join(workdir, `compress-only-${run}.jsonl`);
         await writeFile(compressOnlyMetrics, "");
         const compressOnly = await runCommand(

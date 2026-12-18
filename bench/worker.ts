@@ -19,6 +19,12 @@ import { feedFramedStream } from "../src/archive/framedRestore";
 import { compressIterable, createDecompressor, createSaveCompressor, waitForDrain } from "../src/archive/compression";
 import { TarExtractor } from "../src/archive/reader";
 import { resolvePaths } from "../src/archive/paths";
+import {
+    createNativeWalker,
+    decodeWalkBatch,
+    WALK_COUNTERS,
+    type NativeWalker
+} from "../src/archive/nativeWalk";
 import { openDownload } from "../src/cache/http";
 import { saveCache } from "../src/cache/save";
 import { CompressionMethod } from "../src/constants";
@@ -75,15 +81,40 @@ async function saveOurs(workspace: string, archive: string, method: CompressionM
     }
 }
 
-/** Directory traversal and metadata only, with the same sync fs calls as the writer. */
-async function walkOnly(workspace: string): Promise<void> {
-    const roots = (await resolvePaths([arg("root", "tree")], workspace)).roots;
+interface WalkSample {
+    ms: number;
+    entries: number;
+    bytes: number;
+    parts: Record<string, number>;
+}
+
+function median(values: number[]): number {
+    const sorted = [...values].sort((a, b) => a - b);
+    return sorted[Math.floor(sorted.length / 2)] ?? 0;
+}
+
+/** The same readdir/lstat recursion as the writer fallback, with a breakdown. */
+function measureJsWalk(roots: string[]): WalkSample {
     let entries = 0;
     let bytes = 0;
+    let readdirMs = 0;
+    let lstatMs = 0;
+    let sortMs = 0;
+    let joinMs = 0;
     const walk = (dir: string): void => {
-        for (const name of readdirSync(dir)) {
+        const listStart = performance.now();
+        const names = readdirSync(dir);
+        readdirMs += performance.now() - listStart;
+        const sortStart = performance.now();
+        names.sort();
+        sortMs += performance.now() - sortStart;
+        for (const name of names) {
+            const joinStart = performance.now();
             const item = path.join(dir, name);
+            joinMs += performance.now() - joinStart;
+            const statStart = performance.now();
             const info = lstatSync(item);
+            lstatMs += performance.now() - statStart;
             entries++;
             if (info.isDirectory()) {
                 walk(item);
@@ -92,6 +123,7 @@ async function walkOnly(workspace: string): Promise<void> {
             }
         }
     };
+    const start = performance.now();
     for (const root of roots) {
         const info = lstatSync(root);
         if (info.isDirectory()) {
@@ -100,8 +132,129 @@ async function walkOnly(workspace: string): Promise<void> {
             bytes += info.size;
         }
     }
-    metrics.setMeta("entries", entries);
-    metrics.setMeta("bytes", bytes);
+    return {
+        ms: performance.now() - start,
+        entries,
+        bytes,
+        parts: { readdirMs, lstatMs, sortMs, joinMs }
+    };
+}
+
+/** Walker + record decode, counting children like measureJsWalk. */
+function measureNativeWalk(native: NativeWalker, roots: string[]): WalkSample {
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    let entries = 0;
+    let bytes = 0;
+    let ffiMs = 0;
+    let decodeMs = 0;
+    const parts: Record<string, number> = {};
+    const start = performance.now();
+    for (const root of roots) {
+        const handle = native.symbols.walkOpen(root, true);
+        if (handle < 0) {
+            throw new Error(`native walk cannot open ${root} (${handle})`);
+        }
+        let first = true;
+        try {
+            for (;;) {
+                const callStart = performance.now();
+                const length = native.symbols.walkNext(handle, buffer, buffer.length);
+                ffiMs += performance.now() - callStart;
+                if (length === 0) {
+                    break;
+                }
+                if (length < 0) {
+                    throw new Error(`native walk failed (${length})`);
+                }
+                const decodeStart = performance.now();
+                const decoded = decodeWalkBatch(buffer, length);
+                decodeMs += performance.now() - decodeStart;
+                for (const entry of decoded) {
+                    if (first) {
+                        // The walker emits the root; the JS walk counts children
+                        // but still adds a file root's bytes.
+                        first = false;
+                        if (entry.kind === "file") bytes += entry.size;
+                        continue;
+                    }
+                    entries++;
+                    if (entry.kind === "file") bytes += entry.size;
+                }
+            }
+        } finally {
+            for (const [name, index] of Object.entries(WALK_COUNTERS)) {
+                parts[name] = (parts[name] ?? 0) + native.symbols.walkCounter(handle, index);
+            }
+            native.symbols.walkClose(handle);
+        }
+    }
+    parts["ffiMs"] = ffiMs;
+    parts["decodeMs"] = decodeMs;
+    return { ms: performance.now() - start, entries, bytes, parts };
+}
+
+function publishWalk(label: string, sample: WalkSample): void {
+    metrics.setMeta("entries", sample.entries);
+    metrics.setMeta("bytes", sample.bytes);
+    for (const [name, value] of Object.entries(sample.parts)) {
+        metrics.setMeta(`${label}.${name}`, value);
+    }
+}
+
+async function walkOnly(workspace: string): Promise<void> {
+    const roots = (await resolvePaths([arg("root", "tree")], workspace)).roots.sort();
+    publishWalk("jsWalk", measureJsWalk(roots));
+}
+
+async function walkNative(workspace: string): Promise<void> {
+    const native = createNativeWalker();
+    if (!native) {
+        throw new Error("native walker unavailable");
+    }
+    const roots = (await resolvePaths([arg("root", "tree")], workspace)).roots.sort();
+    publishWalk("nativeWalk", measureNativeWalk(native, roots));
+}
+
+/** Alternating JS/native walk samples in one process, medians in `walkAb`. */
+async function walkAb(workspace: string): Promise<void> {
+    const native = createNativeWalker();
+    if (!native) {
+        throw new Error("native walker unavailable");
+    }
+    const roots = (await resolvePaths([arg("root", "tree")], workspace)).roots.sort();
+    const rounds = parseInt(arg("rounds", "5"), 10);
+    // Warm both paths before the alternating samples.
+    measureJsWalk(roots);
+    measureNativeWalk(native, roots);
+    const js: WalkSample[] = [];
+    const nativeSamples: WalkSample[] = [];
+    for (let round = 0; round < rounds; round++) {
+        if (round % 2 === 0) {
+            js.push(measureJsWalk(roots));
+            nativeSamples.push(measureNativeWalk(native, roots));
+        } else {
+            nativeSamples.push(measureNativeWalk(native, roots));
+            js.push(measureJsWalk(roots));
+        }
+    }
+    const summarize = (samples: WalkSample[]) => {
+        const keys = new Set(samples.flatMap(sample => Object.keys(sample.parts)));
+        const parts: Record<string, number> = {};
+        for (const key of keys) {
+            parts[key] = median(samples.map(sample => sample.parts[key] ?? 0));
+        }
+        return {
+            ms: median(samples.map(sample => sample.ms)),
+            entries: median(samples.map(sample => sample.entries)),
+            bytes: median(samples.map(sample => sample.bytes)),
+            parts
+        };
+    };
+    metrics.setMeta("walkAb", {
+        rounds,
+        js: summarize(js),
+        native: summarize(nativeSamples)
+    });
 }
 
 /** Traversal plus reading every file's bytes into a reused buffer. */
@@ -399,6 +552,12 @@ try {
             break;
         case "walk-only":
             await walkOnly(workspace);
+            break;
+        case "walk-native":
+            await walkNative(workspace);
+            break;
+        case "walk-ab":
+            await walkAb(workspace);
             break;
         case "read-only":
             await readOnly(workspace);

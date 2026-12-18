@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { lstatSync, readdirSync, readlinkSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
     createNativeWalker,
@@ -35,7 +37,18 @@ interface ReferenceEntry {
 function referenceWalk(root: string): ReferenceEntry[] {
     const entries: ReferenceEntry[] = [];
     const visit = (absolute: string): void => {
-        const info = lstatSync(absolute);
+        let info;
+        try {
+            info = lstatSync(absolute);
+        } catch (error) {
+            // The JS writer skips entries that vanished or whose name could
+            // not be represented as a UTF-8 string.
+            const code = (error as NodeJS.ErrnoException).code;
+            if (code === "ENOENT" || code === "ENOTDIR") {
+                return;
+            }
+            throw error;
+        }
         const kind: ReferenceEntry["kind"] = info.isDirectory()
             ? "dir"
             : info.isFile()
@@ -141,6 +154,16 @@ test("native and JS walks produce byte-identical tar streams", async () => {
         const tree = path.join(workspace, "tree");
         // The second root overlaps the first: both walks must deduplicate.
         const roots = [tree, path.join(tree, "sub")];
+        // A name that is not valid UTF-8 cannot be addressed from JS. The JS
+        // walk lists it and fails to stat it; the native walk skips it.
+        try {
+            await writeFile(
+                Buffer.concat([Buffer.from(path.join(tree, "bad-")), Buffer.from([0xff]), Buffer.from(".txt")]),
+                "bad"
+            );
+        } catch {
+            // The filesystem may reject arbitrary bytes; the rest still runs.
+        }
         const collect = async (): Promise<Buffer> => {
             const chunks: Buffer[] = [];
             for await (const chunk of createIterativeTarStream({ workspace, roots })) {
@@ -156,6 +179,107 @@ test("native and JS walks produce byte-identical tar streams", async () => {
         }
         const native = await collect();
         expect(native.equals(fallback)).toBe(true);
+    } finally {
+        restore();
+    }
+});
+
+test("native walker handles deep trees and long paths", async () => {
+    const restore = captureEnv(["FAST_CACHE_NATIVE_WALK"]);
+    process.env["FAST_CACHE_NATIVE_WALK"] = "1";
+    try {
+        const workspace = await tempDir();
+        dirs.push(workspace);
+        const tree = path.join(workspace, "tree");
+        await mkdir(tree);
+        // Deep: 200 levels of short names.
+        let deep = tree;
+        for (let i = 0; i < 200; i++) {
+            deep = path.join(deep, `d${i % 10}`);
+            await mkdir(deep);
+        }
+        await writeFile(path.join(deep, "bottom.txt"), "bottom");
+        // Long: stay below the platform PATH_MAX (1024 on macOS).
+        const target = process.platform === "darwin" ? 900 : 3900;
+        let long = tree;
+        let index = 0;
+        while (long.length + 60 < target) {
+            long = path.join(long, `${index++}-`.padEnd(48, "x"));
+            await mkdir(long);
+        }
+        await writeFile(path.join(long, "leaf.txt"), "leaf");
+        const native = createNativeWalker();
+        if (!native) {
+            return;
+        }
+        expect(walkNative(tree, native).map(comparable)).toEqual(referenceWalk(tree));
+    } finally {
+        restore();
+    }
+});
+
+test("native walker survives a low file descriptor limit", async () => {
+    const restore = captureEnv(["FAST_CACHE_NATIVE_WALK"]);
+    process.env["FAST_CACHE_NATIVE_WALK"] = "1";
+    try {
+        const workspace = await tempDir();
+        dirs.push(workspace);
+        const tree = path.join(workspace, "tree");
+        await mkdir(tree);
+        // Keep the path under macOS PATH_MAX while going deeper than the
+        // descriptor limit, so the walker has to release and reopen frames.
+        let deep = tree;
+        for (let i = 0; i < 300; i++) {
+            deep = path.join(deep, `d${i % 10}`);
+            await mkdir(deep);
+        }
+        await writeFile(path.join(deep, "bottom.txt"), "bottom");
+        const native = createNativeWalker();
+        if (!native) {
+            return;
+        }
+        const expected = referenceWalk(tree).length;
+        const script = path.join(workspace, "walk-child.ts");
+        const modulePath = fileURLToPath(new URL("../src/archive/nativeWalk.ts", import.meta.url));
+        await writeFile(
+            script,
+            `import { createNativeWalker, decodeWalkBatch } from ${JSON.stringify(modulePath)};
+const native = createNativeWalker();
+if (!native) throw new Error("native walker unavailable");
+const buffer = Buffer.allocUnsafe(64 * 1024);
+const handle = native.symbols.walkOpen(process.argv[2], false);
+if (handle < 0) throw new Error("walkOpen " + handle);
+let entries = 0;
+for (;;) {
+    const bytes = native.symbols.walkNext(handle, buffer, buffer.length);
+    if (bytes === 0) break;
+    if (bytes < 0) throw new Error("walkNext " + bytes);
+    entries += decodeWalkBatch(buffer, bytes).length;
+}
+native.symbols.walkClose(handle);
+console.log(JSON.stringify({ entries }));
+`
+        );
+        const child = Bun.spawn(
+            [
+                "bash",
+                "-c",
+                `ulimit -n 128; exec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)} ${JSON.stringify(tree)}`
+            ],
+            {
+                env: { ...process.env, FAST_CACHE_NATIVE_WALK: "1" },
+                stdout: "pipe",
+                stderr: "pipe"
+            }
+        );
+        const [stdout, stderr, code] = await Promise.all([
+            new Response(child.stdout).text(),
+            new Response(child.stderr).text(),
+            child.exited
+        ]);
+        expect(stderr).toBe("");
+        expect(code).toBe(0);
+        expect((JSON.parse(stdout.trim()) as { entries: number }).entries).toBe(expected);
     } finally {
         restore();
     }

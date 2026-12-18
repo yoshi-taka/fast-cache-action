@@ -13,7 +13,23 @@ import walkSource from "./walk-native.c" with { type: "text" };
 
 const requireModule = createRequire(import.meta.url);
 
-export const WALK_RECORD_HEADER = 56;
+export const WALK_RECORD_HEADER = 64;
+
+/** walkCounter indices, mirrored from walk-native.c. */
+export const WALK_COUNTERS = {
+    getdentsNs: 0,
+    statNs: 1,
+    sortNs: 2,
+    pathNs: 3,
+    openNs: 4,
+    readlinkNs: 5,
+    getdentsCalls: 6,
+    statCalls: 7,
+    openCalls: 8,
+    closeCalls: 9,
+    readlinkCalls: 10,
+    records: 11
+} as const;
 
 export type WalkKind = "dir" | "file" | "symlink" | "other" | "error";
 
@@ -37,17 +53,19 @@ export interface NativeWalkEntry {
 
 export interface NativeWalker {
     symbols: {
-        walkOpen(root: string): number;
+        walkOpen(root: string, timing?: boolean): number;
         walkNext(handle: number, buffer: Buffer, capacity: number): number;
         walkClose(handle: number): void;
+        walkCounter(handle: number, index: number): number;
     };
 }
 
 interface RawWalker {
     symbols: {
-        walkOpen(root: Buffer): number;
+        walkOpen(root: Buffer, flags: number): number;
         walkNext(handle: number, buffer: Buffer, capacity: number): number;
         walkClose(handle: number): void;
+        walkCounter(handle: number, index: number): bigint;
     };
 }
 
@@ -94,16 +112,19 @@ export function createNativeWalker(): NativeWalker | undefined {
             symbols: {
                 // A JS string is not accepted for a cstring argument on every
                 // Bun version, so the root is passed as an explicit buffer.
-                walkOpen: { args: ["ptr"], returns: "i32" },
+                walkOpen: { args: ["ptr", "i32"], returns: "i32" },
                 walkNext: { args: ["i32", "ptr", "i32"], returns: "i32" },
-                walkClose: { args: ["i32"], returns: "void" }
+                walkClose: { args: ["i32"], returns: "void" },
+                walkCounter: { args: ["i32", "i32"], returns: "u64" }
             }
         });
         cached = {
             symbols: {
-                walkOpen: root => raw.symbols.walkOpen(Buffer.from(`${root}\0`)),
+                walkOpen: (root, timing) =>
+                    raw.symbols.walkOpen(Buffer.from(`${root}\0`), timing ? 1 : 0),
                 walkNext: raw.symbols.walkNext,
-                walkClose: raw.symbols.walkClose
+                walkClose: raw.symbols.walkClose,
+                walkCounter: (handle, index) => Number(raw.symbols.walkCounter(handle, index))
             }
         };
         return cached;
@@ -123,20 +144,20 @@ export function decodeWalkBatch(buffer: Buffer, length: number): NativeWalkEntry
     let offset = 0;
     while (offset + WALK_RECORD_HEADER <= length) {
         const kindCode = view.getUint8(offset);
-        const nameLen = view.getUint16(offset + 2, true);
-        const mode = view.getUint32(offset + 4, true);
-        const uid = view.getUint32(offset + 8, true);
-        const gid = view.getUint32(offset + 12, true);
-        const nlink = view.getUint32(offset + 16, true);
-        const linkLen = view.getUint32(offset + 20, true);
-        const size = view.getUint32(offset + 28, true) * 0x100000000 +
-            view.getUint32(offset + 24, true);
-        const ino = view.getUint32(offset + 36, true) * 0x100000000 +
-            view.getUint32(offset + 32, true);
-        const dev = view.getUint32(offset + 44, true) * 0x100000000 +
-            view.getUint32(offset + 40, true);
-        const mtime = view.getInt32(offset + 52, true) * 0x100000000 +
-            view.getUint32(offset + 48, true);
+        const nameLen = view.getUint32(offset + 4, true);
+        const mode = view.getUint32(offset + 8, true);
+        const uid = view.getUint32(offset + 12, true);
+        const gid = view.getUint32(offset + 16, true);
+        const nlink = view.getUint32(offset + 20, true);
+        const linkLen = view.getUint32(offset + 24, true);
+        const size = view.getUint32(offset + 32, true) * 0x100000000 +
+            view.getUint32(offset + 28, true);
+        const ino = view.getUint32(offset + 40, true) * 0x100000000 +
+            view.getUint32(offset + 36, true);
+        const dev = view.getUint32(offset + 48, true) * 0x100000000 +
+            view.getUint32(offset + 44, true);
+        const mtime = view.getInt32(offset + 56, true) * 0x100000000 +
+            view.getUint32(offset + 52, true);
         const nameStart = offset + WALK_RECORD_HEADER;
         const linkStart = nameStart + nameLen + 1;
         const end = linkStart + linkLen + 1;

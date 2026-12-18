@@ -21,7 +21,7 @@ import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 
 import * as metrics from "../metrics";
-import { createNativeWalker, decodeWalkBatch } from "./nativeWalk";
+import { createNativeWalker, decodeWalkBatch, WALK_COUNTERS } from "./nativeWalk";
 import { BLOCK_SIZE, encodeEntry, encodeHeaderInto, needsPax, TAR_END, type TarEntry } from "./tar";
 
 export interface TarCreateOptions {
@@ -258,6 +258,10 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
     };
     const gcEvery = Math.max(0, parseInt(process.env["FAST_CACHE_GC_EVERY"] ?? "0", 10));
     let completedFiles = 0;
+    // The breakdown is only collected when metrics are enabled (benchmarks).
+    const timing = metrics.metricsEnabled();
+    let saveReadMs = 0;
+    let saveLargeReadMs = 0;
 
     // Common small records share zero-filled padding and one generator yield.
     const slabSize = 256 * 1024;
@@ -322,8 +326,14 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
 
     async function* streamLarge(absolute: string, size: number): AsyncGenerator<Uint8Array> {
         const stream = fileStream(absolute);
+        const iterator = stream[Symbol.asyncIterator]();
         let remaining = size;
-        for await (const chunk of stream) {
+        for (;;) {
+            const waitStart = timing ? performance.now() : 0;
+            const next = await iterator.next();
+            if (timing) saveLargeReadMs += performance.now() - waitStart;
+            if (next.done) break;
+            const chunk = next.value;
             signal?.throwIfAborted();
             const take = Math.min(chunk.length, remaining);
             if (take > 0) {
@@ -501,6 +511,7 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
             if (size) {
                 // The walk already supplied the size. Read directly into the
                 // slab, leaving zeros if the file shrank after lstat.
+                const readStart = timing ? performance.now() : 0;
                 const fd = openSync(key, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
                 try {
                     let offset = 0;
@@ -512,6 +523,7 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
                 } finally {
                     closeSync(fd);
                 }
+                if (timing) saveReadMs += performance.now() - readStart;
             }
             used += padded;
         } else {
@@ -531,6 +543,10 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
     const start = performance.now();
     const native = createNativeWalker();
     metrics.setMeta("nativeWalk", native !== undefined);
+    let ffiMs = 0;
+    let decodeMs = 0;
+    const nativeTotals: Record<string, number> = {};
+    const counterIndexes = Object.entries(WALK_COUNTERS);
     if (native) {
         const buffer = Buffer.allocUnsafe(64 * 1024);
         for (const root of [...roots].sort()) {
@@ -541,7 +557,7 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
                 }
                 visitedPaths.add(root);
             }
-            const handle = native.symbols.walkOpen(root);
+            const handle = native.symbols.walkOpen(root, timing);
             if (handle < 0) {
                 // A root that disappeared or changed type is skipped, as the
                 // lstat path does.
@@ -552,14 +568,19 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
             }
             try {
                 for (;;) {
+                    const callStart = timing ? performance.now() : 0;
                     const bytes = native.symbols.walkNext(handle, buffer, buffer.length);
+                    if (timing) ffiMs += performance.now() - callStart;
                     if (bytes === 0) {
                         break;
                     }
                     if (bytes < 0) {
                         throw walkError(bytes, root);
                     }
-                    for (const entry of decodeWalkBatch(buffer, bytes)) {
+                    const decodeStart = timing ? performance.now() : 0;
+                    const decoded = decodeWalkBatch(buffer, bytes);
+                    if (timing) decodeMs += performance.now() - decodeStart;
+                    for (const entry of decoded) {
                         signal?.throwIfAborted();
                         if (entry.kind === "error") {
                             throw walkError(-entry.errno, entry.path);
@@ -577,6 +598,12 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
                     }
                 }
             } finally {
+                if (timing) {
+                    for (const [name, index] of counterIndexes) {
+                        nativeTotals[name] = (nativeTotals[name] ?? 0) +
+                            native.symbols.walkCounter(handle, index);
+                    }
+                }
                 native.symbols.walkClose(handle);
             }
         }
@@ -637,6 +664,15 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
             for (let i = children.length - 1; i >= 0; i--) {
                 stack.push(path.sep === "/" && key !== "/" ? `${key}/${children[i]}` : path.join(key, children[i]));
             }
+        }
+    }
+    if (timing) {
+        metrics.setMeta("nativeWalkFfiMs", ffiMs);
+        metrics.setMeta("nativeWalkDecodeMs", decodeMs);
+        metrics.setMeta("saveReadMs", saveReadMs);
+        metrics.setMeta("saveLargeReadMs", saveLargeReadMs);
+        for (const [name, value] of Object.entries(nativeTotals)) {
+            metrics.setMeta(`nativeWalk.${name}`, value);
         }
     }
     if (used) yield slab.subarray(0, used);

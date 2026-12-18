@@ -13,10 +13,10 @@
 // everywhere, and is only selected when explicitly requested.
 //
 // Record layout, little-endian, mirrored by nativeWalk.ts:
-//   u8 kind, u8 reserved, u16 nameLen,
+//   u8 kind, u8 flags, u16 reserved, u32 nameLen,
 //   u32 mode, u32 uid, u32 gid, u32 nlink, u32 linkLen,
 //   u32 sizeLo, u32 sizeHi, u32 inoLo, u32 inoHi,
-//   u32 devLo, u32 devHi, u32 mtimeLo, u32 mtimeHi,
+//   u32 devLo, u32 devHi, u32 mtimeLo, u32 mtimeHi, u32 reserved,
 //   name NUL, link NUL
 // kind: 0 directory, 1 regular file, 2 symlink, 3 other, 255 error.
 // An error record stores the errno in the mode field and the path in name.
@@ -35,6 +35,7 @@ extern long readlinkat(int, const char *, char *, unsigned long);
 extern long syscall(long, ...);
 extern int *__errno_location(void);
 extern void qsort(void *, unsigned long, unsigned long, int (*)(const void *, const void *));
+extern int clock_gettime(int, void *);
 #define AT_FDCWD (-100)
 #define AT_SYMLINK_NOFOLLOW 0x100
 #define O_RDONLY 0
@@ -48,6 +49,7 @@ extern void qsort(void *, unsigned long, unsigned long, int (*)(const void *, co
 #define EACCES 13
 #define ENOTDIR 20
 #define EMFILE 24
+#define ENFILE 23
 #define ENAMETOOLONG 36
 #define ELOOP 40
 #define ENOBUFS 105
@@ -59,12 +61,13 @@ extern void qsort(void *, unsigned long, unsigned long, int (*)(const void *, co
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #define lastError() (errno)
 #endif
 
 enum {
-    RECORD_HEADER = 56,
+    RECORD_HEADER = 64,
     KIND_DIR = 0,
     KIND_FILE = 1,
     KIND_LINK = 2,
@@ -73,7 +76,21 @@ enum {
     SYS_GETDENTS64 = 217,
     MAX_RECORDS = 256,
     MAX_SLOTS = 4,
-    MAX_LINK = 65536
+    MAX_LINK = 65536,
+    // walkCounter indices. Timing counters are nanoseconds; the rest are calls.
+    COUNTER_GETDENTS_NS = 0,
+    COUNTER_STAT_NS = 1,
+    COUNTER_SORT_NS = 2,
+    COUNTER_PATH_NS = 3,
+    COUNTER_OPEN_NS = 4,
+    COUNTER_READLINK_NS = 5,
+    COUNTER_GETDENTS_CALLS = 6,
+    COUNTER_STAT_CALLS = 7,
+    COUNTER_OPEN_CALLS = 8,
+    COUNTER_CLOSE_CALLS = 9,
+    COUNTER_READLINK_CALLS = 10,
+    COUNTER_RECORDS = 11,
+    COUNTER_COUNT = 12
 };
 
 #define S_IFMT_ 0170000
@@ -113,9 +130,13 @@ typedef struct {
     int rootPending;
     int pendingError;
     char *pendingPath;
+    int timing;
+    unsigned long long counters[COUNTER_COUNT];
 } Walker;
 
 static Walker *walkers[MAX_SLOTS];
+
+static int releaseFrameFd(Walker *walker, unsigned exclude);
 
 #if defined(__linux__)
 // x86-64 Linux stat layout written by fstatat. Field offsets are part of the
@@ -154,6 +175,31 @@ static unsigned strLen(const char *text) {
     unsigned length = 0;
     while (text[length]) length++;
     return length;
+}
+
+// Nanosecond clock for the optional walk breakdown. Timing is off unless the
+// caller asks for it, so production walks pay no clock calls.
+static unsigned long long nowNs(void) {
+#if defined(__linux__)
+    struct {
+        long seconds;
+        long nanoseconds;
+    } stamp;
+    clock_gettime(1, &stamp); // CLOCK_MONOTONIC
+    return (unsigned long long)stamp.seconds * 1000000000ULL + (unsigned long long)stamp.nanoseconds;
+#else
+    struct timespec stamp;
+    clock_gettime(CLOCK_MONOTONIC, &stamp);
+    return (unsigned long long)stamp.tv_sec * 1000000000ULL + (unsigned long long)stamp.tv_nsec;
+#endif
+}
+
+static unsigned long long timeStart(Walker *walker) {
+    return walker->timing ? nowNs() : 0;
+}
+
+static void timeAdd(Walker *walker, int counter, unsigned long long start) {
+    if (walker->timing) walker->counters[counter] += nowNs() - start;
 }
 
 static char *dupString(const char *text) {
@@ -285,7 +331,7 @@ static int validUtf8(const char *text) {
 }
 
 // Collect NUL-terminated child names, excluding "." and "..".
-static int collectNames(int fd, char **outBlob, unsigned *outCount) {
+static int collectNames(Walker *walker, int fd, char **outBlob, unsigned *outCount) {
     char *blob = 0;
     unsigned length = 0;
     unsigned capacity = 0;
@@ -293,7 +339,10 @@ static int collectNames(int fd, char **outBlob, unsigned *outCount) {
 #if defined(__linux__)
     char buffer[64 * 1024];
     for (;;) {
+        unsigned long long started = timeStart(walker);
         long bytes = syscall(SYS_GETDENTS64, fd, buffer, (unsigned long)sizeof(buffer));
+        timeAdd(walker, COUNTER_GETDENTS_NS, started);
+        if (walker->timing) walker->counters[COUNTER_GETDENTS_CALLS]++;
         if (bytes < 0) {
             int error = lastError();
             if (error == EINTR) continue;
@@ -318,8 +367,17 @@ static int collectNames(int fd, char **outBlob, unsigned *outCount) {
         }
     }
 #else
+    unsigned long long started = timeStart(walker);
+    if (walker->timing) walker->counters[COUNTER_GETDENTS_CALLS]++;
     int copy = dup(fd);
-    if (copy < 0) return -errno;
+    if (copy < 0) {
+        int error = errno;
+        if ((error == EMFILE || error == ENFILE) &&
+            releaseFrameFd(walker, walker->depth - 1)) {
+            copy = dup(fd);
+        }
+        if (copy < 0) return -errno;
+    }
     DIR *dir = fdopendir(copy);
     if (!dir) {
         close(copy);
@@ -337,6 +395,7 @@ static int collectNames(int fd, char **outBlob, unsigned *outCount) {
         count++;
     }
     closedir(dir);
+    timeAdd(walker, COUNTER_GETDENTS_NS, started);
 #endif
     *outBlob = blob;
     *outCount = count;
@@ -425,7 +484,10 @@ static int compareNames(const void *left, const void *right) {
 
 static void popFrame(Walker *walker) {
     Frame *frame = &walker->frames[--walker->depth];
-    if (frame->fd >= 0) close(frame->fd);
+    if (frame->fd >= 0) {
+        close(frame->fd);
+        if (walker->timing) walker->counters[COUNTER_CLOSE_CALLS]++;
+    }
     free(frame->blob);
     free(frame->names);
     frame->fd = -1;
@@ -462,7 +524,7 @@ static int loadFrame(Walker *walker, Frame *frame) {
     frame->loaded = 1;
     char *blob = 0;
     unsigned count = 0;
-    int status = collectNames(frame->fd, &blob, &count);
+    int status = collectNames(walker, frame->fd, &blob, &count);
     if (status < 0) {
         int error = -status;
         if (!skipError(error)) {
@@ -483,7 +545,9 @@ static int loadFrame(Walker *walker, Frame *frame) {
             names[i] = at;
             at += strLen(at) + 1;
         }
+        unsigned long long started = timeStart(walker);
         qsort(names, count, sizeof(char *), compareNames);
+        timeAdd(walker, COUNTER_SORT_NS, started);
     }
     frame->blob = blob;
     frame->names = names;
@@ -544,18 +608,20 @@ static int emitEntry(
         isLink(info->mode) ? KIND_LINK : KIND_OTHER;
     out[0] = (char)kind;
     out[1] = 0;
-    out[2] = (char)(pathLen & 0xff);
-    out[3] = (char)((pathLen >> 8) & 0xff);
-    put32(out + 4, info->mode);
-    put32(out + 8, info->uid);
-    put32(out + 12, info->gid);
-    put32(out + 16, (unsigned)info->nlink);
-    put32(out + 20, linkLen);
-    put64(out + 24, info->size);
-    put64(out + 32, info->ino);
-    put64(out + 40, info->dev);
-    put32(out + 48, (unsigned)info->mtime);
-    put32(out + 52, (unsigned)((unsigned long long)info->mtime >> 32));
+    out[2] = 0;
+    out[3] = 0;
+    put32(out + 4, pathLen);
+    put32(out + 8, info->mode);
+    put32(out + 12, info->uid);
+    put32(out + 16, info->gid);
+    put32(out + 20, (unsigned)info->nlink);
+    put32(out + 24, linkLen);
+    put64(out + 28, info->size);
+    put64(out + 36, info->ino);
+    put64(out + 44, info->dev);
+    put32(out + 52, (unsigned)info->mtime);
+    put32(out + 56, (unsigned)((unsigned long long)info->mtime >> 32));
+    put32(out + 60, 0);
     char *at = out + RECORD_HEADER;
     for (unsigned i = 0; i < pathLen; i++) *at++ = path[i];
     *at++ = 0;
@@ -570,18 +636,20 @@ static int emitError(char *out, int capacity, const char *path, int error) {
     if (need > (unsigned)capacity) return -ENOBUFS;
     out[0] = (char)KIND_ERROR;
     out[1] = 0;
-    out[2] = (char)(pathLen & 0xff);
-    out[3] = (char)((pathLen >> 8) & 0xff);
-    put32(out + 4, (unsigned)error);
-    put32(out + 8, 0);
+    out[2] = 0;
+    out[3] = 0;
+    put32(out + 4, pathLen);
+    put32(out + 8, (unsigned)error);
     put32(out + 12, 0);
     put32(out + 16, 0);
     put32(out + 20, 0);
-    put64(out + 24, 0);
-    put64(out + 32, 0);
-    put64(out + 40, 0);
-    put32(out + 48, 0);
+    put32(out + 24, 0);
+    put64(out + 28, 0);
+    put64(out + 36, 0);
+    put64(out + 44, 0);
     put32(out + 52, 0);
+    put32(out + 56, 0);
+    put32(out + 60, 0);
     char *at = out + RECORD_HEADER;
     for (unsigned i = 0; i < pathLen; i++) *at++ = path[i];
     *at++ = 0;
@@ -594,7 +662,7 @@ static Walker *getWalker(int handle) {
     return walkers[handle];
 }
 
-int walkOpen(const char *root) {
+int walkOpen(const char *root, int flags) {
     int slot = -1;
     for (int i = 0; i < MAX_SLOTS; i++) {
         if (!walkers[i]) {
@@ -614,6 +682,8 @@ int walkOpen(const char *root) {
     walker->rootPending = 0;
     walker->pendingError = 0;
     walker->pendingPath = 0;
+    walker->timing = flags & 1;
+    for (int i = 0; i < COUNTER_COUNT; i++) walker->counters[i] = 0;
 
     unsigned length = strLen(root);
     while (length > 1 && root[length - 1] == '/') length--;
@@ -627,7 +697,10 @@ int walkOpen(const char *root) {
     walker->pathLen = length;
     walker->pathCap = length + 1;
 
+    unsigned long long started = timeStart(walker);
     int status = statEntry(AT_FDCWD, walker->path, &walker->rootStat);
+    timeAdd(walker, COUNTER_STAT_NS, started);
+    if (walker->timing) walker->counters[COUNTER_STAT_CALLS]++;
     if (status < 0) {
         free(walker->path);
         free(walker);
@@ -635,7 +708,10 @@ int walkOpen(const char *root) {
     }
     walker->rootPending = 1;
     if (isDir(walker->rootStat.mode)) {
+        started = timeStart(walker);
         int fd = openDirectory(walker->path);
+        timeAdd(walker, COUNTER_OPEN_NS, started);
+        if (walker->timing) walker->counters[COUNTER_OPEN_CALLS]++;
         if (fd >= 0) {
             if (pushFrame(walker, fd, walker->pathLen) < 0) {
                 close(fd);
@@ -655,6 +731,57 @@ int walkOpen(const char *root) {
     return slot;
 }
 
+// A frame's descriptor can be released under a low RLIMIT_NOFILE and reopened
+// when the frame becomes current again: the directory entries are already in
+// memory, so only the descriptor is lost.
+static int releaseFrameFd(Walker *walker, unsigned exclude) {
+    for (unsigned i = 0; i < walker->depth; i++) {
+        if (i == exclude) continue;
+        Frame *candidate = &walker->frames[i];
+        if (candidate->fd >= 0 && candidate->loaded) {
+            close(candidate->fd);
+            if (walker->timing) walker->counters[COUNTER_CLOSE_CALLS]++;
+            candidate->fd = -1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int ensureFrameFd(Walker *walker, Frame *frame) {
+    if (frame->fd >= 0) return 0;
+    unsigned self = walker->depth - 1;
+    for (;;) {
+        unsigned long long started = timeStart(walker);
+        int fd = openDirectory(walker->path);
+        timeAdd(walker, COUNTER_OPEN_NS, started);
+        if (walker->timing) walker->counters[COUNTER_OPEN_CALLS]++;
+        if (fd >= 0) {
+            frame->fd = fd;
+            return 0;
+        }
+        int error = lastError();
+        if ((error != EMFILE && error != ENFILE) || !releaseFrameFd(walker, self)) {
+            return -error;
+        }
+    }
+}
+
+static int openChildWithFallback(Walker *walker, int parent, const char *name) {
+    unsigned self = walker->depth - 1;
+    for (;;) {
+        unsigned long long started = timeStart(walker);
+        int fd = openChildDirectory(parent, name);
+        timeAdd(walker, COUNTER_OPEN_NS, started);
+        if (walker->timing) walker->counters[COUNTER_OPEN_CALLS]++;
+        if (fd >= 0) return fd;
+        int error = lastError();
+        if ((error != EMFILE && error != ENFILE) || !releaseFrameFd(walker, self)) {
+            return fd;
+        }
+    }
+}
+
 int walkNext(int handle, char *out, int capacity) {
     Walker *walker = getWalker(handle);
     if (!walker || capacity < 0 || (capacity > 0 && !out)) return -EINVAL;
@@ -670,6 +797,7 @@ int walkNext(int handle, char *out, int capacity) {
             }
             used += need;
             records++;
+            if (walker->timing) walker->counters[COUNTER_RECORDS]++;
             free(walker->pendingPath);
             walker->pendingPath = 0;
             walker->pendingError = 0;
@@ -680,7 +808,10 @@ int walkNext(int handle, char *out, int capacity) {
             unsigned linkLen = 0;
             int error = 0;
             if (isLink(walker->rootStat.mode)) {
+                unsigned long long started = timeStart(walker);
                 error = -readLink(AT_FDCWD, walker->path, walker->rootStat.size, &link, &linkLen);
+                timeAdd(walker, COUNTER_READLINK_NS, started);
+                if (walker->timing) walker->counters[COUNTER_READLINK_CALLS]++;
             }
             int need = error
                 ? emitError(out + used, capacity - used, walker->path, error)
@@ -689,12 +820,23 @@ int walkNext(int handle, char *out, int capacity) {
             if (need < 0) return used ? used : need;
             used += need;
             records++;
+            if (walker->timing) walker->counters[COUNTER_RECORDS]++;
             walker->rootPending = 0;
             continue;
         }
         if (walker->depth == 0) break;
         unsigned top = walker->depth - 1;
         Frame *frame = &walker->frames[top];
+        int ensured = ensureFrameFd(walker, frame);
+        if (ensured < 0) {
+            int error = -ensured;
+            if (!skipError(error)) {
+                walker->pendingError = error;
+                walker->pendingPath = dupString(walker->path);
+            }
+            popFrame(walker);
+            continue;
+        }
         if (!frame->loaded) {
             if (loadFrame(walker, frame) < 0) return used ? used : -ENOMEM;
             continue;
@@ -705,9 +847,15 @@ int walkNext(int handle, char *out, int capacity) {
         }
         const char *name = frame->names[frame->index];
         unsigned parentLen = walker->pathLen;
-        if (appendPath(walker, name) < 0) return used ? used : -ENOMEM;
+        unsigned long long started = timeStart(walker);
+        int appended = appendPath(walker, name);
+        timeAdd(walker, COUNTER_PATH_NS, started);
+        if (appended < 0) return used ? used : -ENOMEM;
         EntryStat info;
+        started = timeStart(walker);
         int status = statEntry(frame->fd, name, &info);
+        timeAdd(walker, COUNTER_STAT_NS, started);
+        if (walker->timing) walker->counters[COUNTER_STAT_CALLS]++;
         if (status < 0) {
             int error = -status;
             if (error == ENOENT || error == ENOTDIR) {
@@ -722,6 +870,7 @@ int walkNext(int handle, char *out, int capacity) {
             }
             used += need;
             records++;
+            if (walker->timing) walker->counters[COUNTER_RECORDS]++;
             restorePath(walker, parentLen);
             frame->index++;
             continue;
@@ -729,7 +878,10 @@ int walkNext(int handle, char *out, int capacity) {
         char *link = 0;
         unsigned linkLen = 0;
         if (isLink(info.mode)) {
+            started = timeStart(walker);
             int linkStatus = readLink(frame->fd, name, info.size, &link, &linkLen);
+            timeAdd(walker, COUNTER_READLINK_NS, started);
+            if (walker->timing) walker->counters[COUNTER_READLINK_CALLS]++;
             if (linkStatus < 0) {
                 int need = emitError(out + used, capacity - used, walker->path, -linkStatus);
                 if (need < 0) {
@@ -738,6 +890,7 @@ int walkNext(int handle, char *out, int capacity) {
                 }
                 used += need;
                 records++;
+                if (walker->timing) walker->counters[COUNTER_RECORDS]++;
                 restorePath(walker, parentLen);
                 frame->index++;
                 continue;
@@ -751,9 +904,10 @@ int walkNext(int handle, char *out, int capacity) {
         }
         used += need;
         records++;
+        if (walker->timing) walker->counters[COUNTER_RECORDS]++;
         frame->index++;
         if (isDir(info.mode)) {
-            int fd = openChildDirectory(frame->fd, name);
+            int fd = openChildWithFallback(walker, frame->fd, name);
             if (fd >= 0) {
                 if (pushFrame(walker, fd, parentLen) < 0) {
                     close(fd);
@@ -775,12 +929,21 @@ int walkNext(int handle, char *out, int capacity) {
     return used;
 }
 
+unsigned long long walkCounter(int handle, int index) {
+    Walker *walker = getWalker(handle);
+    if (!walker || index < 0 || index >= COUNTER_COUNT) return 0;
+    return walker->counters[index];
+}
+
 void walkClose(int handle) {
     Walker *walker = getWalker(handle);
     if (!walker) return;
     for (unsigned i = 0; i < walker->depth; i++) {
         Frame *frame = &walker->frames[i];
-        if (frame->fd >= 0) close(frame->fd);
+        if (frame->fd >= 0) {
+            close(frame->fd);
+            if (walker->timing) walker->counters[COUNTER_CLOSE_CALLS]++;
+        }
         free(frame->blob);
         free(frame->names);
     }

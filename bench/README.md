@@ -12,6 +12,12 @@ bun run bench -- --workdir /tmp/fast-cache-bench --files 300000 --runs 3 --stric
 bun run bench -- --workdir /tmp/real-bench --tree ~/go/pkg/mod --runs 2
 ```
 
+`--save-ab` runs only the save side and pairs the JS walk with the native
+walker, alternating which one goes first on each run. It records `walk-ab`
+(medians of alternating in-process walk samples, including the C counter
+breakdown), plus `tar-only` and `save-ours` for each walker. `FAST_CACHE_NATIVE_WALK=0`
+disables the native walk; `1` forces the portable branch on non-Linux hosts.
+
 Each measured process is isolated. `results.json` contains per-run wall time,
 CPU time, peak RSS, archive size and phase metrics:
 
