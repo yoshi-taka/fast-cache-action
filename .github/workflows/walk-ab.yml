@@ -18,6 +18,8 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test
       - name: Save A/B benchmark (300k)
         run: |
           WORK="$RUNNER_TEMP/walk-ab"
