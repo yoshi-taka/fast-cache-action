@@ -1267,6 +1267,10 @@ export interface FragmentSidecar {
     zstdMemory?: number;
     /** Whether the fragment compressed inside its native walker. */
     nativeCompress?: boolean;
+    /** CPU spent in the fragment process (walk, compression, spool write). */
+    cpuUserMs?: number;
+    cpuSystemMs?: number;
+    wallMs?: number;
 }
 
 /** Emit each shared inode once before its links, even across fragment boundaries. */

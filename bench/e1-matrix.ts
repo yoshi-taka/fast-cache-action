@@ -31,17 +31,26 @@ const MiB = 1024 * 1024;
 interface Config {
     name: string;
     frames: number;
+    /** Fragment children compressing at once; 0 means all frames. */
+    concurrent: number;
     workers: number;
 }
 
 const CONFIGS: Config[] = [
-    { name: "E1-baseline", frames: 1, workers: 0 },
-    { name: "A", frames: 1, workers: 4 },
-    { name: "B", frames: 1, workers: 8 },
-    { name: "C", frames: 2, workers: 0 },
-    { name: "D", frames: 4, workers: 0 },
-    { name: "E", frames: 2, workers: 2 },
-    { name: "F", frames: 4, workers: 2 }
+    { name: "E1-baseline", frames: 1, concurrent: 1, workers: 0 },
+    { name: "A", frames: 1, concurrent: 1, workers: 4 },
+    { name: "B", frames: 1, concurrent: 1, workers: 8 },
+    { name: "C", frames: 2, concurrent: 2, workers: 0 },
+    { name: "D", frames: 4, concurrent: 4, workers: 0 },
+    { name: "E", frames: 2, concurrent: 2, workers: 2 },
+    { name: "F", frames: 4, concurrent: 4, workers: 2 },
+    // Frames x concurrent x zstd workers. G repeats D on purpose: under the
+    // three-way notation D is 4 frames x 4 concurrent x 0 workers.
+    { name: "G", frames: 4, concurrent: 4, workers: 0 },
+    { name: "H", frames: 8, concurrent: 4, workers: 0 },
+    { name: "I", frames: 16, concurrent: 4, workers: 0 },
+    { name: "J", frames: 8, concurrent: 2, workers: 0 },
+    { name: "K", frames: 8, concurrent: 4, workers: 2 }
 ];
 
 interface MetricsLine {
@@ -95,6 +104,7 @@ async function saveMode(): Promise<void> {
     const metricsFile = path.resolve(arg("metrics"));
     const blocksDir = path.resolve(arg("blocks"));
     const frames = parseInt(arg("frames", "1"), 10);
+    const concurrent = parseInt(arg("concurrent", "0"), 10);
     const workers = parseInt(arg("workers", "0"), 10);
 
     await rm(blocksDir, { recursive: true, force: true });
@@ -108,6 +118,8 @@ async function saveMode(): Promise<void> {
     process.env["FAST_CACHE_ZSTD_WORKERS"] = String(workers);
     process.env["FAST_CACHE_PARALLEL_SAVE"] = frames === 1 ? "0" : "1";
     process.env["FAST_CACHE_PARALLEL_WORKERS"] = String(frames);
+    process.env["FAST_CACHE_FRAGMENT_CONCURRENCY"] =
+        String(concurrent > 0 ? concurrent : frames);
     // The etcd module cache has 31 top-level children, below the production
     // minimum of 64. Lower it so the 2- and 4-frame configurations really run.
     process.env["FAST_CACHE_PARALLEL_MIN_CHILDREN"] = "2";
@@ -245,10 +257,17 @@ async function driver(): Promise<void> {
     const expected = await treeManifest(tree);
     const rows: string[] = [];
     const results: Record<string, unknown>[] = [];
-    const configs = flag("reverse") ? [...CONFIGS].reverse() : CONFIGS;
+    const filter = arg("configs");
+    const selected = filter
+        ? CONFIGS.filter(config => filter.split(",").includes(config.name))
+        : CONFIGS;
+    if (selected.length === 0) {
+        throw new Error(`no configuration matches --configs ${filter}`);
+    }
+    const configs = flag("reverse") ? [...selected].reverse() : selected;
 
     for (const config of configs) {
-        const tag = `${config.name}-${config.frames}x${config.workers}`;
+        const tag = `${config.name}-${config.frames}x${config.concurrent}x${config.workers}`;
         const archive = path.join(workdir, `${tag}.zst`);
         const metricsFile = path.join(workdir, `${tag}.jsonl`);
         const blocks = path.join(workdir, `${tag}-blocks`);
@@ -276,6 +295,8 @@ async function driver(): Promise<void> {
             blocks,
             "--frames",
             String(config.frames),
+            "--concurrent",
+            String(config.concurrent),
             "--workers",
             String(config.workers)
         ], { FAST_CACHE_METRICS_FILE: metricsFile });
@@ -301,6 +322,7 @@ async function driver(): Promise<void> {
         }
 
         const out = path.join(workdir, `restore-${tag}`);
+        const restoreStarted = performance.now();
         const restoreCode = await run([
             process.execPath,
             "bench/e1-matrix.ts",
@@ -310,6 +332,7 @@ async function driver(): Promise<void> {
             "--out",
             out
         ]);
+        const restoreMs = performance.now() - restoreStarted;
         if (restoreCode !== 0) {
             throw new Error(`${tag}: restore failed (${restoreCode})`);
         }
@@ -324,15 +347,28 @@ async function driver(): Promise<void> {
             metrics.meta["frameZstdMemory"] ?? metrics.meta["nativeWalk.zstdMemory"] ?? 0
         );
         const orderWaitBytes = Number(metrics.meta["frameOrderWaitMaxBytes"] ?? 0);
+        const spoolMaxBytes = Number(metrics.meta["frameSpoolMaxBytes"] ?? 0);
+        const spoolWrittenBytes = Number(metrics.meta["frameSpoolWrittenBytes"] ?? 0);
+        const spoolReadBytes = Number(metrics.meta["frameSpoolReadBytes"] ?? 0);
+        const spoolHeapBytes = Number(metrics.meta["frameSpoolMaxHeapUsedBytes"] ?? 0);
+        const firstUploadMs = Number(metrics.meta["firstUploadMs"] ?? 0);
         const uploadRequestMs = Number(metrics.meta["uploadRequestMs"] ?? 0);
+        const workerCpuMs = Number(metrics.meta["frameWorkerCpuMs"] ?? 0);
+        const parentCpuMs = metrics.cpuUserMs + metrics.cpuSystemMs;
+        const concurrencyLimit = Number(metrics.meta["frameConcurrencyLimit"] ?? 1);
+        const concurrencyMax = Number(metrics.meta["frameConcurrencyMax"] ?? 1);
         const saveWallMs = Number(metrics.meta["saveWallMs"] ?? metrics.wallMs);
         const cpuSeconds = rss.totalCpuSeconds;
         const row = {
             config: config.name,
             frames: config.frames,
+            concurrent: config.concurrent,
             workers: config.workers,
+            concurrencyLimit,
+            concurrencyMax,
             saveWallMs,
             driverWallMs,
+            firstUploadMs,
             peakRssMiB: rss.totalPeakMiB,
             cpuSeconds,
             cpuPercent: (cpuSeconds * 1000 * 100) / saveWallMs,
@@ -340,9 +376,17 @@ async function driver(): Promise<void> {
             ratio: uncompressed / archiveBytes,
             zstdMemoryMiB: zstdMemoryBytes / MiB,
             orderWaitMiB: orderWaitBytes / MiB,
+            spoolMaxMiB: spoolMaxBytes / MiB,
+            spoolWrittenMiB: spoolWrittenBytes / MiB,
+            spoolReadMiB: spoolReadBytes / MiB,
+            spoolHeapMiB: spoolHeapBytes / MiB,
+            workerCpuMs,
+            compressorUtilPercent: (workerCpuMs * 100) / saveWallMs,
             uploadRequestMs,
-            uploadOverlapPercent: (uploadRequestMs * 100) / saveWallMs,
+            uploadUtilPercent: (uploadRequestMs * 100) / saveWallMs,
+            parentCpuMs,
             uploadMiB: Number(metrics.meta["uploadBytes"] ?? 0) / MiB,
+            restoreMs,
             restoreOk: restored
         };
         results.push(row);
@@ -354,19 +398,23 @@ async function driver(): Promise<void> {
     }
 
     const header =
-        "| cfg | frames x workers | save ms | tree RSS MiB | CPU s | CPU % | archive MiB | ratio | zstd ctx MiB | order wait MiB | upload req ms | upload/wall % | restore |\n" +
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|";
+        "| cfg | frames x conc x workers | save ms | 1st up ms | RSS MiB | CPU s | CPU % | archive MiB | ratio | zstd ctx MiB | order wait MiB | spool max MiB | spool heap MiB | compr util % | upload util % | restore ms | restore |\n" +
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|";
     rows.push(header);
     for (const row of results as Array<Record<string, number | string | boolean>>) {
         rows.push(
-            `| ${row.config} | ${row.frames} x ${row.workers} | ${Number(row.saveWallMs).toFixed(0)} | ${Number(
+            `| ${row.config} | ${row.frames} x ${row.concurrent} x ${row.workers} | ${Number(
+                row.saveWallMs
+            ).toFixed(0)} | ${Number(row.firstUploadMs).toFixed(0)} | ${Number(
                 row.peakRssMiB
             ).toFixed(1)} | ${Number(row.cpuSeconds).toFixed(2)} | ${Number(row.cpuPercent).toFixed(0)} | ${Number(
                 row.archiveMiB
-            ).toFixed(1)} | ${Number(row.ratio).toFixed(2)} | ${Number(row.zstdMemoryMiB).toFixed(2)} | ${Number(
+            ).toFixed(1)} | ${Number(row.ratio).toFixed(2)} | ${Number(row.zstdMemoryMiB).toFixed(1)} | ${Number(
                 row.orderWaitMiB
-            ).toFixed(1)} | ${Number(row.uploadRequestMs).toFixed(0)} | ${Number(
-                row.uploadOverlapPercent
+            ).toFixed(1)} | ${Number(row.spoolMaxMiB).toFixed(1)} | ${Number(row.spoolHeapMiB).toFixed(1)} | ${Number(
+                row.compressorUtilPercent
+            ).toFixed(0)} | ${Number(row.uploadUtilPercent).toFixed(0)} | ${Number(
+                row.restoreMs
             ).toFixed(0)} | ${row.restoreOk ? "ok" : "MISMATCH"} |`
         );
     }

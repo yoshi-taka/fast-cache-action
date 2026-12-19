@@ -21,6 +21,8 @@ export async function writeFragment(
     workspace: string,
     roots: string[]
 ): Promise<void> {
+    const started = performance.now();
+    const cpuStart = process.cpuUsage();
     const stream = createWriteStream(output, { highWaterMark: 1024 * 1024 });
     const sidecar = process.env["FAST_CACHE_DEFERRED_HARDLINKS"];
     const linkedPaths: string[] = [];
@@ -73,12 +75,16 @@ export async function writeFragment(
         );
     }
     if (sidecar) {
+        const cpu = process.cpuUsage(cpuStart);
         writeFileSync(
             sidecar,
             JSON.stringify({
                 linkedPaths,
                 zstdMemory,
                 nativeCompress,
+                cpuUserMs: cpu.user / 1000,
+                cpuSystemMs: cpu.system / 1000,
+                wallMs: performance.now() - started,
                 stats: stats ?? {
                     entries: 0,
                     files: 0,

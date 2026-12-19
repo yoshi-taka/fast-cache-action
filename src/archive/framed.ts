@@ -161,6 +161,7 @@ async function* generateFramedArchive(
     const totalStats = emptyStats();
     const linkedPaths: string[] = [];
     let zstdMemory = 0;
+    let workerCpuMs = 0;
     // Compressed bytes that a finished fragment has written to its spool file
     // while an earlier fragment is still running or uploading. This is the
     // frame-order wait; it lives on disk, not in the process heap.
@@ -306,6 +307,7 @@ async function* generateFramedArchive(
             const sidecar = readFragmentSidecar(item.sidecar);
             addStats(totalStats, sidecar.stats);
             zstdMemory += sidecar.zstdMemory ?? 0;
+            workerCpuMs += (sidecar.cpuUserMs ?? 0) + (sidecar.cpuSystemMs ?? 0);
             for (const file of sidecar.linkedPaths) linkedPaths.push(file);
 
             waitingBytes -= item.settledBytes;
@@ -361,6 +363,7 @@ async function* generateFramedArchive(
         metrics.setMeta("deferredHardlinks", totalStats.hardlinks);
         metrics.setMeta("framedArchive", true);
         metrics.setMeta("frameZstdMemory", zstdMemory);
+        metrics.setMeta("frameWorkerCpuMs", workerCpuMs);
         metrics.setMeta("frameOrderWaitMaxBytes", maxWaitingBytes);
         // Order-wait attribution: all fragment output is spooled to disk by the
         // children and read back one stream chunk at a time. The heap figures
