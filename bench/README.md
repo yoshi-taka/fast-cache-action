@@ -316,15 +316,16 @@ The previously reported A/E/J/C ordering was correct for the configs measured
 then; the single-frame scan adds new non-dominated points between A/J and C.
 
 There is no frame-order barrier or spool on the single-frame rows because the
-stream goes straight to the uploader. ZSTD job size controls the worker memory directly:
-at 1 frame x 4 workers, job 4 MiB keeps default-level speed (2,672 vs
-2,697 ms) while cutting zstd context from 125 to 65 MiB and tree RSS from 387
-to 353 MiB, with archive size +0.5% (ratio 2.88 vs 2.90). Job 1 MiB drops
-context to 18 MiB and RSS to 326 MiB for +8.4% save time and +3.7% archive
-size (ratio 2.80). At 1 frame x 2 workers, job 1 MiB is 3,231 ms / 265 MiB
-versus 2,908 ms / 409 MiB for the default. Adding a third worker (N) is the
-fastest save (2,649 ms) but costs 394 MiB; one worker (L, 4,636 ms / 370 MiB)
-is not competitive. Every variant restored its full manifest.
+stream goes straight to the uploader. ZSTD job size controls the worker memory
+directly: at 1 frame x 4 workers, job 4 MiB keeps default-level speed (2,672
+vs 2,697 ms) while cutting zstd context from 125 to 65 MiB and tree RSS from
+387 to 353 MiB, with archive size +0.5% (ratio 2.88 vs 2.90). Job 1 MiB drops
+context to 18 MiB and RSS to 326 MiB for +8.4% save time and +3.1% archive
+size versus R (about 3.5% larger than the default ratio 2.90). At 1 frame x 2
+workers, job 1 MiB is 3,231 ms / 265 MiB versus 2,908 ms / 409 MiB for the
+default. Adding a third worker (N) is the fastest save (2,649 ms) but costs
+394 MiB; one worker (L, 4,636 ms / 370 MiB) is not competitive. Every variant
+restored its full manifest.
 
 The real-service finalists are N (fastest), R (balanced: near-fastest with
 lower RSS) and C (lowest RSS, 173 MiB). The 150 MiB memory target remains
@@ -332,8 +333,45 @@ unreached; it was not forced at the cost of save speed.
 
 `.github/workflows/e1-matrix.yml` repeats the matrix on `ubuntu-latest`
 through `workflow_dispatch`, with an optional tree and configuration filter,
-and uploads both round tables and the metrics. E1 stays opt-in until the real
-service comparison is recorded.
+and uploads both round tables and the metrics.
+
+#### Real-service final comparison
+
+[Run 50532312666](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50532312666)
+compared the current branch with E1 disabled (PAX-D1, including the 4 MiB x 8
+upload defaults), E1 N/R/C, and `actions/cache` on etcd, terraform and
+prometheus Go module caches. Each repository ran on one `ubuntu-latest` VM,
+two rounds in forward/reverse variant order, with fresh keys, cache-hit checks
+and `go mod verify` after every restore; all 30 restores passed.
+
+| variant | save ms | restore ms | save RSS MiB | restore RSS MiB | archive MiB | hit / verify |
+|---|---:|---:|---:|---:|---:|---|
+| PAX-D1 (current, E1 off) | 6926 | 7460 | 349.5 | 354.5 | 649.1 | ok |
+| E1-fast (N: 1 x 1 x 3) | 7446 | 6999 | 331.6 | 348.6 | 649.1 | ok |
+| E1-balanced (R: 1 x 1 x 4, job 4 MiB) | 7366 | 7888 | 278.8 | 353.7 | 651.5 | ok |
+| E1-memory (C: 2 x 2 x 0) | 11066 | 8087 | 237.7 | 355.8 | 649.3 | ok |
+| actions/cache | 12650 | 14656 | 154.7 | 419.4 | - | ok |
+
+Save wall ms by repository (mean of the two rounds):
+
+| repo | PAX-D1 | E1-fast | E1-balanced | E1-memory | actions/cache |
+|---|---:|---:|---:|---:|---:|
+| etcd | 6441 | 7527 | 7071 | 11142 | 14662 |
+| terraform | 6791 | 6351 | 6536 | 9246 | 11197 |
+| prometheus | 7547 | 8459 | 8492 | 12811 | 12091 |
+
+E1-fast won save on terraform (-6.5%) but lost on etcd (+16.9%) and
+prometheus (+12.1%), for +7.5% overall; its restore was 6.2% faster overall
+but not consistently (prometheus +1.6%) and its save RSS was only 5% lower.
+E1-balanced was +6.4% slower on save and +5.7% on restore for 20% less save
+RSS; E1-memory cut save RSS by 32% but was +59.8% slower on save. None of the
+E1 configurations gives a stable save win over the current PAX-D1, so E1
+stays opt-in and is not the default. PAX-D1 itself still beats `actions/cache`
+by 45% on save and 49% on restore on these caches. The 150 MiB memory target
+was not reached by any E1 configuration.
+
+`.github/workflows/e1-final.yml` repeats this comparison through
+`workflow_dispatch`; `bench/final-ab` contains the harness and summary script.
 
 ## Local Intel restore experiment on Linux
 

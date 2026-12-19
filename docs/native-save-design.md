@@ -1,7 +1,9 @@
 # Native save compression (E1–E4): ownership and reuse
 
-Status: E1 is implemented behind `FAST_CACHE_NATIVE_COMPRESS=1`; E2–E4
-are design only. Baseline is PAX-D1 (`pax-d1-baseline`).
+Status: E1 is implemented behind `FAST_CACHE_NATIVE_COMPRESS=1`; the
+real-service comparison (run 50532312666) did not give a stable save win over
+the current PAX-D1 defaults, so E1 remains opt-in and is not the default.
+E2–E4 are design only. Baseline is PAX-D1 (`pax-d1-baseline`).
 
 ## Goal and the structural problem
 
@@ -110,6 +112,12 @@ Compare PAX-D1, E1 and `actions/cache` on etcd, terraform and prometheus:
 
 E1 alone is enough if it reaches the memory target without losing save wins;
 E2–E4 are only adopted for a measured gap.
+
+Result (run 50532312666, mean of two rounds on etcd, terraform and prometheus):
+PAX-D1 save 6,926 ms / restore 7,460 ms / save RSS 350 MiB; E1-fast
+7,446 / 6,999 / 332 MiB; E1-balanced 7,366 / 7,888 / 279 MiB; E1-memory
+11,066 / 8,087 / 238 MiB; `actions/cache` 12,650 / 14,656 / 155 MiB. E1-fast
+won save only on terraform and lost overall; E1 stays opt-in.
 
 ## Integration with the framed save pipeline
 
