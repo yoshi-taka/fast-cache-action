@@ -310,6 +310,7 @@ async function* generateFramedArchive(
         yield encodeSkippableJson({ t: "end" });
 
         metrics.setMeta("parallelFragments", plan.groups.length);
+        metrics.setMeta("frameEstimatedBytes", plan.estimatedBytes);
         metrics.setMeta("deferredHardlinks", totalStats.hardlinks);
         metrics.setMeta("framedArchive", true);
         metrics.setMeta("frameZstdMemory", zstdMemory);

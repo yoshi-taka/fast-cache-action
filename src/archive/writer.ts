@@ -1321,6 +1321,87 @@ export interface ParallelPlan {
     rootStat: Stats;
     children: string[];
     groups: string[][];
+    /** Estimated uncompressed bytes per group (empty when not estimated). */
+    estimatedBytes: number[];
+}
+
+/**
+ * Metadata-only size estimate for one top-level child. It walks the tree with
+ * lstat but never reads file data, so it costs one warm metadata pass and lets
+ * the planner balance fragments by bytes instead of by entry count.
+ */
+function estimateTreeBytes(absolute: string): number {
+    let total = 0;
+    const stack = [absolute];
+    while (stack.length > 0) {
+        const current = stack.pop()!;
+        let stat;
+        try {
+            stat = lstatSync(current);
+        } catch {
+            continue;
+        }
+        if (stat.isDirectory()) {
+            let children;
+            try {
+                children = readdirSync(current);
+            } catch {
+                continue;
+            }
+            for (const child of children) {
+                stack.push(path.join(current, child));
+            }
+        } else if (stat.isFile()) {
+            total += stat.size;
+        }
+    }
+    return total;
+}
+
+/**
+ * Partition sorted top-level children into `workers` contiguous groups.
+ * Contiguous groups keep the archive in walk order. With byte weights the
+ * split follows the estimated bytes; the optional first-frame fraction makes
+ * group 0 deliberately small so its frame finishes and uploads early.
+ */
+function splitGroups(
+    children: string[],
+    weights: number[],
+    workers: number,
+    firstFrameFraction: number
+): string[][] {
+    const groups: string[][] = [];
+    let index = 0;
+    for (let group = 0; group < workers; group++) {
+        const remainingGroups = workers - group;
+        if (remainingGroups === 1) {
+            groups.push(children.slice(index));
+            break;
+        }
+        let remainingWeight = 0;
+        for (let i = index; i < children.length; i++) {
+            remainingWeight += weights[i] ?? 0;
+        }
+        const average = remainingWeight / remainingGroups;
+        const target =
+            group === 0 && firstFrameFraction > 0
+                ? average * Math.min(1, firstFrameFraction)
+                : average;
+        const current: string[] = [];
+        let bytes = 0;
+        // Always leave one child for every remaining group.
+        const last = children.length - (remainingGroups - 1);
+        while (index < last) {
+            current.push(children[index]);
+            bytes += weights[index] ?? 0;
+            index++;
+            if (bytes >= target) {
+                break;
+            }
+        }
+        groups.push(current);
+    }
+    return groups;
 }
 
 /** Decide whether the tree is large enough for parallel fragments. */
@@ -1359,16 +1440,36 @@ export function planParallelFragments(options: TarCreateOptions): ParallelPlan |
     if (children.length < minChildren || workers < 2) {
         return null;
     }
-    const groupSize = Math.ceil(children.length / workers);
-    const groups: string[][] = [];
-    for (let i = 0; i < children.length; i += groupSize) {
-        groups.push(children.slice(i, i + groupSize).map(child => path.join(root, child)));
+    const paths = children.map(child => path.join(root, child));
+    const firstFrameFraction = Math.max(
+        0,
+        parseFloat(process.env["FAST_CACHE_FIRST_FRAME_FRACTION"] ?? "0") || 0
+    );
+    const balance = process.env["FAST_CACHE_PARALLEL_BALANCE"] !== "0";
+    let groups: string[][];
+    let estimatedBytes: number[] = [];
+    if (balance) {
+        const weights = paths.map(estimateTreeBytes);
+        groups = splitGroups(paths, weights, workers, firstFrameFraction);
+        // Recompute from the original weights by path position.
+        const weightOf = new Map<string, number>();
+        paths.forEach((value, index) => weightOf.set(value, weights[index]));
+        estimatedBytes = groups.map(group =>
+            group.reduce((sum, value) => sum + (weightOf.get(value) ?? 0), 0)
+        );
+    } else {
+        const groupSize = Math.ceil(children.length / workers);
+        groups = [];
+        for (let i = 0; i < children.length; i += groupSize) {
+            groups.push(paths.slice(i, i + groupSize));
+        }
     }
     return {
         root,
         rootStat: stat,
         children,
-        groups
+        groups,
+        estimatedBytes
     };
 }
 

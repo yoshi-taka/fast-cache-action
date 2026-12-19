@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { CompressionMethod } from "../src/constants";
-import { createIterativeTarStream, createParallelTarStream } from "../src/archive/writer";
+import { createIterativeTarStream, createParallelTarStream, planParallelFragments } from "../src/archive/writer";
 import { isZeroBlock, parseHeader, parseNumeric } from "../src/archive/tar";
 import { TarExtractor } from "../src/archive/reader";
 import { WritePool } from "../src/archive/writePool";
@@ -302,4 +302,42 @@ test("parallel fragments emit hardlinks after their targets", async () => {
     // groups and include targets from a different directory.
     expect(linkParents.size).toBeGreaterThan(1);
     expect(crossGroup).toBeGreaterThan(0);
+});
+
+test("fragment planning balances by estimated bytes, not child count", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const tree = path.join(workspace, "tree");
+    await mkdir(tree);
+    for (let i = 0; i < 3; i++) {
+        await mkdir(path.join(tree, `small-${i}`));
+        await Bun.write(path.join(tree, `small-${i}`, "file.bin"), Buffer.alloc(10_000, i));
+    }
+    await mkdir(path.join(tree, "large"));
+    await Bun.write(path.join(tree, "large", "file.bin"), Buffer.alloc(400_000, 7));
+
+    const restore = captureEnv([
+        "FAST_CACHE_FRAGMENT_READY",
+        "FAST_CACHE_PARALLEL_WORKERS",
+        "FAST_CACHE_PARALLEL_MIN_CHILDREN",
+        "FAST_CACHE_PARALLEL_BALANCE",
+        "FAST_CACHE_FIRST_FRAME_FRACTION"
+    ]);
+    process.env["FAST_CACHE_FRAGMENT_READY"] = "1";
+    process.env["FAST_CACHE_PARALLEL_WORKERS"] = "2";
+    process.env["FAST_CACHE_PARALLEL_MIN_CHILDREN"] = "2";
+    process.env["FAST_CACHE_PARALLEL_BALANCE"] = "1";
+    delete process.env["FAST_CACHE_FIRST_FRAME_FRACTION"];
+    try {
+        const plan = planParallelFragments({ workspace, roots: [tree] });
+        expect(plan).not.toBeNull();
+        // Sorted children start with the large one. A count split would pair
+        // it with a small child; the byte split gives it its own group.
+        expect(plan!.groups).toHaveLength(2);
+        expect(plan!.groups[0].map(value => path.basename(value))).toEqual(["large"]);
+        expect(plan!.estimatedBytes[0]).toBe(400_000);
+        expect(plan!.estimatedBytes[1]).toBe(30_000);
+    } finally {
+        restore();
+    }
 });
