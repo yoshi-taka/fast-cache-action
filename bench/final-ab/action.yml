@@ -14,11 +14,11 @@ inputs:
     description: Run the variant list in reverse order.
     required: false
     default: "0"
-  repo-name:
+  reponame:
     description: Repository label for the result rows.
     required: false
     default: repo
-  variants-dir:
+  variantsdir:
     description: Directory holding dist-pax and dist-current.
     required: false
     default: ""

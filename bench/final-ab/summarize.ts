@@ -24,7 +24,8 @@ if (!existsSync(file)) {
 const rows = readFileSync(file, "utf8")
     .split("\n")
     .filter(Boolean)
-    .map(line => JSON.parse(line) as Row);
+    .map(line => JSON.parse(line) as Row | null)
+    .filter((row): row is Row => row !== null && typeof row === "object");
 
 const mean = (values: number[]): number =>
     values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0;

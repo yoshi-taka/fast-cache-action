@@ -117,6 +117,7 @@ jobs:
             --argjson saveMs "${UP_SAVE_1_MS:-0}" --argjson restoreMs "${UP_RESTORE_1_MS:-0}" \
             --argjson saveRssMiB "$save_rss" --argjson restoreRssMiB "$restore_rss" \
             --argjson hit true --argjson verified true \
+            '{repo:$repo, round:$round, variant:$variant, saveMs:$saveMs, restoreMs:$restoreMs, saveRssMiB:$saveRssMiB, restoreRssMiB:$restoreRssMiB, hit:$hit, verified:$verified}' \
             >> "$RUNNER_TEMP/final-ab.jsonl"
 
       - name: Run PAX-D1 and E1 variants (round 1)
@@ -124,14 +125,14 @@ jobs:
         with:
           path: ${{ runner.temp }}/modcache
           repo: ${{ runner.temp }}/repo
-          repo-name: ${{ matrix.name }}
+          reponame: ${{ matrix.name }}
           round: "1"
       - name: Run PAX-D1 and E1 variants (round 2, reversed)
         uses: ./bench/final-ab
         with:
           path: ${{ runner.temp }}/modcache
           repo: ${{ runner.temp }}/repo
-          repo-name: ${{ matrix.name }}
+          reponame: ${{ matrix.name }}
           round: "2"
           reverse: "1"
 
@@ -183,6 +184,7 @@ jobs:
             --argjson saveMs "${UP_SAVE_2_MS:-0}" --argjson restoreMs "${UP_RESTORE_2_MS:-0}" \
             --argjson saveRssMiB "$save_rss" --argjson restoreRssMiB "$restore_rss" \
             --argjson hit true --argjson verified true \
+            '{repo:$repo, round:$round, variant:$variant, saveMs:$saveMs, restoreMs:$restoreMs, saveRssMiB:$saveRssMiB, restoreRssMiB:$restoreRssMiB, hit:$hit, verified:$verified}' \
             >> "$RUNNER_TEMP/final-ab.jsonl"
 
       - name: Stop RSS sampler
