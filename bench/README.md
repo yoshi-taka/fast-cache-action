@@ -106,6 +106,30 @@ configurations on one host rather than predicting Azure Blob throughput. The
 current 32 x 6 was both the slowest and the heaviest here; the real-service
 comparison is the next step before changing defaults.
 
+### Upload block size and concurrency on the real service
+
+[Run 50505790389](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50505790389)
+swept eight settings per VM through the real cache service, in a fixed
+shuffled order with the 32 x 6 default repeated at the end. Every restore hit
+and its digest matched. Save wall ms and peak Bun RSS MiB:
+
+| block x conc | requests | save x64 / arm | RSS x64 / arm |
+|---|---:|---:|---:|
+| 32 x 6 (default) | 23 | 5,730 / 6,168 | 774 / 769 |
+| 16 x 4 | 44 | 5,940 / 6,333 | 571 / 470 |
+| 8 x 8 | 86 | 5,401 / 6,018 | 589 / 589 |
+| 8 x 4 | 86 | 5,959 / 7,368 | 354 / 392 |
+| 4 x 8 | 170 | 5,702 / 6,756 | 333 / 461 |
+| 4 x 4 | 170 | 8,646 / 9,562 | 313 / 308 |
+| 2 x 8 | 170 | 5,789 / 6,915 | 415 / 383 |
+| 32 x 6 (repeat) | 23 | 6,168 / 5,925 | 763 / 844 |
+
+No 429 or 503 responses and no retries appeared at up to 170 requests. The
+default has no save-time advantage but roughly twice the RSS of 4 x 8 or
+8 x 4; 4 x 4 was the slowest save on both hosts, so the local ranking did not
+carry over. Restore numbers are not comparable per setting here because the
+eight restores run back to back into the same path and writeback pressure
+accumulates. A repeat before changing defaults is still needed.
 ### Multi-platform real-service check
 
 PAX-D1 against actions/cache on the same Go module cache, using the real cache
