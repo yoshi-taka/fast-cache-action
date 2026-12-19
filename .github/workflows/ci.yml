@@ -20,7 +20,7 @@ jobs:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
       - name: Verify pinned Bun version
-        run: test "$(bun --version)" = "1.4.5"
+        run: test "$(bun --version)" = "1.5.0"
       - run: bun run typecheck
       - run: bun test
       - name: Install libzstd for the native L2
@@ -35,10 +35,10 @@ jobs:
         run: |
           bun bench/gen-fixture.ts --files 50000 --out "$RUNNER_TEMP/l1"
           bun run bench:parse -- --tree "$RUNNER_TEMP/l1/tree" --runs 5
-      - name: Run tests in the official Bun 1.4.5 image
+      - name: Run tests in the official Bun 1.5.0 image
         run: |
-          docker run --rm -v "$PWD:/work" -w /work oven/bun:1.4.5 bun --version
-          docker run --rm -v "$PWD:/work" -w /work oven/bun:1.4.5 bun test
+          docker run --rm -v "$PWD:/work" -w /work oven/bun:1.5.0 bun --version
+          docker run --rm -v "$PWD:/work" -w /work oven/bun:1.5.0 bun test
       - run: bun run build
       - run: bun run build:native
       - name: Verify the standalone Linux binary starts
