@@ -5,9 +5,5 @@ inputs:
     description: Directory to save and restore.
     required: true
 runs:
-  using: composite
-  steps:
-    - shell: bash
-      env:
-        AB_PATH: ${{ inputs.path }}
-      run: node "$GITHUB_ACTION_PATH/upload-ab.cjs"
+  using: node24
+  main: upload-ab.cjs

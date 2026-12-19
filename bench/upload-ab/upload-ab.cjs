@@ -6,8 +6,8 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const tree = process.env.AB_PATH;
-if (!tree) throw new Error("AB_PATH is required");
+const tree = process.env.INPUT_PATH;
+if (!tree) throw new Error("INPUT_PATH is required");
 const temp = process.env.RUNNER_TEMP;
 const outFile = path.join(temp, "upload-ab.jsonl");
 const prefix = `upload-ab-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_JOB}`;
