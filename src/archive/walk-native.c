@@ -1478,11 +1478,52 @@ static void writeOctalField(char *field, unsigned length, unsigned long long val
     field[length - 1] = 0;
 }
 
-static void finishChecksum(char *block) {
-    unsigned sum = 0;
-    for (unsigned i = 0; i < 512; i++) {
-        sum += (i >= 148 && i < 156) ? 0x20 : (unsigned char)block[i];
+#if defined(WALK_SUM_NEON) && defined(__aarch64__)
+#include <arm_neon.h>
+#elif defined(WALK_SUM_AVX2) && (defined(__x86_64__) || defined(__i386__))
+#include <immintrin.h>
+#elif defined(WALK_SUM_SSE2) && (defined(__x86_64__) || defined(__i386__))
+#include <emmintrin.h>
+#endif
+
+static unsigned blockSum(const char *block) {
+#if defined(WALK_SUM_NEON) && defined(__aarch64__)
+    uint32x4_t acc = vdupq_n_u32(0);
+    for (unsigned i = 0; i < 512; i += 16) {
+        uint8x16_t value = vld1q_u8((const uint8_t *)(block + i));
+        acc = vpadalq_u16(acc, vpaddlq_u8(value));
     }
+    return vaddvq_u32(acc);
+#elif defined(WALK_SUM_AVX2) && (defined(__x86_64__) || defined(__i386__))
+    __m256i acc = _mm256_setzero_si256();
+    for (unsigned i = 0; i < 512; i += 32) {
+        __m256i value = _mm256_loadu_si256((const __m256i *)(block + i));
+        acc = _mm256_add_epi64(acc, _mm256_sad_epu8(value, _mm256_setzero_si256()));
+    }
+    unsigned long long lanes[4];
+    _mm256_storeu_si256((__m256i *)lanes, acc);
+    return (unsigned)(lanes[0] + lanes[1] + lanes[2] + lanes[3]);
+#elif defined(WALK_SUM_SSE2) && (defined(__x86_64__) || defined(__i386__))
+    __m128i acc = _mm_setzero_si128();
+    for (unsigned i = 0; i < 512; i += 16) {
+        __m128i value = _mm_loadu_si128((const __m128i *)(block + i));
+        acc = _mm_add_epi64(acc, _mm_sad_epu8(value, _mm_setzero_si128()));
+    }
+    unsigned long long low = (unsigned long long)_mm_cvtsi128_si64(acc);
+    unsigned long long high = (unsigned long long)_mm_cvtsi128_si64(_mm_unpackhi_epi64(acc, acc));
+    return (unsigned)(low + high);
+#else
+    unsigned sum = 0;
+    for (unsigned i = 0; i < 512; i++) sum += (unsigned char)block[i];
+    return sum;
+#endif
+}
+
+static void finishChecksum(char *block) {
+    // The checksum field itself counts as eight spaces.
+    unsigned special = 0;
+    for (unsigned i = 148; i < 156; i++) special += (unsigned char)block[i];
+    unsigned sum = blockSum(block) - special + 8 * 0x20;
     for (int i = 153; i >= 148; i--) {
         block[i] = (char)('0' + (sum & 7));
         sum >>= 3;
