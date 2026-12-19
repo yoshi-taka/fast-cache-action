@@ -21,7 +21,9 @@ const prefix = `final-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTE
 
 const MiB = 1024 * 1024;
 const variants = [
-    { name: "pax-d1", dist: "dist-pax", env: {} },
+    // Current branch with E1 opt-in disabled: PAX-D1 plus the current
+    // upload/restore defaults.
+    { name: "pax-d1", dist: "dist-current", env: {} },
     // N: 1 frame x 3 zstd workers, default job size (fastest).
     {
         name: "e1-fast",

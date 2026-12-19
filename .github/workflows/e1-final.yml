@@ -43,18 +43,13 @@ jobs:
         with:
           go-version: stable
       - run: bun install --frozen-lockfile
-      - name: Build current and PAX-D1 distributions
+      - name: Build the distribution directory
         run: |
           set -euo pipefail
           BASE="$RUNNER_TEMP/variants"
           mkdir -p "$BASE"
           bun run build
           cp -r dist "$BASE/dist-current"
-          git fetch --tags --force origin
-          git worktree add --detach "$BASE/src-pax" pax-d1-baseline
-          ln -sfn "$GITHUB_WORKSPACE/node_modules" "$BASE/src-pax/node_modules"
-          (cd "$BASE/src-pax" && bun run build)
-          cp -r "$BASE/src-pax/dist" "$BASE/dist-pax"
       - name: Populate the repository cache
         run: |
           set -euo pipefail

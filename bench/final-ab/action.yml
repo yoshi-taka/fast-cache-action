@@ -19,7 +19,7 @@ inputs:
     required: false
     default: repo
   variantsdir:
-    description: Directory holding dist-pax and dist-current.
+    description: Directory holding dist-current.
     required: false
     default: ""
 runs:
