@@ -384,13 +384,14 @@ export class WritePool {
         this.maxPendingBytes = wide ? WIDE_PENDING_BYTES : Number.POSITIVE_INFINITY;
         for (let i = 0; i < workerCount; i++) {
             try {
+                const nativeWrite = process.env["FAST_CACHE_NATIVE_WRITE"];
                 const worker = new Worker(WORKER_CODE, {
                     eval: true,
                     workerData: typeof Bun === "undefined"
                         ? undefined
                         : process.platform === "linux" && process.arch === "x64"
-                            ? linuxWriter
-                            : process.platform === "darwin"
+                            ? nativeWrite === "0" ? undefined : linuxWriter
+                            : process.platform === "darwin" && nativeWrite === "1"
                                 ? macWriter
                                 : undefined
                 });

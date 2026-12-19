@@ -527,11 +527,16 @@ export async function restoreCache(
         }
         // The HTTP content length is free; no extra filesystem stats.
         extractor.setArchiveBytes(stream.contentLength);
-        // macOS pipelines better with one decompressor per frame; on Linux a
-        // single concatenated stream is faster. Node needs frame-aware decoding
-        // because its zstd decoder stops after the first frame.
+        // Node needs frame-aware decoding because its zstd decoder stops after
+        // the first frame. Bun can decode the concatenated stream, which is
+        // faster on macOS too in the measured samples.
+        // FAST_CACHE_FRAME_STREAM=0/1 overrides the choice for measurements.
+        const frameOverride = process.env["FAST_CACHE_FRAME_STREAM"];
         const frameStream =
-            framed && (typeof Bun === "undefined" || process.platform === "darwin");
+            framed &&
+            (frameOverride !== undefined
+                ? frameOverride !== "0"
+                : typeof Bun === "undefined");
         const pipelinedZstd =
             !frameStream &&
             shouldPipelineZstd({
