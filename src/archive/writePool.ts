@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import linuxWriter from "./write-linux.c" with { type: "text" };
+import macWriter from "./write-macos.c" with { type: "text" };
 
 const requireModule = createRequire(import.meta.url);
 
@@ -385,8 +386,13 @@ export class WritePool {
             try {
                 const worker = new Worker(WORKER_CODE, {
                     eval: true,
-                    workerData: process.platform === "linux" && process.arch === "x64" &&
-                        typeof Bun !== "undefined" ? linuxWriter : undefined
+                    workerData: typeof Bun === "undefined"
+                        ? undefined
+                        : process.platform === "linux" && process.arch === "x64"
+                            ? linuxWriter
+                            : process.platform === "darwin"
+                                ? macWriter
+                                : undefined
                 });
                 const state: WorkerState = { worker, busy: false, dead: false, jobs: [] };
                 worker.on(
