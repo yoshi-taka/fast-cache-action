@@ -5,8 +5,6 @@ name: E1 matrix
 # through the production save path, restores it and checks the manifest.
 on:
   workflow_dispatch:
-  push:
-    branches: [walk-ab]
     inputs:
       tree:
         description: "Tree to benchmark (empty prepares the etcd Go module cache)"
