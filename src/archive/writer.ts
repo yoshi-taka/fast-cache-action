@@ -618,6 +618,7 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
     }
     if (native && encodeEligible(options)) {
         const compress = compressMode;
+        const zstdWorkers = Math.max(0, parseInt(process.env["FAST_CACHE_ZSTD_WORKERS"] ?? "0", 10) || 0);
         metrics.setMeta("nativeWalkEncode", true);
         if (compress) {
             metrics.setMeta("nativeCompress", true);
@@ -634,7 +635,7 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
                 }
                 visitedPaths.add(root);
             }
-            const handle = native.symbols.walkOpen(root, timing, 0, true, compress, options.emitEnd !== false);
+            const handle = native.symbols.walkOpen(root, timing, 0, true, compress, options.emitEnd !== false, zstdWorkers);
             if (handle < 0) {
                 if (handle === -2 || handle === -20) {
                     continue;

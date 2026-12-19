@@ -281,6 +281,7 @@ typedef unsigned long (*ZstdEndFn)(void *, ZstdOut *);
 typedef unsigned (*ZstdIsErrorFn)(unsigned long);
 typedef const char *(*ZstdErrorNameFn)(unsigned long);
 typedef unsigned long (*ZstdSizeofFn)(const void *);
+typedef unsigned long (*ZstdSetParamFn)(void *, int, int);
 
 enum { ZSTD_E_CONTINUE_ = 0, ZSTD_E_END_ = 2 };
 
@@ -294,6 +295,7 @@ typedef struct {
     ZstdIsErrorFn isError;
     ZstdErrorNameFn errorName;
     ZstdSizeofFn sizeofStream;
+    ZstdSetParamFn setParameter;
     int tried;
     int ready;
 } ZstdApi;
@@ -351,6 +353,7 @@ static int loadZstd(void) {
     zstdApi.isError = (ZstdIsErrorFn)librarySymbol(library, "ZSTD_isError");
     zstdApi.errorName = (ZstdErrorNameFn)librarySymbol(library, "ZSTD_getErrorName");
     zstdApi.sizeofStream = (ZstdSizeofFn)librarySymbol(library, "ZSTD_sizeof_CStream");
+    zstdApi.setParameter = (ZstdSetParamFn)librarySymbol(library, "ZSTD_CCtx_setParameter");
     if (!zstdApi.create || !zstdApi.free || !zstdApi.init || !zstdApi.isError ||
         (!zstdApi.compress2 && (!zstdApi.compress || !zstdApi.end))) {
         return -1;
@@ -1018,6 +1021,11 @@ int walkOpen(const char *root, int flags) {
         if (zstdApi.isError(initResult)) {
             destroyWalker(walker);
             return -EINVAL;
+        }
+        // ZSTD_c_nbWorkers is 400. The flags carry the worker count.
+        unsigned workers = ((unsigned)flags >> 16) & 0xff;
+        if (workers && zstdApi.setParameter) {
+            zstdApi.setParameter(walker->zstd, 400, (int)workers);
         }
         walker->tarBuf = malloc(TAR_STAGE_SIZE);
         if (!walker->tarBuf) {

@@ -81,7 +81,8 @@ export interface NativeWalker {
             readers?: number,
             encode?: boolean,
             compress?: boolean,
-            tarEnd?: boolean
+            tarEnd?: boolean,
+            workers?: number
         ): number;
         walkWorkspace(handle: number, workspace: string): void;
         walkNext(handle: number, buffer: Buffer, capacity: number): number;
@@ -206,14 +207,15 @@ function wrap(raw: RawWalker): NativeWalker {
     const consumed = Buffer.alloc(4);
     return {
         symbols: {
-            walkOpen: (root, timing, readers, encode, compress, tarEnd) =>
+            walkOpen: (root, timing, readers, encode, compress, tarEnd, workers) =>
                 raw.symbols.walkOpen(
                     Buffer.from(`${root}\0`),
                     (timing ? 1 : 0) |
                         ((readers ?? 0) << 8) |
                         (encode ? 2 : 0) |
                         (compress ? 4 : 0) |
-                        (tarEnd ? 8 : 0)
+                        (tarEnd ? 8 : 0) |
+                        ((workers ?? 0) << 16)
                 ),
             walkWorkspace: (handle, workspace) =>
                 raw.symbols.walkWorkspace(handle, Buffer.from(`${workspace}\0`)),
