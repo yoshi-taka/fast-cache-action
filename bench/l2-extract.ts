@@ -39,11 +39,11 @@ const trace = process.argv.includes("--trace");
 
 async function removeTree(dir: string): Promise<void> {
     try {
-        await removeTree(dir);
+        await rm(dir, { recursive: true, force: true });
     } catch {
         // Go module caches restore read-only directories.
         spawnSync("chmod", ["-R", "u+w", dir]);
-        await removeTree(dir);
+        await rm(dir, { recursive: true, force: true });
     }
 }
 
