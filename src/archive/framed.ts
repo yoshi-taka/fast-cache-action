@@ -158,7 +158,16 @@ async function* generateFramedArchive(
         // A spawn error on a child we have not awaited yet must not surface as
         // an unhandled rejection; awaiting `exited` later still sees it.
         exited.catch(() => undefined);
-        return { child, output, sidecar, exited, stderr, settledBytes: 0 };
+        return {
+            child,
+            output,
+            sidecar,
+            exited,
+            stderr,
+            settledBytes: 0,
+            readBytes: 0,
+            removed: false
+        };
     });
 
     const totalStats = emptyStats();
@@ -169,6 +178,52 @@ async function* generateFramedArchive(
     // frame-order wait; it lives on disk, not in the process heap.
     let waitingBytes = 0;
     let maxWaitingBytes = 0;
+    // Spool attribution. Written bytes are the final file sizes at child exit,
+    // read bytes are what createReadStream hands back, and the maximum is
+    // sampled from actual file sizes (4 MiB of reads between samples plus one
+    // sample per exit and frame boundary). The heap snapshot at the maximum
+    // shows whether any of that data was ever resident in this process.
+    const SPOOL_SAMPLE_BYTES = 4 * 1024 * 1024;
+    let spoolWrittenBytes = 0;
+    let spoolReadBytes = 0;
+    let spoolMaxBytes = 0;
+    let spoolSamples = 0;
+    let spoolMaxHeapUsed = 0;
+    let spoolMaxArrayBuffers = 0;
+    let spoolMaxExternal = 0;
+    let spoolMaxRss = 0;
+    let spoolMaxReadChunk = 0;
+    const spoolFragmentBytes: number[] = [];
+
+    function sampleSpool(): void {
+        if (!metrics.metricsEnabled()) {
+            return;
+        }
+        let total = 0;
+        for (const item of children) {
+            if (item.removed) continue;
+            try {
+                total += statSync(item.output).size;
+            } catch {
+                // The child has not created the file yet, or it was removed.
+            }
+        }
+        spoolSamples++;
+        if (total <= spoolMaxBytes) {
+            return;
+        }
+        spoolMaxBytes = total;
+        try {
+            const memory = process.memoryUsage();
+            spoolMaxHeapUsed = memory.heapUsed;
+            spoolMaxArrayBuffers = memory.arrayBuffers;
+            spoolMaxExternal = memory.external;
+            spoolMaxRss = memory.rss;
+        } catch {
+            // Memory reporting is unavailable; the byte counters still stand.
+        }
+    }
+
     for (const item of children) {
         item.exited
             .then(code => {
@@ -178,8 +233,11 @@ async function* generateFramedArchive(
                 } catch {
                     return;
                 }
+                spoolWrittenBytes += item.settledBytes;
+                spoolFragmentBytes.push(item.settledBytes);
                 waitingBytes += item.settledBytes;
                 if (waitingBytes > maxWaitingBytes) maxWaitingBytes = waitingBytes;
+                sampleSpool();
             })
             .catch(() => undefined);
     }
@@ -210,11 +268,23 @@ async function* generateFramedArchive(
             const length = statSync(item.output).size;
             const header = encodeSkippableJson({ t: "f", k: "fragment", n: length });
             yield header;
+            sampleSpool();
             const stream = createReadStream(item.output);
+            let sinceSample = 0;
             for await (const chunk of stream) {
+                spoolReadBytes += chunk.byteLength;
+                item.readBytes += chunk.byteLength;
+                if (chunk.byteLength > spoolMaxReadChunk) spoolMaxReadChunk = chunk.byteLength;
+                sinceSample += chunk.byteLength;
+                if (sinceSample >= SPOOL_SAMPLE_BYTES) {
+                    sinceSample = 0;
+                    sampleSpool();
+                }
                 yield chunk as Buffer;
             }
+            item.removed = true;
             rmSync(item.output, { force: true });
+            sampleSpool();
         }
 
         // Only multiply-linked files require global inode tracking. Spool one
@@ -244,6 +314,19 @@ async function* generateFramedArchive(
         metrics.setMeta("framedArchive", true);
         metrics.setMeta("frameZstdMemory", zstdMemory);
         metrics.setMeta("frameOrderWaitMaxBytes", maxWaitingBytes);
+        // Order-wait attribution: all fragment output is spooled to disk by the
+        // children and read back one stream chunk at a time. The heap figures
+        // are sampled at the moment the on-disk spool peaked.
+        metrics.setMeta("frameSpoolWrittenBytes", spoolWrittenBytes);
+        metrics.setMeta("frameSpoolReadBytes", spoolReadBytes);
+        metrics.setMeta("frameSpoolMaxBytes", spoolMaxBytes);
+        metrics.setMeta("frameSpoolSamples", spoolSamples);
+        metrics.setMeta("frameSpoolMaxHeapUsedBytes", spoolMaxHeapUsed);
+        metrics.setMeta("frameSpoolMaxArrayBuffersBytes", spoolMaxArrayBuffers);
+        metrics.setMeta("frameSpoolMaxExternalBytes", spoolMaxExternal);
+        metrics.setMeta("frameSpoolMaxRssBytes", spoolMaxRss);
+        metrics.setMeta("frameSpoolMaxReadChunkBytes", spoolMaxReadChunk);
+        metrics.setMeta("frameSpoolFragmentBytes", spoolFragmentBytes);
         options.onStats?.(totalStats);
     } finally {
         for (const item of children) {
