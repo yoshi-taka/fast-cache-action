@@ -35,6 +35,18 @@ export function hostedLinuxRunner(
     );
 }
 
+/** True on a GitHub-hosted macOS runner. */
+export function hostedMacRunner(
+    env: Record<string, string | undefined> = process.env,
+    platform: NodeJS.Platform = process.platform
+): boolean {
+    return (
+        platform === "darwin" &&
+        env["GITHUB_ACTIONS"] === "true" &&
+        env["RUNNER_ENVIRONMENT"] === "github-hosted"
+    );
+}
+
 export function isFeatureAvailable(): boolean {
     if (getCacheServiceVersion() === "v2") {
         return !!process.env["ACTIONS_RESULTS_URL"];

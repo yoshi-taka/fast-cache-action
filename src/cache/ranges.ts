@@ -10,7 +10,7 @@ import { USER_AGENT } from "../constants";
 import { HttpError } from "../errors";
 import { addBytes, setMeta } from "../metrics";
 import { openDownload, streamResponse, type DownloadStream } from "./http";
-import { hostedLinuxRunner } from "./config";
+import { hostedLinuxRunner, hostedMacRunner } from "./config";
 
 const MiB = 1024 * 1024;
 /** Requested plus buffered payload is capped at this. */
@@ -81,11 +81,10 @@ export function parseDownloadConcurrency(raw: string | undefined): number {
 }
 
 /**
- * Linux Bun only by default. An explicit FAST_CACHE_DOWNLOAD_CONCURRENCY
- * (2, 4 or 8) wins on any Bun platform so the transfer path can be measured
- * elsewhere; otherwise GitHub-hosted Linux runners use sixteen requests,
- * because the body wait dominated a real 641 MiB restore there. Elsewhere
- * one GET.
+ * Bun only. An explicit FAST_CACHE_DOWNLOAD_CONCURRENCY (2, 4 or 8) wins.
+ * GitHub-hosted Linux runners use sixteen requests, because the body wait
+ * dominated a real 641 MiB restore there. On GitHub-hosted macOS runners
+ * eight ranges halved a 705 MiB download (8.8 s to 4.5 s). Elsewhere one GET.
  */
 export function downloadConcurrency(
     env: Record<string, string | undefined> = process.env,
@@ -99,10 +98,13 @@ export function downloadConcurrency(
     if (raw !== undefined) {
         return parseDownloadConcurrency(raw);
     }
-    if (platform !== "linux") {
-        return 1;
+    if (hostedLinuxRunner(env, platform)) {
+        return 16;
     }
-    return hostedLinuxRunner(env, platform) ? 16 : 1;
+    if (hostedMacRunner(env, platform)) {
+        return 8;
+    }
+    return 1;
 }
 
 /** The cache service hands out signed Azure Blob URLs; other hosts stay single. */
