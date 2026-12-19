@@ -216,44 +216,77 @@ parallel save applies, each fragment child now compresses its own tar frame
 natively (`FAST_CACHE_FRAGMENT_COMPRESSION=native`) and the parent only writes
 the skippable headers and bodies in archive order. Restore is unchanged: every
 frame stays an independent zstd stream, and a fragment holding several walker
-handles is just concatenated frames. Frames and zstd workers are separate
-knobs: `FAST_CACHE_PARALLEL_WORKERS` sets frames, `FAST_CACHE_ZSTD_WORKERS`
-sets intra-frame workers.
+handles is just concatenated frames.
 
-`bun bench/e1-matrix.ts --tree <dir> --workdir <dir>` runs the matrix through
-the production save path against a local v2 server that spools uploaded blocks
-to disk, samples the process tree with `bench/rss-tree.ts` (RSS and CPU), then
-restores each archive and compares a full tree manifest. It warms the tree
-before each configuration. The etcd module cache (2.1 GiB, 70k files, 31
-top-level children) needs `FAST_CACHE_PARALLEL_MIN_CHILDREN=2` for the 2- and
-4-frame rows; the harness sets it and production keeps 64.
+`bun bench/e1-matrix.ts --tree <dir> --workdir <dir> [--configs D,H,J]` runs
+the matrix through the production save path against a local v2 server that
+spools uploaded blocks to disk, samples the process tree with
+`bench/rss-tree.ts` (RSS and CPU), then restores each archive, times the
+restore and compares a full tree manifest. It warms the tree before each
+configuration. The etcd module cache (2.1 GiB, 70k files, 31 top-level
+children) needs `FAST_CACHE_PARALLEL_MIN_CHILDREN=2` for the 2- and 4-frame
+rows; the harness sets it and production keeps 64.
+
+Frames, concurrently compressing frames and zstd workers are separate knobs:
+`FAST_CACHE_PARALLEL_WORKERS` sets frames, `FAST_CACHE_FRAGMENT_CONCURRENCY`
+sets how many fragment children run at once, and `FAST_CACHE_ZSTD_WORKERS`
+sets intra-frame workers. Groups are byte-balanced from one metadata-only
+size estimate (`FAST_CACHE_PARALLEL_BALANCE=0` keeps the old equal-count
+split), and frame 0 gets half an average share
+(`FAST_CACHE_FIRST_FRAME_FRACTION`) so the first upload starts early.
 
 Apple M1, 8 CPUs, macOS 27.3, Bun 1.5.0. Mean of two warm rounds (one forward,
-one reversed), all restores verified:
+one reversed), all restores verified. Configurations are frames x concurrent x
+zstd workers; D and G are the same setting and show the run-to-run spread.
 
-| cfg | frames x workers | save ms | tree RSS MiB | CPU s | archive MiB | ratio | zstd ctx MiB | order wait MiB |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| E1 baseline | 1 x 0 | 6,752 | 354 | 7.8 | 671.9 | 2.90 | 3.5 | 0 |
-| A | 1 x 4 | 3,648 | 476 | 8.4 | 672.9 | 2.90 | 125.2 | 0 |
-| B | 1 x 8 | 4,562 | 524 | 8.7 | 672.9 | 2.90 | 225.8 | 0 |
-| C | 2 x 0 | 5,968 | 318 | 9.6 | 670.9 | 2.90 | 7.0 | 670.9 |
-| D | 4 x 0 | 4,918 | 300 | 11.1 | 670.9 | 2.90 | 14.0 | 385.1 |
-| E | 2 x 2 | 3,615 | 357 | 9.4 | 670.9 | 2.91 | 173.3 | 670.9 |
-| F | 4 x 2 | 3,180 | 525 | 11.5 | 670.9 | 2.91 | 330.6 | 385.4 |
+| cfg | frames x conc x workers | save ms | 1st up ms | RSS MiB | CPU s | CPU % | archive MiB | ratio | zstd ctx MiB | order wait MiB | spool max MiB | spool heap MiB | compr util % | upload util % | restore ms | restore |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| E1 baseline | 1 x 1 x 0 | 4479 | 82 | 259.9 | 4.88 | 109 | 416.9 | 2.51 | 3.5 | 0.0 | 0.0 | 0.0 | 0 | 671 | 1595 | ok |
+| A | 1 x 1 x 4 | 1487 | 68 | 441.0 | 5.58 | 375 | 416.1 | 2.52 | 125.2 | 0.0 | 0.0 | 0.0 | 0 | 662 | 1614 | ok |
+| B | 1 x 1 x 8 | 1449 | 107 | 523.1 | 6.88 | 475 | 416.1 | 2.52 | 226.5 | 0.0 | 0.0 | 0.0 | 0 | 650 | 1772 | ok |
+| C | 2 x 2 x 0 | 3959 | 2001 | 239.3 | 6.32 | 160 | 417.2 | 2.51 | 7.0 | 264.8 | 317.3 | 21.4 | 132 | 10 | 1765 | ok |
+| D | 4 x 4 x 0 | 2401 | 1274 | 368.7 | 7.65 | 319 | 417.2 | 2.51 | 14.0 | 134.0 | 351.5 | 19.4 | 268 | 16 | 1634 | ok |
+| E | 2 x 2 x 2 | 2385 | 983 | 323.2 | 6.07 | 254 | 416.2 | 2.51 | 133.2 | 264.1 | 320.2 | 15.4 | 210 | 15 | 1753 | ok |
+| F | 4 x 4 x 2 | 1905 | 876 | 558.9 | 7.79 | 411 | 416.2 | 2.51 | 258.3 | 262.0 | 339.1 | 31.6 | 350 | 23 | 1714 | ok |
+| G | 4 x 4 x 0 | 2163 | 1113 | 377.7 | 7.30 | 338 | 417.2 | 2.51 | 14.0 | 134.0 | 352.2 | 29.7 | 283 | 17 | 1857 | ok |
+| H | 8 x 4 x 0 | 2307 | 844 | 412.6 | 8.07 | 353 | 417.2 | 2.51 | 27.9 | 273.0 | 319.5 | 13.2 | 293 | 21 | 2120 | ok |
+| I | 16 x 4 x 0 | 2291 | 969 | 401.5 | 8.96 | 391 | 417.2 | 2.51 | 55.9 | 219.1 | 318.8 | 36.2 | 313 | 23 | 1734 | ok |
+| J | 8 x 2 x 0 | 2903 | 712 | 308.9 | 6.48 | 223 | 417.2 | 2.51 | 27.9 | 102.0 | 157.9 | 11.2 | 177 | 13 | 1804 | ok |
+| K | 8 x 4 x 2 | 1725 | 667 | 560.6 | 8.27 | 480 | 416.2 | 2.51 | 508.6 | 274.8 | 335.7 | 41.6 | 400 | 25 | 1825 | ok |
 
 Order wait is the compressed bytes already spooled by finished fragments whose
-turn has not come; it is disk-backed, and the 2-frame rows spool almost the
-whole archive before the first upload starts. zstd context is the sum of one
-live handle per fragment (the walker's `zstdMemory` counter; the parent's
-small root/tail/linked frames are not included). No ratio loss appears at any
-parallelism, and the highest CPU use (F) is 3.6 of 8 cores, so nothing is
-oversubscribed.
+turn has not come. It is disk-backed, not heap-backed: each child writes its
+frame with `createWriteStream` and the parent reads it back with
+`createReadStream`. The spool column is the sampled maximum over all fragment
+files (finished and still running), and spool heap is the parent's `heapUsed`
+at that moment. D peaks at 352 MiB of spool while the parent heap is 19 MiB
+(one 64 KiB read chunk at a time); J is 158 MiB of spool against 11 MiB of
+heap. Written and read-back spool bytes equal the archive body (417.2 MiB) in
+every configuration: each spooled byte is written once and read once.
 
-D (4 frames, no intra-frame workers) is the memory-first Pareto choice: the
-lowest tree RSS and a 14 MiB context total, 27% faster save than the 1 x 0
-baseline, with half the order-wait spool of the 2-frame rows. F is the speed
-optimum (1.5x faster than D) but costs 225 MiB more RSS and 316 MiB more zstd
-context. E sits between them. E1 stays opt-in until a repeat on Linux hosts.
+The 1-frame rows have no order wait because the stream goes straight to the
+uploader. More frames trade first-upload latency and spool for compression
+parallelism. J (8 frames, 2 concurrent) is the memory choice: 309 MiB tree RSS,
+102 MiB order-wait peak and 158 MiB spool at 2.9 s. H and I keep four
+concurrent with 8 and 16 frames at about 2.3 s and 400 MiB RSS. K and F (two
+zstd workers per frame) are the fastest (1.7-1.9 s) but cost about 560 MiB RSS
+and a 259-509 MiB zstd context sum. Finer frames do not hurt the compression
+ratio (2.51-2.52 everywhere) and every restore matched its manifest; restore
+time (1.6-2.1 s) shows no trend with frame count beyond noise. The highest CPU
+use is 4.8 of 8 cores (K), so nothing is oversubscribed.
+
+Two scheduling ideas were measured and dropped. Giving later frames a higher
+nice value moved the first upload from 910 to 819 ms on average, but wall time
+changed by -2.7% (within noise) and RSS did not move. Capping finished-but-
+unread spool bytes did not bound the spool: at 8 frames x 4 concurrent the
+sampled spool peak stayed near 320 MiB with caps of 128 and 256 MiB, because
+files of running fragments dominate, and save time rose about 10%. The
+effective lever is the concurrency limit itself (J: 102 MiB order wait).
+
+`.github/workflows/e1-matrix.yml` repeats the matrix on `ubuntu-latest`
+through `workflow_dispatch`, with an optional tree and configuration filter,
+and uploads both round tables and the metrics. E1 stays opt-in until that
+Linux repeat is recorded.
 
 ## Local Intel restore experiment on Linux
 
