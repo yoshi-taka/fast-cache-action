@@ -10,7 +10,7 @@
  */
 import { createReadStream, createWriteStream, mkdtempSync, rmSync, statSync } from "node:fs";
 import { pipeline } from "node:stream/promises";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import * as path from "node:path";
 import { tmpdir } from "node:os";
 
@@ -133,42 +133,30 @@ async function* generateFramedArchive(
     // intra-frame parallelism can be compared; fragment workers otherwise
     // force it to 0 so N children do not each spawn N threads.
     const nativeFragments = process.env["FAST_CACHE_NATIVE_COMPRESS"] === "1";
-    const children = plan.groups.map((group, index) => {
-        const output = path.join(tmp, `${index}.zst`);
-        const sidecar = path.join(tmp, `${index}.json`);
-        const child = spawn(
-            process.execPath,
-            [...prefix, output, options.workspace, ...group],
-            {
-                env: {
-                    ...process.env,
-                    FAST_CACHE_FRAGMENT_COMPRESSION: nativeFragments ? "native" : "zstd",
-                    ...(nativeFragments ? {} : { FAST_CACHE_ZSTD_WORKERS: "0" }),
-                    FAST_CACHE_DEFERRED_HARDLINKS: sidecar
-                },
-                stdio: ["ignore", "ignore", "pipe"]
-            }
-        );
-        const stderr: Buffer[] = [];
-        child.stderr?.on("data", chunk => stderr.push(chunk));
-        const exited = new Promise<number>((resolve, reject) => {
-            child.on("error", reject);
-            child.on("exit", code => resolve(code ?? 1));
-        });
-        // A spawn error on a child we have not awaited yet must not surface as
-        // an unhandled rejection; awaiting `exited` later still sees it.
-        exited.catch(() => undefined);
-        return {
-            child,
-            output,
-            sidecar,
-            exited,
-            stderr,
-            settledBytes: 0,
-            readBytes: 0,
-            removed: false
-        };
-    });
+    interface FragmentItem {
+        index: number;
+        group: string[];
+        output: string;
+        sidecar: string;
+        child?: ChildProcess;
+        exited?: Promise<number>;
+        stderr: Buffer[];
+        settledBytes: number;
+        readBytes: number;
+        removed: boolean;
+        started: boolean;
+    }
+    const items: FragmentItem[] = plan.groups.map((group, index) => ({
+        index,
+        group,
+        output: path.join(tmp, `${index}.zst`),
+        sidecar: path.join(tmp, `${index}.json`),
+        stderr: [],
+        settledBytes: 0,
+        readBytes: 0,
+        removed: false,
+        started: false
+    }));
 
     const totalStats = emptyStats();
     const linkedPaths: string[] = [];
@@ -200,7 +188,7 @@ async function* generateFramedArchive(
             return;
         }
         let total = 0;
-        for (const item of children) {
+        for (const item of items) {
             if (item.removed) continue;
             try {
                 total += statSync(item.output).size;
@@ -224,23 +212,75 @@ async function* generateFramedArchive(
         }
     }
 
-    for (const item of children) {
-        item.exited
-            .then(code => {
-                if (code !== 0) return;
-                try {
-                    item.settledBytes = statSync(item.output).size;
-                } catch {
-                    return;
+    // Total frames and concurrently compressing frames are separate knobs:
+    // every group stays a frame in archive order, while at most `concurrency`
+    // child processes run at once. The default (all frames) preserves the
+    // previous behaviour.
+    const concurrency = Math.max(
+        1,
+        Math.min(
+            items.length,
+            parseInt(process.env["FAST_CACHE_FRAGMENT_CONCURRENCY"] ?? "0", 10) || items.length
+        )
+    );
+    let running = 0;
+    let maxRunning = 0;
+    let nextToStart = 0;
+    let failed = false;
+
+    function startNext(): void {
+        while (!failed && nextToStart < items.length && running < concurrency) {
+            const item = items[nextToStart++];
+            item.started = true;
+            running++;
+            if (running > maxRunning) maxRunning = running;
+            const child = spawn(
+                process.execPath,
+                [...prefix, item.output, options.workspace, ...item.group],
+                {
+                    env: {
+                        ...process.env,
+                        FAST_CACHE_FRAGMENT_COMPRESSION: nativeFragments ? "native" : "zstd",
+                        ...(nativeFragments ? {} : { FAST_CACHE_ZSTD_WORKERS: "0" }),
+                        FAST_CACHE_DEFERRED_HARDLINKS: item.sidecar
+                    },
+                    stdio: ["ignore", "ignore", "pipe"]
                 }
-                spoolWrittenBytes += item.settledBytes;
-                spoolFragmentBytes.push(item.settledBytes);
-                waitingBytes += item.settledBytes;
-                if (waitingBytes > maxWaitingBytes) maxWaitingBytes = waitingBytes;
-                sampleSpool();
-            })
-            .catch(() => undefined);
+            );
+            item.child = child;
+            child.stderr?.on("data", chunk => item.stderr.push(chunk));
+            const exited = new Promise<number>((resolve, reject) => {
+                child.on("error", reject);
+                child.on("exit", code => resolve(code ?? 1));
+            });
+            item.exited = exited;
+            exited
+                .then(code => {
+                    running--;
+                    if (code !== 0) {
+                        failed = true;
+                    } else {
+                        try {
+                            item.settledBytes = statSync(item.output).size;
+                        } catch {
+                            item.settledBytes = 0;
+                        }
+                        spoolWrittenBytes += item.settledBytes;
+                        spoolFragmentBytes.push(item.settledBytes);
+                        waitingBytes += item.settledBytes;
+                        if (waitingBytes > maxWaitingBytes) maxWaitingBytes = waitingBytes;
+                        sampleSpool();
+                    }
+                    startNext();
+                })
+                .catch(() => {
+                    running--;
+                    failed = true;
+                    startNext();
+                });
+        }
     }
+    startNext();
 
     try {
         const marker = encodeSkippableJson({ t: "FCA", v: 1 });
@@ -251,8 +291,13 @@ async function* generateFramedArchive(
         yield headHeader;
         yield head;
 
-        for (const item of children) {
-            const code = await item.exited;
+        for (const item of items) {
+            startNext();
+            const exited = item.exited;
+            if (!exited) {
+                throw new Error(`Save fragment ${item.index} was never started`);
+            }
+            const code = await exited;
             if (code !== 0) {
                 throw new Error(
                     `Save fragment failed (${code}): ${Buffer.concat(item.stderr).toString("utf8").slice(-2000)}`
@@ -311,6 +356,8 @@ async function* generateFramedArchive(
 
         metrics.setMeta("parallelFragments", plan.groups.length);
         metrics.setMeta("frameEstimatedBytes", plan.estimatedBytes);
+        metrics.setMeta("frameConcurrencyLimit", concurrency);
+        metrics.setMeta("frameConcurrencyMax", maxRunning);
         metrics.setMeta("deferredHardlinks", totalStats.hardlinks);
         metrics.setMeta("framedArchive", true);
         metrics.setMeta("frameZstdMemory", zstdMemory);
@@ -330,8 +377,8 @@ async function* generateFramedArchive(
         metrics.setMeta("frameSpoolFragmentBytes", spoolFragmentBytes);
         options.onStats?.(totalStats);
     } finally {
-        for (const item of children) {
-            if (item.child.exitCode === null) {
+        for (const item of items) {
+            if (item.child && item.child.exitCode === null) {
                 item.child.kill("SIGKILL");
             }
         }

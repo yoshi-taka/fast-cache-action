@@ -1432,9 +1432,13 @@ export function planParallelFragments(options: TarCreateOptions): ParallelPlan |
     const children = readdirSync(root).sort();
     const minChildren = Math.max(2, parseInt(process.env["FAST_CACHE_PARALLEL_MIN_CHILDREN"] ?? "64", 10));
     const requested = parseInt(process.env["FAST_CACHE_PARALLEL_WORKERS"] ?? "0", 10);
+    // An explicit frame count is honoured up to the number of children: with
+    // the separate concurrency limit, total frames no longer have to fit the
+    // CPU count. The default still avoids oversubscribing the machine.
     const workers = Math.min(
-        requested > 0 ? requested : 4,
-        Math.max(1, cpus().length - 1),
+        requested > 0
+            ? requested
+            : Math.min(4, Math.max(1, cpus().length - 1)),
         children.length
     );
     if (children.length < minChildren || workers < 2) {

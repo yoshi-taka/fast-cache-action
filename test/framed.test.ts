@@ -18,6 +18,7 @@ const saved = {
     ready: process.env["FAST_CACHE_FRAGMENT_READY"],
     script: process.env["FAST_CACHE_FRAGMENT_SCRIPT"],
     workers: process.env["FAST_CACHE_PARALLEL_WORKERS"],
+    concurrency: process.env["FAST_CACHE_FRAGMENT_CONCURRENCY"],
     nativeWalk: process.env["FAST_CACHE_NATIVE_WALK"],
     nativeEncode: process.env["FAST_CACHE_NATIVE_ENCODE"],
     nativeCompress: process.env["FAST_CACHE_NATIVE_COMPRESS"],
@@ -32,6 +33,7 @@ afterEach(async () => {
         FAST_CACHE_FRAGMENT_READY: saved.ready,
         FAST_CACHE_FRAGMENT_SCRIPT: saved.script,
         FAST_CACHE_PARALLEL_WORKERS: saved.workers,
+        FAST_CACHE_FRAGMENT_CONCURRENCY: saved.concurrency,
         FAST_CACHE_NATIVE_WALK: saved.nativeWalk,
         FAST_CACHE_NATIVE_ENCODE: saved.nativeEncode,
         FAST_CACHE_NATIVE_COMPRESS: saved.nativeCompress,
@@ -297,6 +299,27 @@ test("frame-aware streaming works without concatenated-frame decoding", async ()
     expect(await treeManifest(path.join(split, "tree"))).toEqual(
         await treeManifest(tree)
     );
+});
+
+test("frames can compress one at a time", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const tree = await makeLinkedTree(workspace);
+    enableFragments();
+    process.env["FAST_CACHE_PARALLEL_WORKERS"] = "3";
+    process.env["FAST_CACHE_FRAGMENT_CONCURRENCY"] = "1";
+    const archive = await framedArchive(workspace, tree);
+
+    const out = path.join(workspace, "serial-out");
+    await mkdir(out);
+    const extractor = new TarExtractor({ destination: out });
+    await feedFramedStream(
+        archive,
+        (async function* (): AsyncGenerator<Uint8Array> {})(),
+        extractor
+    );
+    await extractor.finish();
+    expect(await treeManifest(path.join(out, "tree"))).toEqual(await treeManifest(tree));
 });
 
 test("fast tar mode reads our PAX paths", async () => {
