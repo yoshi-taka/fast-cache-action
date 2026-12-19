@@ -33,6 +33,16 @@ function retryable(status: number): boolean {
     return status === 429 || status === 502 || status === 503 || status === 504 || status >= 500;
 }
 
+/** HTTP behaviour of the cache service for the benchmark report. */
+export const httpCounters = { requests: 0, retries: 0, status429: 0, status503: 0 };
+
+function noteResponse(status: number, retried: boolean): void {
+    httpCounters.requests++;
+    if (status === 429) httpCounters.status429++;
+    if (status === 503) httpCounters.status503++;
+    if (retried) httpCounters.retries++;
+}
+
 export function joinBase(base: string, suffix: string): string {
     const normalized = base.endsWith("/") ? base : `${base}/`;
     return `${normalized}${suffix}`;
@@ -69,6 +79,7 @@ export async function fetchJson<T>(
                 headers,
                 signal: options.signal
             });
+            noteResponse(response.status, !response.ok && attempt < attempts && retryable(response.status));
             const text = await response.text();
             let body: T;
             try {
@@ -481,6 +492,7 @@ async function putWithRetry(
                 body: body as unknown as BodyInit,
                 signal: options.signal
             });
+            noteResponse(response.status, !response.ok && attempt < attempts && retryable(response.status));
             if (response.ok) {
                 addBytes("upload", body.byteLength);
                 options.onUploaded?.(body.byteLength);
@@ -637,6 +649,10 @@ export class AzureBlockSink {
         }
         setMeta("uploadRequestMs", this.uploadRequestMs);
         setMeta("uploadBytes", this.totalSize);
+        setMeta("httpRequests", httpCounters.requests);
+        setMeta("httpRetries", httpCounters.retries);
+        setMeta("http429", httpCounters.status429);
+        setMeta("http503", httpCounters.status503);
         return { size: this.totalSize };
     }
 }
@@ -757,6 +773,10 @@ export class ChunkUploadSink {
         }
         setMeta("uploadRequestMs", this.uploadRequestMs);
         setMeta("uploadBytes", this.totalSize);
+        setMeta("httpRequests", httpCounters.requests);
+        setMeta("httpRetries", httpCounters.retries);
+        setMeta("http429", httpCounters.status429);
+        setMeta("http503", httpCounters.status503);
         return { size: this.totalSize };
     }
 }

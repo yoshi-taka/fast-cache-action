@@ -523,3 +523,41 @@ jobs:
             ${{ runner.temp }}/*.jsonl
             ${{ runner.temp }}/timings.txt
           if-no-files-found: ignore
+
+  upload-config-ab:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Populate the repository cache
+        run: |
+          git clone --depth 1 https://github.com/etcd-io/etcd "$RUNNER_TEMP/repo"
+          cd "$RUNNER_TEMP/repo"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go mod download
+      - name: Sweep upload block size and concurrency
+        uses: ./bench/upload-ab
+        with:
+          path: ${{ runner.temp }}/modcache
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upload-config-ab-${{ strategy.job-index }}
+          path: |
+            ${{ runner.temp }}/upload-ab.jsonl
+            ${{ runner.temp }}/upload-ab-*.jsonl
+          if-no-files-found: ignore
