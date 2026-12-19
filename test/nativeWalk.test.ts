@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { createNativeWalker, decodeWalkBatch, type NativeWalkEntry, type NativeWalker } from "../src/archive/nativeWalk";
 import { TarExtractor } from "../src/archive/reader";
 import { createIterativeTarStream } from "../src/archive/writer";
+import { createDecompressor } from "../src/archive/compression";
 import { captureEnv, cleanup, makeSampleTree, tempDir, treeManifest } from "./helpers";
 
 const dirs: string[] = [];
@@ -101,6 +102,27 @@ async function tarBytes(workspace: string, roots: string[]): Promise<Buffer> {
     for await (const chunk of createIterativeTarStream({ workspace, roots })) {
         chunks.push(Buffer.from(chunk));
     }
+    return Buffer.concat(chunks);
+}
+
+async function compressedTarBytes(workspace: string, roots: string[]): Promise<Buffer> {
+    const chunks: Buffer[] = [];
+    for await (const chunk of createIterativeTarStream({ workspace, roots, compress: true })) {
+        chunks.push(Buffer.from(chunk));
+    }
+    return Buffer.concat(chunks);
+}
+
+async function decompressZstd(archive: Uint8Array): Promise<Buffer> {
+    const chunks: Buffer[] = [];
+    const decompressor = createDecompressor("zstd")!;
+    const consumer = (async () => {
+        for await (const chunk of decompressor) {
+            chunks.push(Buffer.from(chunk));
+        }
+    })();
+    decompressor.end(archive);
+    await consumer;
     return Buffer.concat(chunks);
 }
 
@@ -355,6 +377,93 @@ console.log(JSON.stringify({ entries }));
         expect(stderr).toBe("");
         expect(code).toBe(0);
         expect((JSON.parse(stdout.trim()) as { entries: number }).entries).toBe(expected);
+    } finally {
+        restore();
+    }
+});
+
+test("native compression round-trips to the D1 tar", async () => {
+    const restore = captureEnv(["FAST_CACHE_NATIVE_WALK", "FAST_CACHE_NATIVE_ENCODE"]);
+    try {
+        const workspace = await tempDir();
+        dirs.push(workspace);
+        await makeSampleTree(workspace);
+        const tree = path.join(workspace, "tree");
+        process.env["FAST_CACHE_NATIVE_WALK"] = "1";
+        process.env["FAST_CACHE_NATIVE_ENCODE"] = "1";
+        const native = createNativeWalker();
+        if (!native || !native.symbols.walkZstdAvailable()) {
+            return;
+        }
+        // The sample tree has a hardlink and a long path, so the fallback
+        // record and walkCompressInput path are exercised too.
+        const plain = await tarBytes(workspace, [tree]);
+        const compressed = await compressedTarBytes(workspace, [tree]);
+        // Standard zstd frame magic; JS must not append the tar end blocks.
+        expect(compressed[0]).toBe(0x28);
+        expect(compressed[1]).toBe(0xb5);
+        expect(compressed[2]).toBe(0x2f);
+        expect(compressed[3]).toBe(0xfd);
+        const decoded = await decompressZstd(compressed);
+        expect(decoded.equals(plain)).toBe(true);
+
+        const out = path.join(workspace, "out");
+        await mkdir(out);
+        const extractor = new TarExtractor({ destination: out });
+        await extractor.write(decoded);
+        await extractor.finish();
+        expect(await treeManifest(path.join(out, "tree"))).toEqual(await treeManifest(tree));
+
+        // Interoperability: the frame is readable by the zstd CLI and the tar
+        // bytes by system tar.
+        if (Bun.which("zstd")) {
+            const archiveFile = path.join(workspace, "native.tar.zst");
+            await writeFile(archiveFile, compressed);
+            const zstd = Bun.spawnSync(["zstd", "-d", "-c", archiveFile]);
+            expect(zstd.exitCode).toBe(0);
+            expect(Buffer.from(zstd.stdout).equals(plain)).toBe(true);
+        }
+        if (Bun.which("tar")) {
+            const tarFile = path.join(workspace, "native.tar");
+            await writeFile(tarFile, decoded);
+            const tarOut = path.join(workspace, "tar-out");
+            await mkdir(tarOut);
+            const extracted = Bun.spawnSync(["tar", "-xf", tarFile, "-C", tarOut]);
+            expect(extracted.exitCode).toBe(0);
+            expect(await treeManifest(path.join(tarOut, "tree"))).toEqual(await treeManifest(tree));
+        }
+    } finally {
+        restore();
+    }
+});
+
+test("native compression releases the walker when the consumer stops early", async () => {
+    const restore = captureEnv(["FAST_CACHE_NATIVE_WALK", "FAST_CACHE_NATIVE_ENCODE"]);
+    try {
+        const workspace = await tempDir();
+        dirs.push(workspace);
+        await makeSampleTree(workspace);
+        const tree = path.join(workspace, "tree");
+        process.env["FAST_CACHE_NATIVE_WALK"] = "1";
+        process.env["FAST_CACHE_NATIVE_ENCODE"] = "1";
+        const native = createNativeWalker();
+        if (!native || !native.symbols.walkZstdAvailable()) {
+            return;
+        }
+        // Breaking the for-await must run walkClose; the walker has only four
+        // slots, so a leaked handle fails a later walkOpen with EMFILE.
+        for (let round = 0; round < 6; round++) {
+            let chunks = 0;
+            for await (const _chunk of createIterativeTarStream({ workspace, roots: [tree], compress: true })) {
+                chunks++;
+                break;
+            }
+            expect(chunks).toBe(1);
+        }
+        // The walker is still usable and the next frame is complete.
+        const compressed = await compressedTarBytes(workspace, [tree]);
+        const decoded = await decompressZstd(compressed);
+        expect(decoded.equals(await tarBytes(workspace, [tree]))).toBe(true);
     } finally {
         restore();
     }

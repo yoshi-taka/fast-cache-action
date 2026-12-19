@@ -43,7 +43,10 @@ export const WALK_COUNTERS = {
     fstatNs: 23,
     fstatCalls: 24,
     pax: 25,
-    paxBytes: 26
+    paxBytes: 26,
+    compressIn: 27,
+    compressOut: 28,
+    zstdMemory: 29
 } as const;
 
 export type WalkKind = "dir" | "file" | "symlink" | "other" | "error";
@@ -72,9 +75,23 @@ export interface NativeWalkEntry {
 
 export interface NativeWalker {
     symbols: {
-        walkOpen(root: string, timing?: boolean, readers?: number, encode?: boolean): number;
+        walkOpen(
+            root: string,
+            timing?: boolean,
+            readers?: number,
+            encode?: boolean,
+            compress?: boolean,
+            tarEnd?: boolean
+        ): number;
         walkWorkspace(handle: number, workspace: string): void;
         walkNext(handle: number, buffer: Buffer, capacity: number): number;
+        /** E1: compress JS-encoded fallback tar bytes; out is reused per call. */
+        walkCompressInput(
+            handle: number,
+            input: Uint8Array,
+            out: Buffer
+        ): { produced: number; consumed: number };
+        walkZstdAvailable(): boolean;
         walkClose(handle: number): void;
         walkCounter(handle: number, index: number): number;
     };
@@ -85,6 +102,15 @@ interface RawWalker {
         walkOpen(root: Buffer, flags: number): number;
         walkWorkspace(handle: number, workspace: Buffer): void;
         walkNext(handle: number, buffer: Buffer, capacity: number): number;
+        walkCompressInput(
+            handle: number,
+            input: Uint8Array,
+            length: number,
+            out: Buffer,
+            capacity: number,
+            consumed: Buffer
+        ): number;
+        walkZstdAvailable(): number;
         walkClose(handle: number): void;
         walkCounter(handle: number, index: number): bigint;
     };
@@ -166,21 +192,45 @@ const WALK_SYMBOLS = {
     walkOpen: { args: ["ptr", "i32"], returns: "i32" },
     walkWorkspace: { args: ["i32", "ptr"], returns: "void" },
     walkNext: { args: ["i32", "ptr", "i32"], returns: "i32" },
+    walkCompressInput: {
+        args: ["i32", "ptr", "i32", "ptr", "i32", "ptr"],
+        returns: "i32"
+    },
+    walkZstdAvailable: { args: [], returns: "i32" },
     walkClose: { args: ["i32"], returns: "void" },
     walkCounter: { args: ["i32", "i32"], returns: "u64" }
 };
 
 function wrap(raw: RawWalker): NativeWalker {
+    // One 4-byte out-parameter for walkCompressInput's consumed count.
+    const consumed = Buffer.alloc(4);
     return {
         symbols: {
-            walkOpen: (root, timing, readers, encode) =>
+            walkOpen: (root, timing, readers, encode, compress, tarEnd) =>
                 raw.symbols.walkOpen(
                     Buffer.from(`${root}\0`),
-                    (timing ? 1 : 0) | ((readers ?? 0) << 8) | (encode ? 2 : 0)
+                    (timing ? 1 : 0) |
+                        ((readers ?? 0) << 8) |
+                        (encode ? 2 : 0) |
+                        (compress ? 4 : 0) |
+                        (tarEnd ? 8 : 0)
                 ),
             walkWorkspace: (handle, workspace) =>
                 raw.symbols.walkWorkspace(handle, Buffer.from(`${workspace}\0`)),
             walkNext: raw.symbols.walkNext,
+            walkCompressInput: (handle, input, out) => {
+                consumed.writeUInt32LE(0, 0);
+                const produced = raw.symbols.walkCompressInput(
+                    handle,
+                    input,
+                    input.byteLength,
+                    out,
+                    out.byteLength,
+                    consumed
+                );
+                return { produced, consumed: consumed.readUInt32LE(0) };
+            },
+            walkZstdAvailable: () => raw.symbols.walkZstdAvailable() !== 0,
             walkClose: raw.symbols.walkClose,
             walkCounter: (handle, index) => Number(raw.symbols.walkCounter(handle, index))
         }

@@ -49,9 +49,13 @@ function arg(name: string, fallback?: string): string {
 async function writeAll(iterable: AsyncIterable<Uint8Array>, file: string): Promise<number> {
     const stream = createWriteStream(file, { highWaterMark: 1024 * 1024 });
     let bytes = 0;
+    // Native-compressed chunks are views of one reused walker buffer. The
+    // production sinks copy synchronously, so the bench file sink does the
+    // same here; an async fs write would retain the view past the next call.
+    const copy = process.env["FAST_CACHE_NATIVE_COMPRESS"] === "1";
     for await (const chunk of iterable) {
         bytes += chunk.byteLength;
-        if (!stream.write(chunk)) {
+        if (!stream.write(copy ? Buffer.from(chunk) : chunk)) {
             await new Promise<void>(resolve => stream.once("drain", resolve));
         }
     }
@@ -63,13 +67,16 @@ async function saveOurs(workspace: string, archive: string, method: CompressionM
     const roots = (await resolvePaths([rootName], workspace)).roots;
     metrics.start("save.pack");
     const options = { workspace, roots };
-    const framed = createFramedArchiveStream(options, method);
-    const source = framed ?? compressIterable(
-        createArchiveStream(options),
-        method,
-        bytes => metrics.addBytes("archive.uncompressed", bytes),
-        createSaveCompressor
-    );
+    const nativeCompress = process.env["FAST_CACHE_NATIVE_COMPRESS"] === "1";
+    const framed = nativeCompress ? undefined : createFramedArchiveStream(options, method);
+    const source = framed ?? (nativeCompress
+        ? createArchiveStream({ ...options, compress: true })
+        : compressIterable(
+              createArchiveStream(options),
+              method,
+              bytes => metrics.addBytes("archive.uncompressed", bytes),
+              createSaveCompressor
+          ));
     metrics.start("save.write");
     try {
         const size = await writeAll(source, archive);
@@ -307,16 +314,21 @@ async function readOnly(workspace: string): Promise<void> {
 async function tarOnly(workspace: string, archive: string, writeFile: boolean): Promise<void> {
     const roots = (await resolvePaths([arg("root", "tree")], workspace)).roots;
     metrics.start("save.pack");
+    const options = {
+        workspace,
+        roots,
+        compress: process.env["FAST_CACHE_NATIVE_COMPRESS"] === "1"
+    };
     let bytes = 0;
     if (!writeFile) {
         // Pure walk + encode: no output write, which the production pipeline
         // never does for the uncompressed tar.
-        for await (const chunk of createArchiveStream({ workspace, roots })) {
+        for await (const chunk of createArchiveStream(options)) {
             bytes += chunk.byteLength;
         }
     } else {
         const stream = createWriteStream(archive, { highWaterMark: 1024 * 1024 });
-        for await (const chunk of createArchiveStream({ workspace, roots })) {
+        for await (const chunk of createArchiveStream(options)) {
             bytes += chunk.byteLength;
             if (!stream.write(chunk)) {
                 await new Promise<void>(resolve => stream.once("drain", resolve));

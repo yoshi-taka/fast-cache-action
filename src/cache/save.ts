@@ -7,7 +7,7 @@ import * as core from "../runtime/core";
 import { CacheFileSizeLimit, CompressionMethod } from "../constants";
 import { ValidationError } from "../errors";
 import * as metrics from "../metrics";
-import { createArchiveStream, type TarCreateStats } from "../archive/writer";
+import { createArchiveStream, nativeCompressionEnabled, type TarCreateStats } from "../archive/writer";
 import { createFramedArchiveStream } from "../archive/framed";
 import { resolvePaths, workspacePath } from "../archive/paths";
 import { compressIterable, createSaveCompressor } from "../archive/compression";
@@ -198,18 +198,25 @@ async function streamArchive(
         // Observe an early failure even if planning throws before the first yield.
         destination.catch(() => undefined);
     }
-    const framed = createFramedArchiveStream(archiveOptions, method);
+    // E1: when the native encoder compresses the single stream itself, the
+    // archive source is already zstd and framing is skipped (each fragment
+    // would compress separately). Opt-in via FAST_CACHE_NATIVE_COMPRESS=1.
+    const nativeCompressed =
+        method !== CompressionMethod.Gzip && nativeCompressionEnabled(archiveOptions);
+    const framed = nativeCompressed ? undefined : createFramedArchiveStream(archiveOptions, method);
     let source: AsyncIterable<Uint8Array>;
     if (framed) {
         source = framed;
     } else {
         sink = await destination;
-        source = compressIterable(
-            createArchiveStream(archiveOptions),
-            method,
-            bytes => metrics.addBytes("archive.uncompressed", bytes),
-            createSaveCompressor
-        );
+        source = nativeCompressed
+            ? createArchiveStream({ ...archiveOptions, compress: true })
+            : compressIterable(
+                  createArchiveStream(archiveOptions),
+                  method,
+                  bytes => metrics.addBytes("archive.uncompressed", bytes),
+                  createSaveCompressor
+              );
     }
     metrics.start("save.upload");
     let uploaded = 0;

@@ -51,6 +51,8 @@ extern int pthread_cond_destroy(void *);
 extern int pthread_cond_wait(void *, void *);
 extern int pthread_cond_signal(void *);
 extern int pthread_cond_broadcast(void *);
+extern void *dlopen(const char *, int);
+extern void *dlsym(void *, const char *);
 #define AT_FDCWD (-100)
 #define AT_SYMLINK_NOFOLLOW 0x100
 #define O_RDONLY 0
@@ -69,6 +71,8 @@ extern int pthread_cond_broadcast(void *);
 #define ENAMETOOLONG 36
 #define ELOOP 40
 #define ENOBUFS 105
+#define ENOSYS 38
+#define EIO 5
 #define DT_UNKNOWN 0
 #define DT_DIR 4
 #define DT_REG 8
@@ -76,6 +80,7 @@ extern int pthread_cond_broadcast(void *);
 #define lastError() (*__errno_location())
 #else
 #include <dirent.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -126,6 +131,7 @@ enum {
     MAX_LINK = 65536,
     READ_WINDOW = 64,
     READ_FILE_LIMIT = 64 * 1024,
+    TAR_STAGE_SIZE = 1024 * 1024,
     // walkCounter indices. Timing counters are nanoseconds; the rest are calls.
     COUNTER_GETDENTS_NS = 0,
     COUNTER_STAT_NS = 1,
@@ -154,7 +160,10 @@ enum {
     COUNTER_FSTAT_CALLS = 24,
     COUNTER_PAX = 25,
     COUNTER_PAX_BYTES = 26,
-    COUNTER_COUNT = 27
+    COUNTER_COMPRESS_IN = 27,
+    COUNTER_COMPRESS_OUT = 28,
+    COUNTER_ZSTD_MEMORY = 29,
+    COUNTER_COUNT = 30
 };
 
 #define S_IFMT_ 0170000
@@ -230,6 +239,19 @@ typedef struct {
     int locksReady;
     int shutdown;
     int encode;
+    // E1: compress the encoder's tar bytes in-process. `tarBuf` is walker-owned
+    // staging between the tar encoder and zstd; bytes in [tarPos, tarLen) have
+    // not been consumed by zstd yet. `zstd` is one CStream per walker handle.
+    int compress;
+    int tarEnd;
+    int tarEnded;
+    int zstdEnded;
+    int zstdFailed;
+    void *zstd;
+    char *tarBuf;
+    unsigned tarCap;
+    unsigned tarLen;
+    unsigned tarPos;
     char *workspace;
     unsigned workspaceLen;
     char *nameBuf;
@@ -241,6 +263,114 @@ static Walker *walkers[MAX_SLOTS];
 static int releaseFrameFd(Walker *walker, unsigned exclude);
 static void *readerMain(void *argument);
 static void attachRead(Walker *walker, int dirfd, const char *name, Pending *slot);
+
+// --- libzstd, loaded at runtime -------------------------------------------
+//
+// The walker is compiled in memory by Bun's bundled TCC and runs on hosts
+// without zstd development headers, so the small API surface used here is
+// declared locally and resolved through dlopen/dlsym. One library handle is
+// kept for the process; each walker owns its own CStream.
+typedef struct { const void *src; unsigned long size; unsigned long pos; } ZstdIn;
+typedef struct { void *dst; unsigned long size; unsigned long pos; } ZstdOut;
+typedef void *(*ZstdCreateFn)(void);
+typedef unsigned long (*ZstdFreeFn)(void *);
+typedef unsigned long (*ZstdInitFn)(void *, int);
+typedef unsigned long (*ZstdCompress2Fn)(void *, ZstdOut *, ZstdIn *, int);
+typedef unsigned long (*ZstdCompressFn)(void *, ZstdOut *, ZstdIn *);
+typedef unsigned long (*ZstdEndFn)(void *, ZstdOut *);
+typedef unsigned (*ZstdIsErrorFn)(unsigned long);
+typedef const char *(*ZstdErrorNameFn)(unsigned long);
+typedef unsigned long (*ZstdSizeofFn)(const void *);
+
+enum { ZSTD_E_CONTINUE_ = 0, ZSTD_E_END_ = 2 };
+
+typedef struct {
+    ZstdCreateFn create;
+    ZstdFreeFn free;
+    ZstdInitFn init;
+    ZstdCompress2Fn compress2;
+    ZstdCompressFn compress;
+    ZstdEndFn end;
+    ZstdIsErrorFn isError;
+    ZstdErrorNameFn errorName;
+    ZstdSizeofFn sizeofStream;
+    int tried;
+    int ready;
+} ZstdApi;
+
+static ZstdApi zstdApi;
+
+static void *openLibrary(const char *name) {
+#if defined(__linux__)
+    return dlopen(name, 2); // RTLD_NOW
+#else
+    return dlopen(name, RTLD_NOW | RTLD_LOCAL);
+#endif
+}
+
+static void *librarySymbol(void *library, const char *name) {
+    return dlsym(library, name);
+}
+
+// Resolve once per process. Returns 0 when the stream API is usable.
+static int loadZstd(void) {
+    if (zstdApi.ready) return 0;
+    if (zstdApi.tried) return -1;
+    zstdApi.tried = 1;
+    static const char *names[] = {
+#if defined(__APPLE__)
+        "libzstd.dylib",
+        "libzstd.1.dylib",
+        "/opt/homebrew/lib/libzstd.dylib",
+        "/usr/local/lib/libzstd.dylib",
+        "/opt/homebrew/opt/zstd/lib/libzstd.dylib",
+        "/usr/local/opt/zstd/lib/libzstd.dylib",
+#else
+        "libzstd.so.1",
+        "libzstd.so",
+        "/usr/lib/x86_64-linux-gnu/libzstd.so.1",
+        "/usr/lib/aarch64-linux-gnu/libzstd.so.1",
+        "/lib/x86_64-linux-gnu/libzstd.so.1",
+        "/lib/aarch64-linux-gnu/libzstd.so.1",
+        "/usr/lib/libzstd.so.1",
+        "/usr/local/lib/libzstd.so.1",
+#endif
+        0
+    };
+    void *library = 0;
+    for (unsigned i = 0; names[i] && !library; i++) {
+        library = openLibrary(names[i]);
+    }
+    if (!library) return -1;
+    zstdApi.create = (ZstdCreateFn)librarySymbol(library, "ZSTD_createCStream");
+    zstdApi.free = (ZstdFreeFn)librarySymbol(library, "ZSTD_freeCStream");
+    zstdApi.init = (ZstdInitFn)librarySymbol(library, "ZSTD_initCStream");
+    zstdApi.compress2 = (ZstdCompress2Fn)librarySymbol(library, "ZSTD_compressStream2");
+    zstdApi.compress = (ZstdCompressFn)librarySymbol(library, "ZSTD_compressStream");
+    zstdApi.end = (ZstdEndFn)librarySymbol(library, "ZSTD_endStream");
+    zstdApi.isError = (ZstdIsErrorFn)librarySymbol(library, "ZSTD_isError");
+    zstdApi.errorName = (ZstdErrorNameFn)librarySymbol(library, "ZSTD_getErrorName");
+    zstdApi.sizeofStream = (ZstdSizeofFn)librarySymbol(library, "ZSTD_sizeof_CStream");
+    if (!zstdApi.create || !zstdApi.free || !zstdApi.init || !zstdApi.isError ||
+        (!zstdApi.compress2 && (!zstdApi.compress || !zstdApi.end))) {
+        return -1;
+    }
+    zstdApi.ready = 1;
+    return 0;
+}
+
+static unsigned long zstdContinue(void *stream, ZstdOut *out, ZstdIn *in) {
+    if (zstdApi.compress2) return zstdApi.compress2(stream, out, in, ZSTD_E_CONTINUE_);
+    return zstdApi.compress(stream, out, in);
+}
+
+static unsigned long zstdFinish(void *stream, ZstdOut *out) {
+    if (zstdApi.compress2) {
+        ZstdIn empty = { 0, 0, 0 };
+        return zstdApi.compress2(stream, out, &empty, ZSTD_E_END_);
+    }
+    return zstdApi.end(stream, out);
+}
 
 #if defined(__linux__)
 // x86-64 Linux stat layout written by fstatat. Field offsets are part of the
@@ -810,6 +940,14 @@ static void destroyWalker(Walker *walker) {
     free(walker->pendingPath);
     free(walker->workspace);
     free(walker->nameBuf);
+    // The CStream is walker-owned and freed even after an error or abort.
+    // Nothing else can reference it: one stream per handle, one owner.
+    if (walker->zstd) {
+        zstdApi.free(walker->zstd);
+        walker->zstd = 0;
+    }
+    free(walker->tarBuf);
+    walker->tarBuf = 0;
     if (walker->locksReady) {
         condDestroy(&walker->doneCond);
         condDestroy(&walker->workCond);
@@ -853,6 +991,44 @@ int walkOpen(const char *root, int flags) {
     walker->nameBuf = 0;
     walker->nameCap = 0;
     for (int i = 0; i < COUNTER_COUNT; i++) walker->counters[i] = 0;
+
+    walker->compress = (((flags >> 2) & 1) && walker->encode) ? 1 : 0;
+    // Bit 3 puts the end-of-archive blocks inside the compressed frame; the
+    // JS layer then must not append them again.
+    walker->tarEnd = ((flags >> 3) & 1) != 0;
+    walker->tarEnded = 0;
+    walker->zstdEnded = 0;
+    walker->zstdFailed = 0;
+    walker->zstd = 0;
+    walker->tarBuf = 0;
+    walker->tarCap = 0;
+    walker->tarLen = 0;
+    walker->tarPos = 0;
+    if (walker->compress) {
+        if (loadZstd() < 0) {
+            destroyWalker(walker);
+            return -ENOSYS;
+        }
+        walker->zstd = zstdApi.create();
+        if (!walker->zstd) {
+            destroyWalker(walker);
+            return -ENOMEM;
+        }
+        unsigned long initResult = zstdApi.init(walker->zstd, 3);
+        if (zstdApi.isError(initResult)) {
+            destroyWalker(walker);
+            return -EINVAL;
+        }
+        walker->tarBuf = malloc(TAR_STAGE_SIZE);
+        if (!walker->tarBuf) {
+            destroyWalker(walker);
+            return -ENOMEM;
+        }
+        walker->tarCap = TAR_STAGE_SIZE;
+        if (zstdApi.sizeofStream) {
+            walker->counters[COUNTER_ZSTD_MEMORY] = zstdApi.sizeofStream(walker->zstd);
+        }
+    }
 
     walker->pending = malloc(READ_WINDOW * sizeof(Pending));
     if (!walker->pending) {
@@ -1721,6 +1897,129 @@ static int emitFallbackSegment(char *out, int capacity, Pending *slot) {
     return need + 8;
 }
 
+// Close an open raw segment header: store its payload length, or drop the
+// header when nothing follows it.
+static void finishRawSegment(char *out, int *used, int *rawHeader, int rawStart) {
+    if (*rawHeader < 0) return;
+    unsigned length = (unsigned)(*used - rawStart);
+    if (length) {
+        out[*rawHeader] = 0;
+        out[*rawHeader + 1] = 0;
+        out[*rawHeader + 2] = 0;
+        out[*rawHeader + 3] = 0;
+        put32(out + *rawHeader + 4, length);
+    } else {
+        *used = *rawHeader;
+    }
+    *rawHeader = -1;
+}
+
+// Encode one native-eligible pending entry into dst. The header and its PAX
+// records are written atomically or not at all; file payload and padding may
+// be partial and continue on the next call. The pending slot is released once
+// the whole entry has been written.
+static int encodeNativeEntry(Walker *walker, Pending *slot, unsigned nameLen, char *dst, int capacity) {
+    int used = 0;
+    if (!slot->headerWritten) {
+        int needsPax = nameLen > 100 || slot->linkLen > 100;
+        unsigned paxLen = 0;
+        if (needsPax) {
+            if (nameLen > 100) paxLen += paxRecordLength("path", nameLen);
+            if (slot->linkLen > 100) paxLen += paxRecordLength("linkpath", slot->linkLen);
+        }
+        unsigned paxPadded = (paxLen + 511) & ~511u;
+        unsigned total = 512 + (needsPax ? 512 + paxPadded : 0);
+        if (capacity < (int)total) return -ENOBUFS;
+        unsigned long long started = timeStart(walker);
+        if (needsPax) {
+            char *header = dst;
+            memset(header, 0, 512);
+            const char *base = 0;
+            unsigned baseLen = baseNameLength(walker->nameBuf, nameLen, &base);
+            if (baseLen > 80) baseLen = 80;
+            memcpy(header, "PaxHeaders/", 11);
+            memcpy(header + 11, base, baseLen);
+            writeOctalField(header + 100, 8, 0644);
+            writeOctalField(header + 108, 8, slot->info.uid);
+            writeOctalField(header + 116, 8, slot->info.gid);
+            writeOctalField(header + 124, 12, paxLen);
+            writeOctalField(header + 136, 12, (unsigned long long)slot->info.mtime);
+            header[156] = 'x';
+            writeUstarMagic(header);
+            writeOctalField(header + 329, 8, 0);
+            writeOctalField(header + 337, 8, 0);
+            finishChecksum(header);
+            used += 512;
+            char *payload = dst + used;
+            unsigned written = 0;
+            if (nameLen > 100) {
+                written += paxRecord(payload + written, "path", walker->nameBuf, nameLen);
+            }
+            if (slot->linkLen > 100) {
+                written += paxRecord(payload + written, "linkpath", slot->link, slot->linkLen);
+            }
+            used += (int)paxLen;
+            if (paxPadded > paxLen) {
+                memset(dst + used, 0, paxPadded - paxLen);
+                used += (int)(paxPadded - paxLen);
+            }
+            walker->counters[COUNTER_PAX]++;
+            walker->counters[COUNTER_PAX_BYTES] += 512 + paxLen;
+        }
+        encodeNativeHeader(dst + used, walker, slot, nameLen);
+        timeAdd(walker, COUNTER_ENCODE_NS, started);
+        used += 512;
+        slot->headerWritten = 1;
+        if (isFile(slot->info.mode)) {
+            slot->remaining = slot->info.size;
+            slot->padding = (512 - (slot->info.size % 512)) % 512;
+        }
+        walker->counters[COUNTER_SUMMARY_ENTRIES]++;
+        if (isDir(slot->info.mode)) {
+            walker->counters[COUNTER_SUMMARY_DIRS]++;
+        } else if (isFile(slot->info.mode)) {
+            walker->counters[COUNTER_SUMMARY_FILES]++;
+        } else {
+            walker->counters[COUNTER_SUMMARY_SYMLINKS]++;
+        }
+    }
+    if (slot->remaining) {
+        for (;;) {
+            int room = capacity - used;
+            if (room <= 0) return used;
+            unsigned want = slot->remaining < (unsigned long long)room
+                ? (unsigned)slot->remaining
+                : (unsigned)room;
+            unsigned long long started = timeStart(walker);
+            long got = read(slot->fd, dst + used, want);
+            int error = got < 0 ? lastError() : 0;
+            timeAdd(walker, COUNTER_READ_NS, started);
+            if (got < 0 && error == EINTR) continue;
+            if (got <= 0) {
+                // Match the JS writer: a short file leaves zero padding.
+                slot->padding += slot->remaining;
+                slot->remaining = 0;
+            } else {
+                used += (int)got;
+                slot->remaining -= (unsigned long long)got;
+                walker->counters[COUNTER_SUMMARY_BYTES] += (unsigned long long)got;
+            }
+            break;
+        }
+        if (slot->remaining) return used;
+    }
+    if (slot->padding) {
+        unsigned room = (unsigned)(capacity - used);
+        unsigned take = slot->padding < room ? (unsigned)slot->padding : room;
+        if (take) memset(dst + used, 0, take);
+        used += take;
+        slot->padding -= take;
+    }
+    if (slot->padding) return used;
+    releasePending(walker);
+    return used;
+}
+
 // Raw tar bytes (tag 0) and fallback records (tag 1) share one segment stream:
 //   u8 tag, u8 reserved, u16 reserved, u32 length, body
 static int encodeStep(Walker *walker, char *out, int capacity) {
@@ -1738,19 +2037,7 @@ static int encodeStep(Walker *walker, char *out, int capacity) {
         Pending *slot = &walker->pending[walker->pendingHead % READ_WINDOW];
         unsigned nameLen = 0;
         if (!nativeEligible(walker, slot, &nameLen)) {
-            if (rawHeader >= 0) {
-                unsigned length = (unsigned)(used - rawStart);
-                if (length) {
-                    out[rawHeader] = 0;
-                    out[rawHeader + 1] = 0;
-                    out[rawHeader + 2] = 0;
-                    out[rawHeader + 3] = 0;
-                    put32(out + rawHeader + 4, length);
-                } else {
-                    used = rawHeader;
-                }
-                rawHeader = -1;
-            }
+            finishRawSegment(out, &used, &rawHeader, rawStart);
             int need = emitFallbackSegment(out + used, capacity - used, slot);
             if (need < 0) break;
             used += need;
@@ -1763,119 +2050,137 @@ static int encodeStep(Walker *walker, char *out, int capacity) {
             used += 8;
             rawStart = used;
         }
-        if (!slot->headerWritten) {
-            int needsPax = nameLen > 100 || slot->linkLen > 100;
-            unsigned paxLen = 0;
-            if (needsPax) {
-                if (nameLen > 100) paxLen += paxRecordLength("path", nameLen);
-                if (slot->linkLen > 100) paxLen += paxRecordLength("linkpath", slot->linkLen);
-            }
-            unsigned paxPadded = (paxLen + 511) & ~511u;
-            unsigned total = 512 + (needsPax ? 512 + paxPadded : 0);
-            if (capacity - used < (int)total) break;
-            unsigned long long started = timeStart(walker);
-            if (needsPax) {
-                char *header = out + used;
-                memset(header, 0, 512);
-                const char *base = 0;
-                unsigned baseLen = baseNameLength(walker->nameBuf, nameLen, &base);
-                if (baseLen > 80) baseLen = 80;
-                memcpy(header, "PaxHeaders/", 11);
-                memcpy(header + 11, base, baseLen);
-                writeOctalField(header + 100, 8, 0644);
-                writeOctalField(header + 108, 8, slot->info.uid);
-                writeOctalField(header + 116, 8, slot->info.gid);
-                writeOctalField(header + 124, 12, paxLen);
-                writeOctalField(header + 136, 12, (unsigned long long)slot->info.mtime);
-                header[156] = 'x';
-                writeUstarMagic(header);
-                writeOctalField(header + 329, 8, 0);
-                writeOctalField(header + 337, 8, 0);
-                finishChecksum(header);
-                used += 512;
-                char *payload = out + used;
-                unsigned written = 0;
-                if (nameLen > 100) {
-                    written += paxRecord(payload + written, "path", walker->nameBuf, nameLen);
-                }
-                if (slot->linkLen > 100) {
-                    written += paxRecord(payload + written, "linkpath", slot->link, slot->linkLen);
-                }
-                used += (int)paxLen;
-                if (paxPadded > paxLen) {
-                    memset(out + used, 0, paxPadded - paxLen);
-                    used += (int)(paxPadded - paxLen);
-                }
-                walker->counters[COUNTER_PAX]++;
-                walker->counters[COUNTER_PAX_BYTES] += 512 + paxLen;
-            }
-            encodeNativeHeader(out + used, walker, slot, nameLen);
-            timeAdd(walker, COUNTER_ENCODE_NS, started);
-            used += 512;
-            slot->headerWritten = 1;
-            if (isFile(slot->info.mode)) {
-                slot->remaining = slot->info.size;
-                slot->padding = (512 - (slot->info.size % 512)) % 512;
-            }
-            walker->counters[COUNTER_SUMMARY_ENTRIES]++;
-            if (isDir(slot->info.mode)) {
-                walker->counters[COUNTER_SUMMARY_DIRS]++;
-            } else if (isFile(slot->info.mode)) {
-                walker->counters[COUNTER_SUMMARY_FILES]++;
-            } else {
-                walker->counters[COUNTER_SUMMARY_SYMLINKS]++;
-            }
-        }
-        if (slot->remaining) {
-            int room = capacity - used;
-            if (room <= 0) break;
-            unsigned want = slot->remaining < (unsigned long long)room
-                ? (unsigned)slot->remaining
-                : (unsigned)room;
-            unsigned long long started = timeStart(walker);
-            long got = read(slot->fd, out + used, want);
-            int error = got < 0 ? lastError() : 0;
-            timeAdd(walker, COUNTER_READ_NS, started);
-            if (got < 0 && error == EINTR) continue;
-            if (got <= 0) {
-                // Match the JS writer: a short file leaves zero padding.
-                slot->padding += slot->remaining;
-                slot->remaining = 0;
-            } else {
-                used += (int)got;
-                slot->remaining -= (unsigned long long)got;
-                walker->counters[COUNTER_SUMMARY_BYTES] += (unsigned long long)got;
-            }
-            if (slot->remaining) break;
-        }
-        if (slot->padding) {
-            unsigned room = (unsigned)(capacity - used);
-            unsigned take = slot->padding < room ? (unsigned)slot->padding : room;
-            if (take) memset(out + used, 0, take);
-            used += take;
-            slot->padding -= take;
-        }
-        if (slot->padding) break;
-        releasePending(walker);
+        unsigned before = walker->pendingHead;
+        int wrote = encodeNativeEntry(walker, slot, nameLen, out + used, capacity - used);
+        if (wrote < 0) break;
+        used += wrote;
+        // The entry did not finish: the output buffer is full for it.
+        if (walker->pendingHead == before) break;
     }
-    if (rawHeader >= 0) {
-        unsigned length = (unsigned)(used - rawStart);
-        if (length) {
-            out[rawHeader] = 0;
-            out[rawHeader + 1] = 0;
-            out[rawHeader + 2] = 0;
-            out[rawHeader + 3] = 0;
-            put32(out + rawHeader + 4, length);
-        } else {
-            used = rawHeader;
-        }
+    finishRawSegment(out, &used, &rawHeader, rawStart);
+    return used;
+}
+
+// zstd allocates its window and workspace on first use, so the size right
+// after init is only the context struct. Record it once the stream has run.
+static void noteZstdMemory(Walker *walker) {
+    if (walker->zstd && zstdApi.sizeofStream) {
+        walker->counters[COUNTER_ZSTD_MEMORY] = zstdApi.sizeofStream(walker->zstd);
     }
+}
+
+// E1: compress the encoder's tar bytes in-process. Tar bytes are staged in
+// walker->tarBuf and compressed into tag-0 segments; fallback records keep
+// tag 1 and JS feeds their tar bytes back through walkCompressInput. The end
+// of the archive (tar end blocks, then ZSTD_e_end) is part of the frame.
+static int encodeCompressedStep(Walker *walker, char *out, int capacity) {
+    if (walker->zstdEnded) return 0;
+    int used = 0;
+    int rawHeader = -1;
+    int rawStart = 0;
+    for (;;) {
+        if (walker->tarPos < walker->tarLen) {
+            if (rawHeader < 0) {
+                if (capacity - used < 8) break;
+                rawHeader = used;
+                used += 8;
+                rawStart = used;
+            }
+            ZstdOut zout = { out + used, (unsigned long)(capacity - used), 0 };
+            ZstdIn zin = { walker->tarBuf, walker->tarLen, walker->tarPos };
+            unsigned long result = zstdContinue(walker->zstd, &zout, &zin);
+            if (zstdApi.isError(result)) {
+                walker->zstdFailed = 1;
+                finishRawSegment(out, &used, &rawHeader, rawStart);
+                return used ? used : -EIO;
+            }
+            walker->tarPos = (unsigned)zin.pos;
+            walker->counters[COUNTER_COMPRESS_IN] += zin.pos;
+            walker->counters[COUNTER_COMPRESS_OUT] += zout.pos;
+            used += (int)zout.pos;
+            // The output buffer is full before zstd consumed the staging
+            // buffer; the unconsumed tail stays walker-owned for the next call.
+            if (walker->tarPos < walker->tarLen) break;
+            walker->tarLen = 0;
+            walker->tarPos = 0;
+            continue;
+        }
+        if (walker->pendingHead == walker->pendingTail && !walkerHasMore(walker)) {
+            if (!walker->tarEnded && walker->tarEnd) {
+                memset(walker->tarBuf, 0, 1024);
+                walker->tarLen = 1024;
+                walker->tarPos = 0;
+                walker->tarEnded = 1;
+                continue;
+            }
+            if (rawHeader < 0) {
+                if (capacity - used < 8) break;
+                rawHeader = used;
+                used += 8;
+                rawStart = used;
+            }
+            ZstdOut zout = { out + used, (unsigned long)(capacity - used), 0 };
+            unsigned long result = zstdFinish(walker->zstd, &zout);
+            if (zstdApi.isError(result)) {
+                walker->zstdFailed = 1;
+                finishRawSegment(out, &used, &rawHeader, rawStart);
+                return used ? used : -EIO;
+            }
+            walker->counters[COUNTER_COMPRESS_OUT] += zout.pos;
+            used += (int)zout.pos;
+            if (result == 0) walker->zstdEnded = 1;
+            break;
+        }
+        if (walker->pendingHead == walker->pendingTail) {
+            if (pendingRoom(walker) && walkerHasMore(walker)) {
+                if (walkOne(walker) < 0) {
+                    finishRawSegment(out, &used, &rawHeader, rawStart);
+                    return used ? used : -ENOMEM;
+                }
+                continue;
+            }
+            break;
+        }
+        Pending *slot = &walker->pending[walker->pendingHead % READ_WINDOW];
+        unsigned nameLen = 0;
+        if (!nativeEligible(walker, slot, &nameLen)) {
+            // JS owns the tar bytes of a fallback entry and feeds them back,
+            // so the segment stream stays in archive order.
+            finishRawSegment(out, &used, &rawHeader, rawStart);
+            int need = emitFallbackSegment(out + used, capacity - used, slot);
+            if (need < 0) break;
+            used += need;
+            releasePending(walker);
+            // Return now: JS must feed this entry's tar bytes through
+            // walkCompressInput before the frame may be ended.
+            break;
+        }
+        unsigned before = walker->pendingHead;
+        int wrote = encodeNativeEntry(
+            walker,
+            slot,
+            nameLen,
+            walker->tarBuf + walker->tarLen,
+            (int)(walker->tarCap - walker->tarLen)
+        );
+        if (wrote < 0) {
+            // Staging is full: compress it first, then retry the entry.
+            if (wrote == -ENOBUFS && walker->tarLen > 0) continue;
+            finishRawSegment(out, &used, &rawHeader, rawStart);
+            return wrote;
+        }
+        walker->tarLen += (unsigned)wrote;
+        if (walker->pendingHead == before && wrote == 0) break;
+    }
+    finishRawSegment(out, &used, &rawHeader, rawStart);
+    noteZstdMemory(walker);
     return used;
 }
 
 int walkNext(int handle, char *out, int capacity) {
     Walker *walker = getWalker(handle);
     if (!walker || capacity < 0 || (capacity > 0 && !out)) return -EINVAL;
+    if (walker->compress) return encodeCompressedStep(walker, out, capacity);
     if (walker->encode) return encodeStep(walker, out, capacity);
     int used = 0;
     unsigned records = 0;
@@ -1924,4 +2229,42 @@ void walkClose(int handle) {
     if (!walker) return;
     destroyWalker(walker);
     walkers[handle] = 0;
+}
+
+// E1: compress tar bytes that JS encoded for a fallback entry into the
+// walker's own CStream. The input is borrowed for this call only; nothing is
+// retained. Compressed bytes are written to out and *consumed reports how
+// much input they cover, so the caller can continue with a fresh out buffer.
+int walkCompressInput(
+    int handle,
+    const char *input,
+    int length,
+    char *out,
+    int capacity,
+    unsigned *consumed
+) {
+    Walker *walker = getWalker(handle);
+    if (consumed) *consumed = 0;
+    if (!walker || !walker->compress || length < 0 || capacity < 0 || (capacity > 0 && !out)) {
+        return -EINVAL;
+    }
+    if (walker->zstdFailed || walker->zstdEnded) return -EINVAL;
+    if (length == 0) return 0;
+    ZstdOut zout = { out, (unsigned long)capacity, 0 };
+    ZstdIn zin = { input, (unsigned long)length, 0 };
+    unsigned long result = zstdContinue(walker->zstd, &zout, &zin);
+    if (zstdApi.isError(result)) {
+        walker->zstdFailed = 1;
+        return -EIO;
+    }
+    walker->counters[COUNTER_COMPRESS_IN] += zin.pos;
+    walker->counters[COUNTER_COMPRESS_OUT] += zout.pos;
+    if (consumed) *consumed = (unsigned)zin.pos;
+    return (int)zout.pos;
+}
+
+// Whether libzstd could be loaded on this host. JS uses it to decide between
+// native compression and the existing JS compressor before starting a save.
+int walkZstdAvailable(void) {
+    return loadZstd() == 0;
 }
