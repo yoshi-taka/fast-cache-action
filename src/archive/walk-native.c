@@ -959,6 +959,16 @@ static void destroyWalker(Walker *walker) {
     free(walker);
 }
 
+// ZSTD_c_jobSize is 401. Set it after walkOpen so JS-side env changes are
+// visible (Bun's process.env is not always mirrored into libc getenv).
+void walkSetZstdJobSize(int handle, int jobSize) {
+    if (handle < 0 || handle >= MAX_SLOTS || !walkers[handle]) return;
+    Walker *walker = walkers[handle];
+    if (walker->zstd && jobSize > 0 && zstdApi.setParameter) {
+        zstdApi.setParameter(walker->zstd, 401, jobSize);
+    }
+}
+
 int walkOpen(const char *root, int flags) {
     int slot = -1;
     for (int i = 0; i < MAX_SLOTS; i++) {

@@ -112,6 +112,7 @@ interface RawWalker {
             consumed: Buffer
         ): number;
         walkZstdAvailable(): number;
+        walkSetZstdJobSize(handle: number, jobSize: number): void;
         walkClose(handle: number): void;
         walkCounter(handle: number, index: number): bigint;
     };
@@ -198,6 +199,7 @@ const WALK_SYMBOLS = {
         returns: "i32"
     },
     walkZstdAvailable: { args: [], returns: "i32" },
+    walkSetZstdJobSize: { args: ["i32", "i32"], returns: "void" },
     walkClose: { args: ["i32"], returns: "void" },
     walkCounter: { args: ["i32", "i32"], returns: "u64" }
 };
@@ -207,8 +209,8 @@ function wrap(raw: RawWalker): NativeWalker {
     const consumed = Buffer.alloc(4);
     return {
         symbols: {
-            walkOpen: (root, timing, readers, encode, compress, tarEnd, workers) =>
-                raw.symbols.walkOpen(
+            walkOpen: (root, timing, readers, encode, compress, tarEnd, workers) => {
+                const handle = raw.symbols.walkOpen(
                     Buffer.from(`${root}\0`),
                     (timing ? 1 : 0) |
                         ((readers ?? 0) << 8) |
@@ -216,7 +218,18 @@ function wrap(raw: RawWalker): NativeWalker {
                         (compress ? 4 : 0) |
                         (tarEnd ? 8 : 0) |
                         ((workers ?? 0) << 16)
-                ),
+                );
+                if (handle >= 0 && compress && (workers ?? 0) > 0) {
+                    const jobSize = Math.max(
+                        0,
+                        parseInt(process.env["FAST_CACHE_ZSTD_JOB_SIZE"] ?? "0", 10) || 0
+                    );
+                    if (jobSize > 0) {
+                        raw.symbols.walkSetZstdJobSize(handle, jobSize);
+                    }
+                }
+                return handle;
+            },
             walkWorkspace: (handle, workspace) =>
                 raw.symbols.walkWorkspace(handle, Buffer.from(`${workspace}\0`)),
             walkNext: raw.symbols.walkNext,

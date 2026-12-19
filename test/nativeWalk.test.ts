@@ -487,7 +487,8 @@ test("native compression with zstd workers flushes the whole frame", async () =>
     const restore = captureEnv([
         "FAST_CACHE_NATIVE_WALK",
         "FAST_CACHE_NATIVE_ENCODE",
-        "FAST_CACHE_ZSTD_WORKERS"
+        "FAST_CACHE_ZSTD_WORKERS",
+        "FAST_CACHE_ZSTD_JOB_SIZE"
     ]);
     try {
         const workspace = await tempDir();
@@ -497,6 +498,7 @@ test("native compression with zstd workers flushes the whole frame", async () =>
         process.env["FAST_CACHE_NATIVE_WALK"] = "1";
         process.env["FAST_CACHE_NATIVE_ENCODE"] = "1";
         process.env["FAST_CACHE_ZSTD_WORKERS"] = "4";
+        process.env["FAST_CACHE_ZSTD_JOB_SIZE"] = "1048576";
         const native = createNativeWalker();
         if (!native || !native.symbols.walkZstdAvailable()) {
             return;

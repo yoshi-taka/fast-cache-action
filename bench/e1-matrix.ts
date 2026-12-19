@@ -34,6 +34,8 @@ interface Config {
     /** Fragment children compressing at once; 0 means all frames. */
     concurrent: number;
     workers: number;
+    /** Explicit ZSTD_c_jobSize in MiB; unset keeps the libzstd default. */
+    jobSizeMiB?: number;
 }
 
 const CONFIGS: Config[] = [
@@ -50,7 +52,15 @@ const CONFIGS: Config[] = [
     { name: "H", frames: 8, concurrent: 4, workers: 0 },
     { name: "I", frames: 16, concurrent: 4, workers: 0 },
     { name: "J", frames: 8, concurrent: 2, workers: 0 },
-    { name: "K", frames: 8, concurrent: 4, workers: 2 }
+    { name: "K", frames: 8, concurrent: 4, workers: 2 },
+    // Single-frame intra-zstd parallelism and bounded job sizes.
+    { name: "L", frames: 1, concurrent: 1, workers: 1 },
+    { name: "M", frames: 1, concurrent: 1, workers: 2 },
+    { name: "N", frames: 1, concurrent: 1, workers: 3 },
+    { name: "O", frames: 1, concurrent: 1, workers: 2, jobSizeMiB: 1 },
+    { name: "P", frames: 1, concurrent: 1, workers: 2, jobSizeMiB: 4 },
+    { name: "Q", frames: 1, concurrent: 1, workers: 4, jobSizeMiB: 1 },
+    { name: "R", frames: 1, concurrent: 1, workers: 4, jobSizeMiB: 4 }
 ];
 
 interface MetricsLine {
@@ -106,6 +116,7 @@ async function saveMode(): Promise<void> {
     const frames = parseInt(arg("frames", "1"), 10);
     const concurrent = parseInt(arg("concurrent", "0"), 10);
     const workers = parseInt(arg("workers", "0"), 10);
+    const jobSizeMiB = parseFloat(arg("job-size", "0"));
 
     await rm(blocksDir, { recursive: true, force: true });
     await mkdir(blocksDir, { recursive: true });
@@ -116,6 +127,11 @@ async function saveMode(): Promise<void> {
     process.env["FAST_CACHE_NATIVE_WALK"] = "1";
     process.env["FAST_CACHE_NATIVE_ENCODE"] = "1";
     process.env["FAST_CACHE_ZSTD_WORKERS"] = String(workers);
+    if (jobSizeMiB > 0) {
+        process.env["FAST_CACHE_ZSTD_JOB_SIZE"] = String(Math.round(jobSizeMiB * MiB));
+    } else {
+        delete process.env["FAST_CACHE_ZSTD_JOB_SIZE"];
+    }
     process.env["FAST_CACHE_PARALLEL_SAVE"] = frames === 1 ? "0" : "1";
     process.env["FAST_CACHE_PARALLEL_WORKERS"] = String(frames);
     process.env["FAST_CACHE_FRAGMENT_CONCURRENCY"] =
@@ -267,7 +283,8 @@ async function driver(): Promise<void> {
     const configs = flag("reverse") ? [...selected].reverse() : selected;
 
     for (const config of configs) {
-        const tag = `${config.name}-${config.frames}x${config.concurrent}x${config.workers}`;
+        const tag = `${config.name}-${config.frames}x${config.concurrent}x${config.workers}` +
+            (config.jobSizeMiB ? `-job${config.jobSizeMiB}MiB` : "");
         const archive = path.join(workdir, `${tag}.zst`);
         const metricsFile = path.join(workdir, `${tag}.jsonl`);
         const blocks = path.join(workdir, `${tag}-blocks`);
@@ -298,7 +315,8 @@ async function driver(): Promise<void> {
             "--concurrent",
             String(config.concurrent),
             "--workers",
-            String(config.workers)
+            String(config.workers),
+            ...(config.jobSizeMiB ? ["--job-size", String(config.jobSizeMiB)] : [])
         ], { FAST_CACHE_METRICS_FILE: metricsFile });
         const driverWallMs = performance.now() - started;
         if (code !== 0) {
@@ -364,6 +382,7 @@ async function driver(): Promise<void> {
             frames: config.frames,
             concurrent: config.concurrent,
             workers: config.workers,
+            jobSizeMiB: config.jobSizeMiB ?? 0,
             concurrencyLimit,
             concurrencyMax,
             saveWallMs,
@@ -398,12 +417,14 @@ async function driver(): Promise<void> {
     }
 
     const header =
-        "| cfg | frames x conc x workers | save ms | 1st up ms | RSS MiB | CPU s | CPU % | archive MiB | ratio | zstd ctx MiB | order wait MiB | spool max MiB | spool heap MiB | compr util % | upload util % | restore ms | restore |\n" +
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|";
+        "| cfg | frames x conc x workers | job MiB | save ms | 1st up ms | RSS MiB | CPU s | CPU % | archive MiB | ratio | zstd ctx MiB | order wait MiB | spool max MiB | spool heap MiB | compr util % | upload util % | restore ms | restore |\n" +
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|";
     rows.push(header);
     for (const row of results as Array<Record<string, number | string | boolean>>) {
         rows.push(
-            `| ${row.config} | ${row.frames} x ${row.concurrent} x ${row.workers} | ${Number(
+            `| ${row.config} | ${row.frames} x ${row.concurrent} x ${row.workers} | ${
+                Number(row.jobSizeMiB) > 0 ? Number(row.jobSizeMiB).toFixed(0) : "default"
+            } | ${Number(
                 row.saveWallMs
             ).toFixed(0)} | ${Number(row.firstUploadMs).toFixed(0)} | ${Number(
                 row.peakRssMiB

@@ -88,9 +88,19 @@ export function createCompressor(
     const workers = workersEnv !== undefined
         ? Math.max(0, parseInt(workersEnv, 10) || 0)
         : 0;
+    const jobSizeEnv = process.env["FAST_CACHE_ZSTD_JOB_SIZE"];
+    const jobSize = jobSizeEnv !== undefined
+        ? Math.max(0, parseInt(jobSizeEnv, 10) || 0)
+        : 0;
     const opts: Record<string, unknown> = { level: level ?? 3 };
     if (workers > 0) {
-        opts.params = { [zlibConstants.ZSTD_c_nbWorkers]: workers };
+        const params: Record<number, number> = {
+            [zlibConstants.ZSTD_c_nbWorkers]: workers
+        };
+        if (jobSize > 0) {
+            params[zlibConstants.ZSTD_c_jobSize] = jobSize;
+        }
+        opts.params = params;
     }
     try {
         return createZstdCompress(opts as never);
