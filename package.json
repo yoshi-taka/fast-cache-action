@@ -10,6 +10,8 @@
     "build": "bun run scripts/build.ts",
     "build:native": "bun run scripts/build.ts --native",
     "test": "bun test",
+    "test:parallel": "bun test --parallel",
+    "test:changed": "bun test --changed",
     "typecheck": "bun check --no-script",
     "bench": "bun run bench/run.ts",
     "bench:fixture": "bun run bench/gen-fixture.ts",

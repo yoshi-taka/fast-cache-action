@@ -8,12 +8,12 @@ import { createNativeWalker, decodeWalkBatch, type NativeWalkEntry, type NativeW
 import { TarExtractor } from "../src/archive/reader";
 import { createIterativeTarStream } from "../src/archive/writer";
 import { createDecompressor } from "../src/archive/compression";
-import { captureEnv, cleanup, makeSampleTree, tempDir, treeManifest } from "./helpers";
+import { captureEnv, cleanupDeep, makeSampleTree, tempDir, treeManifest } from "./helpers";
 
 const dirs: string[] = [];
 afterEach(async () => {
     for (const dir of dirs.splice(0)) {
-        await cleanup(dir);
+        await cleanupDeep(dir);
     }
 });
 

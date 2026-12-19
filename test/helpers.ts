@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, utimes, writeFile, link, symlink } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -14,6 +15,17 @@ export async function tempDir(prefix = "fast-cache-test-"): Promise<string> {
 
 export async function cleanup(dir: string): Promise<void> {
     await rm(dir, { recursive: true, force: true });
+}
+
+/** Cleanup for very deep trees, where fs.rm is quadratic-ish on some hosts. */
+export async function cleanupDeep(dir: string): Promise<void> {
+    if (process.platform !== "win32") {
+        const result = spawnSync("rm", ["-rf", dir], { stdio: "ignore" });
+        if (result.status === 0) {
+            return;
+        }
+    }
+    await cleanup(dir);
 }
 
 export interface TreeEntry {
