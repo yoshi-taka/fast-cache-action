@@ -10,7 +10,7 @@ const tree = process.env.INPUT_PATH;
 if (!tree) throw new Error("INPUT_PATH is required");
 const temp = process.env.RUNNER_TEMP;
 const outFile = path.join(temp, "upload-ab.jsonl");
-const prefix = `upload-ab-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_JOB}`;
+const prefix = `upload-ab-${process.env.GITHUB_RUN_ID}-${process.env.RUNNER_OS}-${process.env.RUNNER_ARCH}`;
 
 const configs = [
     [32, 6], // current default
@@ -114,7 +114,12 @@ for (const [index, [block, concurrency]] of schedule.entries()) {
     fs.writeFileSync(restoreOutput, "");
     const restoreStart = Date.now();
     execFileSync(process.execPath, ["dist/restore-only/index.js"], {
-        env: { ...env, INPUT_PATH: destination, GITHUB_OUTPUT: restoreOutput },
+        env: {
+            ...env,
+            INPUT_PATH: destination,
+            GITHUB_OUTPUT: restoreOutput,
+            FAST_CACHE_METRICS_FILE: path.join(temp, `upload-ab-restore-${index}.jsonl`)
+        },
         stdio: "inherit"
     });
     const restoreMs = Date.now() - restoreStart;
