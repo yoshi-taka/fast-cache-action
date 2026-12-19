@@ -1443,7 +1443,7 @@ export function planParallelFragments(options: TarCreateOptions): ParallelPlan |
     const paths = children.map(child => path.join(root, child));
     const firstFrameFraction = Math.max(
         0,
-        parseFloat(process.env["FAST_CACHE_FIRST_FRAME_FRACTION"] ?? "0") || 0
+        parseFloat(process.env["FAST_CACHE_FIRST_FRAME_FRACTION"] ?? "0.5") || 0
     );
     const balance = process.env["FAST_CACHE_PARALLEL_BALANCE"] !== "0";
     let groups: string[][];

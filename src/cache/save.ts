@@ -118,7 +118,8 @@ export async function saveCache(
             // Fragment workers keep packing while the reservation is in flight.
             return new AzureBlockSink(entry.uploadUrl, {
                 blockSize: parseInt(process.env["FAST_CACHE_UPLOAD_BLOCK_SIZE"] ?? String(4 * MiB), 10),
-                concurrency: uploadConcurrency()
+                concurrency: uploadConcurrency(),
+                startedAt: started
             });
         });
         const result = await streamArchive(resolved.roots, workspace, compressionMethod, sink, stats => {

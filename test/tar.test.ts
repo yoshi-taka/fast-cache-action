@@ -327,7 +327,7 @@ test("fragment planning balances by estimated bytes, not child count", async () 
     process.env["FAST_CACHE_PARALLEL_WORKERS"] = "2";
     process.env["FAST_CACHE_PARALLEL_MIN_CHILDREN"] = "2";
     process.env["FAST_CACHE_PARALLEL_BALANCE"] = "1";
-    delete process.env["FAST_CACHE_FIRST_FRAME_FRACTION"];
+    process.env["FAST_CACHE_FIRST_FRAME_FRACTION"] = "0";
     try {
         const plan = planParallelFragments({ workspace, roots: [tree] });
         expect(plan).not.toBeNull();
@@ -337,6 +337,39 @@ test("fragment planning balances by estimated bytes, not child count", async () 
         expect(plan!.groups[0].map(value => path.basename(value))).toEqual(["large"]);
         expect(plan!.estimatedBytes[0]).toBe(400_000);
         expect(plan!.estimatedBytes[1]).toBe(30_000);
+    } finally {
+        restore();
+    }
+});
+
+test("the first frame can be sized below the average share", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const tree = path.join(workspace, "tree");
+    await mkdir(tree);
+    for (let i = 0; i < 4; i++) {
+        await mkdir(path.join(tree, `pkg-${i}`));
+        await Bun.write(path.join(tree, `pkg-${i}`, "file.bin"), Buffer.alloc(100_000, i));
+    }
+
+    const restore = captureEnv([
+        "FAST_CACHE_FRAGMENT_READY",
+        "FAST_CACHE_PARALLEL_WORKERS",
+        "FAST_CACHE_PARALLEL_MIN_CHILDREN",
+        "FAST_CACHE_PARALLEL_BALANCE",
+        "FAST_CACHE_FIRST_FRAME_FRACTION"
+    ]);
+    process.env["FAST_CACHE_FRAGMENT_READY"] = "1";
+    process.env["FAST_CACHE_PARALLEL_WORKERS"] = "2";
+    process.env["FAST_CACHE_PARALLEL_MIN_CHILDREN"] = "2";
+    process.env["FAST_CACHE_PARALLEL_BALANCE"] = "1";
+    process.env["FAST_CACHE_FIRST_FRAME_FRACTION"] = "0.5";
+    try {
+        const plan = planParallelFragments({ workspace, roots: [tree] });
+        expect(plan).not.toBeNull();
+        // The average share is 200 KB; half of it stops after one 100 KB child.
+        expect(plan!.groups[0]).toHaveLength(1);
+        expect(plan!.groups[1]).toHaveLength(3);
     } finally {
         restore();
     }

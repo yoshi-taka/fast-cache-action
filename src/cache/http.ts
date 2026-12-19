@@ -471,6 +471,8 @@ export interface BlobUploadOptions {
     concurrency?: number;
     signal?: AbortSignal;
     onUploaded?: (bytes: number) => void;
+    /** Save start, so the first request can be reported relative to it. */
+    startedAt?: number;
 }
 
 async function putWithRetry(
@@ -541,6 +543,7 @@ export class AzureBlockSink {
     private readonly blockSize: number;
     private readonly concurrency: number;
     private readonly signal?: AbortSignal;
+    private readonly startedAt?: number;
     private buffer: Buffer;
     private used = 0;
     private index = 0;
@@ -549,12 +552,14 @@ export class AzureBlockSink {
     private startedBlocks = false;
     private totalSize = 0;
     private uploadRequestMs = 0;
+    private firstUploadAt?: number;
 
     constructor(url: string, options: BlobUploadOptions = {}) {
         this.url = url;
         this.blockSize = Math.max(4 * 1024 * 1024, options.blockSize ?? 32 * 1024 * 1024);
         this.concurrency = Math.max(1, options.concurrency ?? 6);
         this.signal = options.signal;
+        this.startedAt = options.startedAt;
         this.buffer = Buffer.allocUnsafe(this.blockSize);
     }
 
@@ -585,6 +590,9 @@ export class AzureBlockSink {
         this.buffer = Buffer.allocUnsafe(this.blockSize);
         this.used = 0;
         const url = withQuery(this.url, { comp: "block", blockid: id });
+        if (this.firstUploadAt === undefined) {
+            this.firstUploadAt = performance.now();
+        }
         const requestStart = performance.now();
         const promise = putWithRetry(
             url,
@@ -611,6 +619,9 @@ export class AzureBlockSink {
             // Single Put Blob. This is the common path for small caches and
             // avoids the block-list round trip entirely.
             const body = this.buffer.subarray(0, this.used);
+            if (this.firstUploadAt === undefined) {
+                this.firstUploadAt = performance.now();
+            }
             const requestStart = performance.now();
             await putWithRetry(
                 this.url,
@@ -653,6 +664,9 @@ export class AzureBlockSink {
         setMeta("httpRetries", httpCounters.retries);
         setMeta("http429", httpCounters.status429);
         setMeta("http503", httpCounters.status503);
+        if (this.startedAt !== undefined && this.firstUploadAt !== undefined) {
+            setMeta("firstUploadMs", this.firstUploadAt - this.startedAt);
+        }
         return { size: this.totalSize };
     }
 }
