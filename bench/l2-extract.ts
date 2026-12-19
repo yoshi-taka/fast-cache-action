@@ -37,6 +37,16 @@ const runs = parseInt(arg("runs", "2"), 10);
 // Wall times under strace are not comparable, so it is a separate mode.
 const trace = process.argv.includes("--trace");
 
+async function removeTree(dir: string): Promise<void> {
+    try {
+        await removeTree(dir);
+    } catch {
+        // Go module caches restore read-only directories.
+        spawnSync("chmod", ["-R", "u+w", dir]);
+        await removeTree(dir);
+    }
+}
+
 await mkdir(out, { recursive: true });
 
 // ---- raw tar of the tree ----
@@ -230,7 +240,7 @@ const selected = wanted ? variants.filter(([name]) => wanted.split(",").includes
 for (let run = 0; run < runs; run++) {
     const order = run % 2 === 0 ? selected : [...selected].reverse();
     for (const target of targets) {
-        await rm(target.root, { recursive: true, force: true });
+        await removeTree(target.root);
         for (const [variant, command] of order) {
             const dir = path.join(target.root, `${variant}-${run}`);
             await mkdir(dir, { recursive: true });
@@ -256,9 +266,9 @@ for (let run = 0; run < runs; run++) {
                 segmentLifetimeMs: Number(/seg_lifetime_ms=([\d.]+)/.exec(timing.text)?.[1] ?? 0),
                 writerBusyMs: Number(/writer_busy_ms=([\d.]+)/.exec(timing.text)?.[1] ?? 0)
             });
-            await rm(dir, { recursive: true, force: true });
+            await removeTree(dir);
         }
-        await rm(target.root, { recursive: true, force: true });
+        await removeTree(target.root);
     }
 }
 
