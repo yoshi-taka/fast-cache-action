@@ -108,22 +108,32 @@ for (const [index, [block, concurrency]] of schedule.entries()) {
     execFileSync(process.execPath, ["dist/save-only/index.js"], { env, stdio: "inherit" });
     const saveMs = Date.now() - saveStart;
 
-    wipe(destination);
-    fs.mkdirSync(destination, { recursive: true });
+    // The cache version hash includes the input path, so restore into the
+    // same path: move the saved tree aside, restore, then put it back.
+    const saved = `${tree}.saved`;
+    fs.renameSync(tree, saved);
+    let hit = false;
+    let digestMatch = false;
     const restoreOutput = path.join(temp, `upload-ab-restore-${index}`);
     fs.writeFileSync(restoreOutput, "");
     const restoreStart = Date.now();
-    execFileSync(process.execPath, ["dist/restore-only/index.js"], {
-        env: {
-            ...env,
-            INPUT_PATH: destination,
-            GITHUB_OUTPUT: restoreOutput,
-            FAST_CACHE_METRICS_FILE: path.join(temp, `upload-ab-restore-${index}.jsonl`)
-        },
-        stdio: "inherit"
-    });
+    try {
+        execFileSync(process.execPath, ["dist/restore-only/index.js"], {
+            env: {
+                ...env,
+                INPUT_PATH: tree,
+                GITHUB_OUTPUT: restoreOutput,
+                FAST_CACHE_METRICS_FILE: path.join(temp, `upload-ab-restore-${index}.jsonl`)
+            },
+            stdio: "inherit"
+        });
+        hit = /cache-hit(?:=|<<[^\n]+\n)true/.test(fs.readFileSync(restoreOutput, "utf8"));
+        digestMatch = fs.existsSync(tree) && digest(tree) === expected;
+    } finally {
+        wipe(tree);
+        fs.renameSync(saved, tree);
+    }
     const restoreMs = Date.now() - restoreStart;
-    const hit = /cache-hit(?:=|<<[^\n]+\n)true/.test(fs.readFileSync(restoreOutput, "utf8"));
     const lines = fs.readFileSync(metrics, "utf8").trim().split("\n");
     const metric = JSON.parse(lines[lines.length - 1]);
     const meta = metric.meta ?? {};
@@ -134,7 +144,7 @@ for (const [index, [block, concurrency]] of schedule.entries()) {
         saveMs,
         restoreMs,
         hit,
-        digestMatch: digest(destination) === expected,
+        digestMatch,
         wallMs: Math.round(metric.wallMs),
         peakRssMiB: Math.round((metric.peakRssBytes ?? 0) / 1048576),
         httpRequests: meta.httpRequests ?? 0,
