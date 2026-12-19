@@ -1,0 +1,79 @@
+name: E1 matrix
+
+# Repeat the framed-save matrix (frames x concurrent x zstd workers) on a
+# hosted Linux runner. Dispatch-only: every configuration saves a real tree
+# through the production save path, restores it and checks the manifest.
+on:
+  workflow_dispatch:
+    inputs:
+      tree:
+        description: "Tree to benchmark (empty prepares the etcd Go module cache)"
+        required: false
+        default: ""
+      configs:
+        description: "Comma-separated configuration names, e.g. D,H,J (empty = all)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  e1-matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: bun install --frozen-lockfile
+      - name: Prepare the tree
+        run: |
+          set -euo pipefail
+          TREE="${{ github.event.inputs.tree }}"
+          if [ -z "$TREE" ]; then
+            git clone --depth 1 https://github.com/etcd-io/etcd "$RUNNER_TEMP/etcd"
+            cd "$RUNNER_TEMP/etcd"
+            GOMODCACHE="$RUNNER_TEMP/gomodcache" go mod download
+            TREE="$RUNNER_TEMP/gomodcache"
+          fi
+          echo "E1_TREE=$TREE" >> "$GITHUB_ENV"
+          du -sh "$TREE"
+          find "$TREE" -type f | wc -l
+      - name: Run the matrix
+        env:
+          CONFIGS: ${{ github.event.inputs.configs }}
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/e1-matrix"
+          ARGS=(--tree "$E1_TREE" --workdir "$WORK")
+          if [ -n "$CONFIGS" ]; then
+            ARGS+=(--configs "$CONFIGS")
+          fi
+          bun bench/e1-matrix.ts "${ARGS[@]}"
+          cp "$WORK/table.md" "$WORK/table-forward.md"
+          bun bench/e1-matrix.ts "${ARGS[@]}" --reverse
+          cp "$WORK/table.md" "$WORK/table-reverse.md"
+      - name: Job summary
+        if: always()
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/e1-matrix"
+          {
+            echo '## E1 matrix'
+            echo
+            cat "$WORK/table-forward.md" "$WORK/table-reverse.md" 2>/dev/null || true
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e1-matrix
+          path: |
+            ${{ runner.temp }}/e1-matrix/table-*.md
+            ${{ runner.temp }}/e1-matrix/results.jsonl
+            ${{ runner.temp }}/e1-matrix/*.jsonl
+          if-no-files-found: ignore
