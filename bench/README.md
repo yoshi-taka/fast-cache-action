@@ -141,13 +141,15 @@ per platform unless noted; times in seconds, fast/upstream.
 | Linux x64 | 5.1–6.2 / 7.8–8.8 | 6.6–7.2 / 10.8–13.6 |
 | Linux arm64 (JS walk) | 3.6–7.1 / 5.4–6.5 | 3.3–5.7 / 6.3–8.5 |
 | Windows | 7.7–15.0 / 15.5–23.3 | 26.7 / 30.2 |
-| macOS | 30.5–52.2 / 35.3–50.7 | 53.1–53.2 / 33.5–40.3 |
+| macOS (old commits) | 30.5–52.2 / 35.3–50.7 | 53.1–53.2 / 33.5–40.3 |
+| macOS (current) | 21.3–38.6 / 27.8–41.3 | 12.7–19.5 / 20.3–37.0 |
 
 Save won 15 of 16 samples, restore 13 of 16 (plus a Windows restore that won
-three times and lost once). The only reproducible loss is macOS restore, lost
-twice by 32–59%; macOS save is one win and one loss, and arm64 save lost once
-in five. Small caches (cobra) won every repeated sample, so no dedicated
-small-cache path is needed.
+three times and lost once). The two macOS restore losses predate the
+single-stream and parallel-range fixes; after them macOS won save and restore
+in all four completed samples. arm64 save lost once in five. Small caches
+(cobra) won every repeated sample, so no dedicated small-cache path is
+needed.
 
 Save peak RSS is still above upstream: 0.65–0.80 GiB after the compressed
 backlog was capped at 64 MiB (it was 0.8–1.35 GiB before), versus
