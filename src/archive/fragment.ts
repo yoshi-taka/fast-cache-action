@@ -34,9 +34,9 @@ export async function writeFragment(
         emitEnd: false,
         onStats: value => { stats = value; },
         onNativeCounters: counters => {
-            // Handles run one at a time in this child, so the maximum is the
-            // live context; the parent sums it across fragments.
-            zstdMemory = Math.max(zstdMemory, counters["zstdMemory"] ?? 0);
+            // Handles run one at a time in this child, so the peak is the live
+            // context; the parent sums it across fragments.
+            zstdMemory = Math.max(zstdMemory, counters["zstdMemoryPeak"] ?? counters["zstdMemory"] ?? 0);
         }
     };
     const compression = process.env["FAST_CACHE_FRAGMENT_COMPRESSION"];

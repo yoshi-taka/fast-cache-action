@@ -24,17 +24,40 @@ interface Row {
     pid: number;
     ppid: number;
     rss: number;
+    cpu: number;
     command: string;
 }
 
+/** Parse ps(1) CPU time: [[dd-]hh:]mm:ss[.cc]. */
+function parseCpuTime(text: string): number {
+    let rest = text;
+    let days = 0;
+    const dash = rest.indexOf("-");
+    if (dash >= 0) {
+        days = Number(rest.slice(0, dash)) || 0;
+        rest = rest.slice(dash + 1);
+    }
+    const parts = rest.split(":").map(Number);
+    let seconds = 0;
+    for (const part of parts) {
+        seconds = seconds * 60 + (Number.isFinite(part) ? part : 0);
+    }
+    return days * 86400 + seconds;
+}
+
 function snapshot(): Map<number, Row> {
-    const result = spawnSync("ps", ["-axo", "pid=,ppid=,rss=,comm="], { encoding: "utf8" });
+    const result = spawnSync("ps", ["-axo", "pid=,ppid=,rss=,time=,comm="], { encoding: "utf8" });
     const rows = new Map<number, Row>();
     for (const line of (result.stdout ?? "").split("\n")) {
-        const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+        const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
         if (!match) continue;
-        const pid = Number(match[1]);
-        rows.set(pid, { pid, ppid: Number(match[2]), rss: Number(match[3]), command: match[4] });
+        rows.set(Number(match[1]), {
+            pid: Number(match[1]),
+            ppid: Number(match[2]),
+            rss: Number(match[3]),
+            cpu: parseCpuTime(match[4]),
+            command: match[5]
+        });
     }
     return rows;
 }
@@ -45,7 +68,7 @@ if (rootPid === undefined) {
     throw new Error("failed to spawn");
 }
 
-const peaks = new Map<number, { rss: number; command: string }>();
+const peaks = new Map<number, { rss: number; cpu: number; command: string }>();
 let totalPeak = 0;
 let samples = 0;
 
@@ -68,8 +91,11 @@ const timer = setInterval(() => {
         if (!row) continue;
         total += row.rss;
         const previous = peaks.get(pid);
-        if (!previous || row.rss > previous.rss) {
-            peaks.set(pid, { rss: row.rss, command: row.command });
+        if (!previous) {
+            peaks.set(pid, { rss: row.rss, cpu: row.cpu, command: row.command });
+        } else {
+            if (row.rss > previous.rss) previous.rss = row.rss;
+            if (row.cpu > previous.cpu) previous.cpu = row.cpu;
         }
         for (const next of children.get(pid) ?? []) stack.push(next);
     }
@@ -82,9 +108,12 @@ child.on("exit", (code, signal) => {
     const processes = [...peaks.entries()]
         .map(([pid, value]) => ({ pid, command: value.command, peakRssMiB: value.rss / 1024 }))
         .sort((a, b) => b.peakRssMiB - a.peakRssMiB);
-    const report = { samples, totalPeakMiB: totalPeak / 1024, processes };
+    const totalCpuSeconds = [...peaks.values()].reduce((sum, value) => sum + value.cpu, 0);
+    const report = { samples, totalPeakMiB: totalPeak / 1024, totalCpuSeconds, processes };
     writeFileSync(out, JSON.stringify(report, null, 2) + "\n");
-    console.log(`rss-tree ${out}: total ${report.totalPeakMiB.toFixed(1)} MiB over ${samples} samples`);
+    console.log(
+        `rss-tree ${out}: total ${report.totalPeakMiB.toFixed(1)} MiB, cpu ${totalCpuSeconds.toFixed(2)} s over ${samples} samples`
+    );
     for (const item of processes.slice(0, 5)) {
         console.log(`  ${item.peakRssMiB.toFixed(1).padStart(8)} MiB  ${item.command}`);
     }

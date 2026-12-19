@@ -744,8 +744,16 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
                 }
             } finally {
                 for (const [name, index] of counterIndexes) {
-                    nativeTotals[name] = (nativeTotals[name] ?? 0) +
-                        native.symbols.walkCounter(handle, index);
+                    const value = native.symbols.walkCounter(handle, index);
+                    nativeTotals[name] = (nativeTotals[name] ?? 0) + value;
+                    if (name === "zstdMemory") {
+                        // Handles are sequential: the peak is one live context,
+                        // while the total sums contexts over time.
+                        nativeTotals["zstdMemoryPeak"] = Math.max(
+                            nativeTotals["zstdMemoryPeak"] ?? 0,
+                            value
+                        );
+                    }
                 }
                 native.symbols.walkClose(handle);
             }
