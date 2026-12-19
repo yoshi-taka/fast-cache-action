@@ -2106,9 +2106,16 @@ static int encodeCompressedStep(Walker *walker, char *out, int capacity) {
             walker->counters[COUNTER_COMPRESS_IN] += zin.pos;
             walker->counters[COUNTER_COMPRESS_OUT] += zout.pos;
             used += (int)zout.pos;
-            // The output buffer is full before zstd consumed the staging
-            // buffer; the unconsumed tail stays walker-owned for the next call.
-            if (walker->tarPos < walker->tarLen) break;
+            if (walker->tarPos < walker->tarLen) {
+                // The output buffer is full before zstd consumed the staging
+                // buffer; the unconsumed tail stays walker-owned for the next
+                // call. With multi-threaded zstd a call can also consume
+                // nothing and produce nothing while its workers are busy, so
+                // only stop when there is output or no room left: an empty
+                // return would look like the end of the walk to JS.
+                if (zout.pos > 0 || used >= capacity) break;
+                continue;
+            }
             walker->tarLen = 0;
             walker->tarPos = 0;
             continue;
@@ -2127,16 +2134,26 @@ static int encodeCompressedStep(Walker *walker, char *out, int capacity) {
                 used += 8;
                 rawStart = used;
             }
-            ZstdOut zout = { out + used, (unsigned long)(capacity - used), 0 };
-            unsigned long result = zstdFinish(walker->zstd, &zout);
-            if (zstdApi.isError(result)) {
-                walker->zstdFailed = 1;
-                finishRawSegment(out, &used, &rawHeader, rawStart);
-                return used ? used : -EIO;
+            for (;;) {
+                ZstdOut zout = { out + used, (unsigned long)(capacity - used), 0 };
+                unsigned long result = zstdFinish(walker->zstd, &zout);
+                if (zstdApi.isError(result)) {
+                    walker->zstdFailed = 1;
+                    finishRawSegment(out, &used, &rawHeader, rawStart);
+                    return used ? used : -EIO;
+                }
+                walker->counters[COUNTER_COMPRESS_OUT] += zout.pos;
+                used += (int)zout.pos;
+                if (result == 0) {
+                    walker->zstdEnded = 1;
+                    break;
+                }
+                // Multi-threaded zstd can accept all input and still have
+                // nothing to return on the first end call. Keep flushing until
+                // it makes progress or the caller's buffer is full; returning
+                // early would look like the end of the walk to JS.
+                if (zout.pos > 0 || used >= capacity) break;
             }
-            walker->counters[COUNTER_COMPRESS_OUT] += zout.pos;
-            used += (int)zout.pos;
-            if (result == 0) walker->zstdEnded = 1;
             break;
         }
         if (walker->pendingHead == walker->pendingTail) {

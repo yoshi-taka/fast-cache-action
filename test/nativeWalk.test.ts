@@ -483,6 +483,34 @@ test("native compression concatenates one frame per disjoint root", async () => 
     }
 });
 
+test("native compression with zstd workers flushes the whole frame", async () => {
+    const restore = captureEnv([
+        "FAST_CACHE_NATIVE_WALK",
+        "FAST_CACHE_NATIVE_ENCODE",
+        "FAST_CACHE_ZSTD_WORKERS"
+    ]);
+    try {
+        const workspace = await tempDir();
+        dirs.push(workspace);
+        await makeSampleTree(workspace);
+        const tree = path.join(workspace, "tree");
+        process.env["FAST_CACHE_NATIVE_WALK"] = "1";
+        process.env["FAST_CACHE_NATIVE_ENCODE"] = "1";
+        process.env["FAST_CACHE_ZSTD_WORKERS"] = "4";
+        const native = createNativeWalker();
+        if (!native || !native.symbols.walkZstdAvailable()) {
+            return;
+        }
+        // Multi-threaded zstd can buffer input without returning output; the
+        // walker must keep flushing instead of reporting an empty batch as EOF.
+        const plain = await tarBytes(workspace, [tree]);
+        const compressed = await compressedTarBytes(workspace, [tree]);
+        expect((await decompressZstd(compressed)).equals(plain)).toBe(true);
+    } finally {
+        restore();
+    }
+});
+
 test("native compression releases the walker when the consumer stops early", async () => {
     const restore = captureEnv(["FAST_CACHE_NATIVE_WALK", "FAST_CACHE_NATIVE_ENCODE"]);
     try {
