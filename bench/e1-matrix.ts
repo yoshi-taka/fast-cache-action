@@ -63,6 +63,28 @@ async function run(command: string[], env: Record<string, string> = {}): Promise
     return await child.exited;
 }
 
+// --- warm mode ----------------------------------------------------------
+
+/** Read every file once so each configuration starts from a warm cache. */
+async function warmMode(): Promise<void> {
+    const tree = path.resolve(arg("tree"));
+    let bytes = 0;
+    async function walk(dir: string): Promise<void> {
+        for (const entry of await readdir(dir, { withFileTypes: true })) {
+            const absolute = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+                await walk(absolute);
+            } else if (entry.isFile()) {
+                for await (const chunk of Bun.file(absolute).stream()) {
+                    bytes += (chunk as Uint8Array).byteLength;
+                }
+            }
+        }
+    }
+    await walk(tree);
+    console.log(`warmed ${bytes} bytes`);
+}
+
 // --- save mode ----------------------------------------------------------
 
 async function saveMode(): Promise<void> {
@@ -86,6 +108,9 @@ async function saveMode(): Promise<void> {
     process.env["FAST_CACHE_ZSTD_WORKERS"] = String(workers);
     process.env["FAST_CACHE_PARALLEL_SAVE"] = frames === 1 ? "0" : "1";
     process.env["FAST_CACHE_PARALLEL_WORKERS"] = String(frames);
+    // The etcd module cache has 31 top-level children, below the production
+    // minimum of 64. Lower it so the 2- and 4-frame configurations really run.
+    process.env["FAST_CACHE_PARALLEL_MIN_CHILDREN"] = "2";
     process.env["FAST_CACHE_FRAGMENT_READY"] = "1";
     process.env["FAST_CACHE_FRAGMENT_SCRIPT"] = path.join(root, "src/cli.ts");
     process.env["GITHUB_WORKSPACE"] = workspace;
@@ -220,8 +245,9 @@ async function driver(): Promise<void> {
     const expected = await treeManifest(tree);
     const rows: string[] = [];
     const results: Record<string, unknown>[] = [];
+    const configs = flag("reverse") ? [...CONFIGS].reverse() : CONFIGS;
 
-    for (const config of CONFIGS) {
+    for (const config of configs) {
         const tag = `${config.name}-${config.frames}x${config.workers}`;
         const archive = path.join(workdir, `${tag}.zst`);
         const metricsFile = path.join(workdir, `${tag}.jsonl`);
@@ -229,6 +255,7 @@ async function driver(): Promise<void> {
         const rssFile = path.join(workdir, `${tag}.rss.json`);
 
         console.log(`\n=== ${tag} ===`);
+        await run([process.execPath, "bench/e1-matrix.ts", "--warm", "--tree", tree]);
         const started = performance.now();
         const code = await run([
             process.execPath,
@@ -267,6 +294,10 @@ async function driver(): Promise<void> {
         const metrics = lines.find(line => line.meta["saveWallMs"] !== undefined) ?? lines[lines.length - 1];
         if (!metrics) {
             throw new Error(`${tag}: no metrics`);
+        }
+        const actualFrames = Number(metrics.meta["parallelFragments"] ?? 1);
+        if (actualFrames !== config.frames) {
+            throw new Error(`${tag}: expected ${config.frames} frames, planner produced ${actualFrames}`);
         }
 
         const out = path.join(workdir, `restore-${tag}`);
@@ -350,6 +381,8 @@ if (flag("save")) {
     await saveMode();
 } else if (flag("restore")) {
     await restoreMode();
+} else if (flag("warm")) {
+    await warmMode();
 } else {
     await driver();
 }

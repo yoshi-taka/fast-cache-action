@@ -209,6 +209,52 @@ warmth does not systematically favour one of them. Frame headers and the
 end marker are skippable zstd frames, so upstream `unzstd`/tar output is
 unchanged.
 
+### Native compression in framed saves (E1)
+
+`FAST_CACHE_NATIVE_COMPRESS=1` moves zstd into the native encoder. When
+parallel save applies, each fragment child now compresses its own tar frame
+natively (`FAST_CACHE_FRAGMENT_COMPRESSION=native`) and the parent only writes
+the skippable headers and bodies in archive order. Restore is unchanged: every
+frame stays an independent zstd stream, and a fragment holding several walker
+handles is just concatenated frames. Frames and zstd workers are separate
+knobs: `FAST_CACHE_PARALLEL_WORKERS` sets frames, `FAST_CACHE_ZSTD_WORKERS`
+sets intra-frame workers.
+
+`bun bench/e1-matrix.ts --tree <dir> --workdir <dir>` runs the matrix through
+the production save path against a local v2 server that spools uploaded blocks
+to disk, samples the process tree with `bench/rss-tree.ts` (RSS and CPU), then
+restores each archive and compares a full tree manifest. It warms the tree
+before each configuration. The etcd module cache (2.1 GiB, 70k files, 31
+top-level children) needs `FAST_CACHE_PARALLEL_MIN_CHILDREN=2` for the 2- and
+4-frame rows; the harness sets it and production keeps 64.
+
+Apple M1, 8 CPUs, macOS 27.3, Bun 1.5.0. Mean of two warm rounds (one forward,
+one reversed), all restores verified:
+
+| cfg | frames x workers | save ms | tree RSS MiB | CPU s | archive MiB | ratio | zstd ctx MiB | order wait MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| E1 baseline | 1 x 0 | 6,752 | 354 | 7.8 | 671.9 | 2.90 | 3.5 | 0 |
+| A | 1 x 4 | 3,648 | 476 | 8.4 | 672.9 | 2.90 | 125.2 | 0 |
+| B | 1 x 8 | 4,562 | 524 | 8.7 | 672.9 | 2.90 | 225.8 | 0 |
+| C | 2 x 0 | 5,968 | 318 | 9.6 | 670.9 | 2.90 | 7.0 | 670.9 |
+| D | 4 x 0 | 4,918 | 300 | 11.1 | 670.9 | 2.90 | 14.0 | 385.1 |
+| E | 2 x 2 | 3,615 | 357 | 9.4 | 670.9 | 2.91 | 173.3 | 670.9 |
+| F | 4 x 2 | 3,180 | 525 | 11.5 | 670.9 | 2.91 | 330.6 | 385.4 |
+
+Order wait is the compressed bytes already spooled by finished fragments whose
+turn has not come; it is disk-backed, and the 2-frame rows spool almost the
+whole archive before the first upload starts. zstd context is the sum of one
+live handle per fragment (the walker's `zstdMemory` counter; the parent's
+small root/tail/linked frames are not included). No ratio loss appears at any
+parallelism, and the highest CPU use (F) is 3.6 of 8 cores, so nothing is
+oversubscribed.
+
+D (4 frames, no intra-frame workers) is the memory-first Pareto choice: the
+lowest tree RSS and a 14 MiB context total, 27% faster save than the 1 x 0
+baseline, with half the order-wait spool of the 2-frame rows. F is the speed
+optimum (1.5x faster than D) but costs 225 MiB more RSS and 316 MiB more zstd
+context. E sits between them. E1 stays opt-in until a repeat on Linux hosts.
+
 ## Local Intel restore experiment on Linux
 
 [Run 49112525419](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49112525419)
