@@ -3,11 +3,21 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
   pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -23,18 +33,12 @@ jobs:
         run: test "$(bun --version)" = "1.5.0"
       - run: bun run typecheck
       - run: bun test
-      - name: Install libzstd for the native L2
-        run: sudo apt-get update && sudo apt-get install -y libzstd-dev
-      - name: Extraction L2 (native prototype)
+      # The full-size L1/L2 benchmarks are dispatch-only. Keep a small parser
+      # cross-check here because it asserts JS/C entry-count agreement.
+      - name: Parser L1 cross-check (reduced)
         run: |
-          bun bench/gen-fixture.ts --files 50000 --out "$RUNNER_TEMP/l2"
-          bun run bench:l2 -- --tree "$RUNNER_TEMP/l2/tree" --out "$RUNNER_TEMP/l2-out" --runs 1
-      - name: Extraction L2 syscall profile
-        run: bun run bench:l2 -- --tree "$RUNNER_TEMP/l2/tree" --out "$RUNNER_TEMP/l2-trace" --runs 1 --trace
-      - name: Parser L1 (JS vs native)
-        run: |
-          bun bench/gen-fixture.ts --files 50000 --out "$RUNNER_TEMP/l1"
-          bun run bench:parse -- --tree "$RUNNER_TEMP/l1/tree" --runs 5
+          bun bench/gen-fixture.ts --files 5000 --out "$RUNNER_TEMP/l1"
+          bun run bench:parse -- --tree "$RUNNER_TEMP/l1/tree" --runs 1
       - name: Run tests in the official Bun 1.5.0 image
         run: |
           docker run --rm -v "$PWD:/work" -w /work oven/bun:1.5.0 bun --version
@@ -60,6 +64,31 @@ jobs:
           node dist/node/index.js restore
           test -f "$GITHUB_OUTPUT"
           grep -q '^cache-hit=false$' "$GITHUB_OUTPUT"
+
+  # Full-size benchmarks and the syscall profile are measurement work, not
+  # correctness gates. Dispatch the workflow to run them on demand.
+  extraction-l2:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - name: Install libzstd for the native L2
+        run: sudo apt-get update && sudo apt-get install -y libzstd-dev
+      - name: Extraction L2 (native prototype)
+        run: |
+          bun bench/gen-fixture.ts --files 50000 --out "$RUNNER_TEMP/l2"
+          bun run bench:l2 -- --tree "$RUNNER_TEMP/l2/tree" --out "$RUNNER_TEMP/l2-out" --runs 1
+      - name: Extraction L2 syscall profile
+        run: bun run bench:l2 -- --tree "$RUNNER_TEMP/l2/tree" --out "$RUNNER_TEMP/l2-trace" --runs 1 --trace
+      - name: Parser L1 (JS vs native)
+        run: |
+          bun bench/gen-fixture.ts --files 50000 --out "$RUNNER_TEMP/l1"
+          bun run bench:parse -- --tree "$RUNNER_TEMP/l1/tree" --runs 5
 
   # A 1M-entry extraction matrix on its own runner: it does not fit in the
   # 20-minute test job. Dispatch-only.

@@ -43,12 +43,13 @@ on:
         description: "Remount / without discard on a disposable runner (1 = yes)"
         required: false
         default: "0"
-  push:
-    branches: [main]
-    paths: [bench/*.ts, src/archive/**, src/cache/**]
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   # Measures the two restore-side directory optimizations on a real hosted

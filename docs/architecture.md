@@ -312,9 +312,13 @@ faster. AOT is not enabled for the pinned 1.5.0 artifacts.
   with system tar, randomized round-trips, security.
 - `bun run formal`: Z3 cache-version/padding proofs, Alloy symlink/dot-dot
   counterexamples, TLA+ tar-parser and lifecycle model checking.
+- `.github/workflows/ci.yml`: typecheck, tests, build and startup smoke tests on
+  pushes and pull requests; the full L1/L2 benchmarks and 1M/3M extraction
+  matrices are `workflow_dispatch` only.
 - `.github/workflows/e2e-cache.yml`: real cache service, both directions,
   upstream `actions/cache` ↔ this action, on Ubuntu and macOS.
-- `.github/workflows/benchmark.yml`: real GitHub-hosted runners, 300k files.
+- `.github/workflows/benchmark.yml`: real GitHub-hosted runners, 300k files,
+  on demand.
 
 ## Known limitations
 

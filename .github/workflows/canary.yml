@@ -14,6 +14,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -96,7 +100,10 @@ jobs:
         shell: bash
         run: bun scripts/verify-tree.ts fixtures/expected fixtures/tree
 
+  # Performance on Bun main is measured on demand. Keep push canary runs
+  # focused on compatibility.
   benchmark:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
