@@ -81,21 +81,26 @@ export function parseDownloadConcurrency(raw: string | undefined): number {
 }
 
 /**
- * Linux Bun only. An explicit FAST_CACHE_DOWNLOAD_CONCURRENCY (2, 4 or 8)
- * wins; otherwise GitHub-hosted runners use four requests, because the body
- * wait dominated a real 641 MiB restore there. Elsewhere one GET.
+ * Linux Bun only by default. An explicit FAST_CACHE_DOWNLOAD_CONCURRENCY
+ * (2, 4 or 8) wins on any Bun platform so the transfer path can be measured
+ * elsewhere; otherwise GitHub-hosted Linux runners use sixteen requests,
+ * because the body wait dominated a real 641 MiB restore there. Elsewhere
+ * one GET.
  */
 export function downloadConcurrency(
     env: Record<string, string | undefined> = process.env,
     platform: NodeJS.Platform = process.platform,
     bun = typeof Bun !== "undefined"
 ): number {
-    if (platform !== "linux" || !bun) {
+    if (!bun) {
         return 1;
     }
     const raw = env["FAST_CACHE_DOWNLOAD_CONCURRENCY"];
     if (raw !== undefined) {
         return parseDownloadConcurrency(raw);
+    }
+    if (platform !== "linux") {
+        return 1;
     }
     return hostedLinuxRunner(env, platform) ? 16 : 1;
 }

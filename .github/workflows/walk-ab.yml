@@ -2,6 +2,8 @@ name: Walk A/B
 
 on:
   workflow_dispatch:
+  push:
+    branches: [walk-ab]
 
 permissions:
   contents: read
@@ -416,4 +418,108 @@ jobs:
             ${{ runner.temp }}/variants-timings.txt
             ${{ runner.temp }}/variant-*.jsonl
             ${{ runner.temp }}/variant-*.time
+          if-no-files-found: ignore
+
+  macos-download-ab:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Populate the repository cache
+        run: |
+          git clone --depth 1 https://github.com/etcd-io/etcd "$RUNNER_TEMP/repo"
+          cd "$RUNNER_TEMP/repo"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go mod download
+      - name: Save with fast-cache
+        uses: ./save
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/fast-save.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: mac-ab-fast-${{ github.run_id }}
+      - name: Save with actions/cache
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: mac-ab-up-${{ github.run_id }}
+      - name: Start DOWNLOAD_1 timer
+        run: echo "DOWNLOAD_1_START=$(bun -e 'console.log(Date.now())')" >> "$GITHUB_ENV"
+      - name: Download only, one GET
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "1"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/fast-download-1.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: mac-ab-fast-${{ github.run_id }}
+      - name: Stop DOWNLOAD_1 timer
+        run: echo "DOWNLOAD_1_MS=$(( $(bun -e 'console.log(Date.now())') - DOWNLOAD_1_START ))" >> "$GITHUB_ENV"
+      - name: Start DOWNLOAD_8 timer
+        run: echo "DOWNLOAD_8_START=$(bun -e 'console.log(Date.now())')" >> "$GITHUB_ENV"
+      - name: Download only, eight ranges
+        uses: ./restore
+        env:
+          FAST_CACHE_DOWNLOAD_ONLY: "1"
+          FAST_CACHE_DOWNLOAD_HASH: "1"
+          FAST_CACHE_DOWNLOAD_CONCURRENCY: "8"
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/fast-download-8.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: mac-ab-fast-${{ github.run_id }}
+      - name: Stop DOWNLOAD_8 timer
+        run: echo "DOWNLOAD_8_MS=$(( $(bun -e 'console.log(Date.now())') - DOWNLOAD_8_START ))" >> "$GITHUB_ENV"
+      - name: Wipe before the restores
+        run: |
+          GOMODCACHE="$RUNNER_TEMP/modcache" go clean -modcache || true
+          rm -rf "$RUNNER_TEMP/modcache"
+      - name: Start FAST_RESTORE timer
+        run: echo "FAST_RESTORE_START=$(bun -e 'console.log(Date.now())')" >> "$GITHUB_ENV"
+      - name: Restore with fast-cache
+        uses: ./restore
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/fast-restore.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: mac-ab-fast-${{ github.run_id }}
+      - name: Stop FAST_RESTORE timer
+        run: echo "FAST_RESTORE_MS=$(( $(bun -e 'console.log(Date.now())') - FAST_RESTORE_START ))" >> "$GITHUB_ENV"
+      - name: Wipe before the upstream restore
+        run: |
+          GOMODCACHE="$RUNNER_TEMP/modcache" go clean -modcache || true
+          rm -rf "$RUNNER_TEMP/modcache"
+      - name: Start UP_RESTORE timer
+        run: echo "UP_RESTORE_START=$(bun -e 'console.log(Date.now())')" >> "$GITHUB_ENV"
+      - name: Restore with actions/cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: mac-ab-up-${{ github.run_id }}
+      - name: Stop UP_RESTORE timer
+        run: echo "UP_RESTORE_MS=$(( $(bun -e 'console.log(Date.now())') - UP_RESTORE_START ))" >> "$GITHUB_ENV"
+      - name: Write timings
+        if: always()
+        run: |
+          {
+            for name in DOWNLOAD_1 DOWNLOAD_8 FAST_RESTORE UP_RESTORE; do
+              eval "value=\${${name}_MS:-?}"
+              echo "${name}_MS=$value"
+            done
+          } | tee "$RUNNER_TEMP/timings.txt" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-download-ab
+          path: |
+            ${{ runner.temp }}/*.jsonl
+            ${{ runner.temp }}/timings.txt
           if-no-files-found: ignore

@@ -264,6 +264,19 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
     const timing = metrics.metricsEnabled();
     let saveReadMs = 0;
     let saveLargeReadMs = 0;
+    // Optional periodic full GC for the save path, in MiB of archive output.
+    // Bun 1.5 returns freed memory to the OS inside gc(true).
+    const saveGcEvery = Math.max(0, parseInt(process.env["FAST_CACHE_SAVE_GC"] ?? "0", 10)) * 1024 * 1024;
+    let pendingGcBytes = 0;
+    function noteOutput(bytes: number): void {
+        if (saveGcEvery <= 0) return;
+        pendingGcBytes += bytes;
+        if (pendingGcBytes >= saveGcEvery) {
+            pendingGcBytes = 0;
+            const bun = (globalThis as { Bun?: { gc?: (force: boolean) => void } }).Bun;
+            bun?.gc?.(true);
+        }
+    }
 
     // Common small records share zero-filled padding and one generator yield.
     const slabSize = 256 * 1024;
@@ -271,6 +284,7 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
     let used = 0;
     function flush(): Buffer {
         const result = slab.subarray(0, used);
+        noteOutput(result.length);
         slab = Buffer.alloc(slabSize);
         used = 0;
         return result;
@@ -599,6 +613,7 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
                     if (bytes < 0) {
                         throw walkError(bytes, root);
                     }
+                    noteOutput(bytes);
                     let offset = 0;
                     while (offset + 8 <= bytes) {
                         const tag = buffer[offset];
