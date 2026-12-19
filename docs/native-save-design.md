@@ -49,12 +49,23 @@ disabled when `encode` is set. There is no cross-thread sharing.
 5. **Fallback input is borrowed for one call.** JS encodes a fallback entry in
    its slab and passes it to `walkCompressInput`; the native side reads it only
    during that call and retains nothing.
-6. **Reuse condition for `tarBuf`:** it is reset only when every byte has been
-   consumed by zstd and all compressed output has been returned to JS.
-7. **Reuse condition for any future pooled upload buffer (E2):** a buffer
-   returns to the pool only after the sink's write promise has settled. A
-   buffer is never in the pool and in use at the same time.
-8. **Failure:** if zstd reports an error, the walker is marked failed; JS
+6. **Input reuse is independent of output delivery.** A `tarBuf` byte is
+   reusable as soon as zstd has consumed it (`in.pos == in.size` for that
+   call). Waiting for compressed output to drain would serialize the encoder
+   behind the network for no safety benefit: zstd copies what it keeps into
+   its own window.
+7. **Output reuse is governed by references.** A chunk yielded to the JS
+   consumer may be reused only after every asynchronous consumer has released
+   it. The current sinks copy the chunk synchronously into their own block
+   buffer (`AzureBlockSink.write` and `ChunkUploadSink.write` both do
+   `buffer.set(chunk)`), so the reference ends when `write()` resolves.
+   A sink that ever sends the chunk itself as a request body must hold the
+   buffer until the request settles. This contract is what a pooled buffer
+   (E2) must assert.
+8. **Abnormal termination quarantines.** On error, abort or cancel, buffers
+   with a live reference are dropped, never returned to a pool. Only buffers
+   whose reference count is zero are recycled.
+9. **Failure:** if zstd reports an error, the walker is marked failed; JS
    aborts the save. No partially compressed frame is uploaded as a complete
    one.
 
@@ -62,6 +73,42 @@ These rules exist because an earlier segment pool reused a buffer while a
 writer still owned it. The invariant to test is rule 7: at most one owner per
 buffer at any instant, and a generation counter on pooled buffers can assert it
 in debug builds.
+
+## Memory budget
+
+Design allowances for a 200 MiB target, to be replaced by measurements as
+each stage lands. The upload queue is the one that does not fit today.
+
+| Component | Allowance | Current evidence |
+|---|---:|---|
+| Bun runtime baseline | 60 MiB | to measure with a no-op Bun process |
+| walker, frames, paths | 8 MiB | bounded by depth and READ_WINDOW |
+| `tarBuf` staging | 1 MiB | fixed capacity |
+| zstd CStream context | 16 MiB | to measure; level 3, one thread |
+| compressed output pool | 32 MiB | 8 × 4 MiB or 4 × 8 MiB |
+| upload wait queue | 32 MiB | **today up to 192 MiB**: `AzureBlockSink` defaults to 32 MiB blocks × 6 in flight |
+| PAX and entry metadata | 8 MiB | bounded by the pending window |
+| slack | 43 MiB | |
+| **total** | **200 MiB** | |
+
+The upload sink defaults alone can hold 192 MiB, so E1 cannot reach the
+target without also shrinking the upload block size or concurrency. That is
+part of E2/E3, not an optional extra.
+
+## E1 acceptance
+
+Compare PAX-D1, E1 and `actions/cache` on etcd, terraform and prometheus:
+
+- speed and peak tree RSS from `bench/rss-tree.ts`, same host and tree;
+- compressed size and the digest of the decompressed tar;
+- interoperability: the E1 archive restores with our extractor and with
+  system tar;
+- ownership under fault injection: delayed sink, connection reset, and
+  cancellation. A buffer with a live reference must not be reused, and no
+  partial frame may be committed.
+
+E1 alone is enough if it reaches the memory target without losing save wins;
+E2–E4 are only adopted for a measured gap.
 
 ## Integration with the framed save pipeline
 
