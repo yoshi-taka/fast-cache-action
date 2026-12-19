@@ -14,12 +14,10 @@ const prefix = `upload-ab-${process.env.GITHUB_RUN_ID}-${process.env.RUNNER_OS}-
 
 const configs = [
     [32, 6], // current default
-    [16, 4],
-    [8, 8],
-    [8, 4],
-    [4, 8],
-    [4, 4],
-    [2, 8]
+    [8, 8], // speed
+    [8, 4], // memory
+    [4, 8], // balance
+    [4, 12] // more sockets for arm64
 ];
 // Deterministic shuffle so the order is not monotonic but is reproducible.
 let seed = 20261220;

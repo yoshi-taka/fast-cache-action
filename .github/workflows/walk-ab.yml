@@ -2,6 +2,8 @@ name: Walk A/B
 
 on:
   workflow_dispatch:
+  push:
+    branches: [walk-ab]
 
 permissions:
   contents: read
