@@ -229,30 +229,32 @@ rows; the harness sets it and production keeps 64.
 
 Frames, concurrently compressing frames and zstd workers are separate knobs:
 `FAST_CACHE_PARALLEL_WORKERS` sets frames, `FAST_CACHE_FRAGMENT_CONCURRENCY`
-sets how many fragment children run at once, and `FAST_CACHE_ZSTD_WORKERS`
-sets intra-frame workers. Groups are byte-balanced from one metadata-only
-size estimate (`FAST_CACHE_PARALLEL_BALANCE=0` keeps the old equal-count
-split), and frame 0 gets half an average share
-(`FAST_CACHE_FIRST_FRAME_FRACTION`) so the first upload starts early.
+sets how many fragment children run at once, `FAST_CACHE_ZSTD_WORKERS` sets
+intra-frame workers, and `FAST_CACHE_ZSTD_JOB_SIZE` (bytes) maps to
+`ZSTD_c_jobSize` for multi-worker zstd (unset keeps the libzstd default).
+Groups are byte-balanced from one metadata-only size estimate
+(`FAST_CACHE_PARALLEL_BALANCE=0` keeps the old equal-count split), and frame
+0 gets half an average share (`FAST_CACHE_FIRST_FRAME_FRACTION`) so the first
+upload starts early.
 
 Apple M1, 8 CPUs, macOS 27.3, Bun 1.5.0. Mean of two warm rounds (one forward,
 one reversed), all restores verified. Configurations are frames x concurrent x
 zstd workers; D and G are the same setting and show the run-to-run spread.
 
-| cfg | frames x conc x workers | save ms | 1st up ms | RSS MiB | CPU s | CPU % | archive MiB | ratio | zstd ctx MiB | order wait MiB | spool max MiB | spool heap MiB | compr util % | upload util % | restore ms | restore |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| E1 baseline | 1 x 1 x 0 | 4479 | 82 | 259.9 | 4.88 | 109 | 416.9 | 2.51 | 3.5 | 0.0 | 0.0 | 0.0 | 0 | 671 | 1595 | ok |
-| A | 1 x 1 x 4 | 1487 | 68 | 441.0 | 5.58 | 375 | 416.1 | 2.52 | 125.2 | 0.0 | 0.0 | 0.0 | 0 | 662 | 1614 | ok |
-| B | 1 x 1 x 8 | 1449 | 107 | 523.1 | 6.88 | 475 | 416.1 | 2.52 | 226.5 | 0.0 | 0.0 | 0.0 | 0 | 650 | 1772 | ok |
-| C | 2 x 2 x 0 | 3959 | 2001 | 239.3 | 6.32 | 160 | 417.2 | 2.51 | 7.0 | 264.8 | 317.3 | 21.4 | 132 | 10 | 1765 | ok |
-| D | 4 x 4 x 0 | 2401 | 1274 | 368.7 | 7.65 | 319 | 417.2 | 2.51 | 14.0 | 134.0 | 351.5 | 19.4 | 268 | 16 | 1634 | ok |
-| E | 2 x 2 x 2 | 2385 | 983 | 323.2 | 6.07 | 254 | 416.2 | 2.51 | 133.2 | 264.1 | 320.2 | 15.4 | 210 | 15 | 1753 | ok |
-| F | 4 x 4 x 2 | 1905 | 876 | 558.9 | 7.79 | 411 | 416.2 | 2.51 | 258.3 | 262.0 | 339.1 | 31.6 | 350 | 23 | 1714 | ok |
-| G | 4 x 4 x 0 | 2163 | 1113 | 377.7 | 7.30 | 338 | 417.2 | 2.51 | 14.0 | 134.0 | 352.2 | 29.7 | 283 | 17 | 1857 | ok |
-| H | 8 x 4 x 0 | 2307 | 844 | 412.6 | 8.07 | 353 | 417.2 | 2.51 | 27.9 | 273.0 | 319.5 | 13.2 | 293 | 21 | 2120 | ok |
-| I | 16 x 4 x 0 | 2291 | 969 | 401.5 | 8.96 | 391 | 417.2 | 2.51 | 55.9 | 219.1 | 318.8 | 36.2 | 313 | 23 | 1734 | ok |
-| J | 8 x 2 x 0 | 2903 | 712 | 308.9 | 6.48 | 223 | 417.2 | 2.51 | 27.9 | 102.0 | 157.9 | 11.2 | 177 | 13 | 1804 | ok |
-| K | 8 x 4 x 2 | 1725 | 667 | 560.6 | 8.27 | 480 | 416.2 | 2.51 | 508.6 | 274.8 | 335.7 | 41.6 | 400 | 25 | 1825 | ok |
+| cfg | frames x conc x workers | job MiB | save ms | 1st up ms | RSS MiB | CPU s | CPU % | archive MiB | ratio | zstd ctx MiB | order wait MiB | spool max MiB | spool heap MiB | compr util % | upload util % | restore ms | restore |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| E1 baseline | 1 x 1 x 0 | default | 4479 | 82 | 259.9 | 4.88 | 109 | 416.9 | 2.51 | 3.5 | 0.0 | 0.0 | 0.0 | 0 | 671 | 1595 | ok |
+| A | 1 x 1 x 4 | default | 1487 | 68 | 441.0 | 5.58 | 375 | 416.1 | 2.52 | 125.2 | 0.0 | 0.0 | 0.0 | 0 | 662 | 1614 | ok |
+| B | 1 x 1 x 8 | default | 1449 | 107 | 523.1 | 6.88 | 475 | 416.1 | 2.52 | 226.5 | 0.0 | 0.0 | 0.0 | 0 | 650 | 1772 | ok |
+| C | 2 x 2 x 0 | default | 3959 | 2001 | 239.3 | 6.32 | 160 | 417.2 | 2.51 | 7.0 | 264.8 | 317.3 | 21.4 | 132 | 10 | 1765 | ok |
+| D | 4 x 4 x 0 | default | 2401 | 1274 | 368.7 | 7.65 | 319 | 417.2 | 2.51 | 14.0 | 134.0 | 351.5 | 19.4 | 268 | 16 | 1634 | ok |
+| E | 2 x 2 x 2 | default | 2385 | 983 | 323.2 | 6.07 | 254 | 416.2 | 2.51 | 133.2 | 264.1 | 320.2 | 15.4 | 210 | 15 | 1753 | ok |
+| F | 4 x 4 x 2 | default | 1905 | 876 | 558.9 | 7.79 | 411 | 416.2 | 2.51 | 258.3 | 262.0 | 339.1 | 31.6 | 350 | 23 | 1714 | ok |
+| G | 4 x 4 x 0 | default | 2163 | 1113 | 377.7 | 7.30 | 338 | 417.2 | 2.51 | 14.0 | 134.0 | 352.2 | 29.7 | 283 | 17 | 1857 | ok |
+| H | 8 x 4 x 0 | default | 2307 | 844 | 412.6 | 8.07 | 353 | 417.2 | 2.51 | 27.9 | 273.0 | 319.5 | 13.2 | 293 | 21 | 2120 | ok |
+| I | 16 x 4 x 0 | default | 2291 | 969 | 401.5 | 8.96 | 391 | 417.2 | 2.51 | 55.9 | 219.1 | 318.8 | 36.2 | 313 | 23 | 1734 | ok |
+| J | 8 x 2 x 0 | default | 2903 | 712 | 308.9 | 6.48 | 223 | 417.2 | 2.51 | 27.9 | 102.0 | 157.9 | 11.2 | 177 | 13 | 1804 | ok |
+| K | 8 x 4 x 2 | default | 1725 | 667 | 560.6 | 8.27 | 480 | 416.2 | 2.51 | 508.6 | 274.8 | 335.7 | 41.6 | 400 | 25 | 1825 | ok |
 
 Order wait is the compressed bytes already spooled by finished fragments whose
 turn has not come. It is disk-backed, not heap-backed: each child writes its
@@ -283,10 +285,55 @@ sampled spool peak stayed near 320 MiB with caps of 128 and 256 MiB, because
 files of running fragments dominate, and save time rose about 10%. The
 effective lever is the concurrency limit itself (J: 102 MiB order wait).
 
+#### Linux repeat and single-frame job-size scan
+
+[Run 50528841209](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50528841209)
+ran the frontier candidates and the single-frame worker/job-size
+configurations on one `ubuntu-latest` VM (AMD EPYC 9V74, 4 vCPU) against the
+etcd Go module cache. Mean of forward and reverse rounds, all restores
+verified. `job MiB` is `ZSTD_c_jobSize` in MiB; `default` is libzstd's automatic
+choice (about 8 MiB at level 3).
+
+| cfg | frames x conc x workers | job MiB | save ms | 1st up ms | RSS MiB | CPU s | CPU % | archive MiB | ratio | zstd ctx MiB | order wait MiB | spool max MiB | spool heap MiB | compr util % | upload util % | restore ms | restore |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| A | 1 x 1 x 4 | default | 2697 | 61 | 387.4 | 8.00 | 297 | 672.8 | 2.90 | 125.2 | 0.0 | 0.0 | 0.0 | 0 | 697 | 7057 | ok |
+| C | 2 x 2 x 0 | default | 5017 | 4327 | 173.0 | 6.50 | 129 | 671.7 | 2.90 | 7.0 | 671.7 | 671.7 | 6.6 | 113 | 10 | 6790 | ok |
+| E | 2 x 2 x 2 | default | 3703 | 3010 | 309.3 | 8.50 | 230 | 670.6 | 2.91 | 169.3 | 670.6 | 670.6 | 6.6 | 204 | 13 | 7014 | ok |
+| J | 8 x 2 x 0 | default | 4355 | 1324 | 222.0 | 5.00 | 115 | 671.7 | 2.90 | 27.9 | 366.1 | 489.2 | 19.5 | 149 | 15 | 7765 | ok |
+| L | 1 x 1 x 1 | default | 4636 | 50 | 369.9 | 6.00 | 129 | 672.8 | 2.90 | 57.3 | 0.0 | 0.0 | 0.0 | 0 | 699 | 7909 | ok |
+| M | 1 x 1 x 2 | default | 2908 | 51 | 409.1 | 7.00 | 241 | 672.8 | 2.90 | 98.7 | 0.0 | 0.0 | 0.0 | 0 | 697 | 7487 | ok |
+| N | 1 x 1 x 3 | default | 2649 | 67 | 394.4 | 8.00 | 302 | 672.8 | 2.90 | 116.0 | 0.0 | 0.0 | 0.0 | 0 | 694 | 7121 | ok |
+| O | 1 x 1 x 2 | 1 | 3231 | 36 | 264.8 | 7.00 | 217 | 696.6 | 2.80 | 11.0 | 0.0 | 0.0 | 0.0 | 0 | 700 | 7840 | ok |
+| P | 1 x 1 x 2 | 4 | 3023 | 41 | 361.6 | 7.00 | 232 | 675.9 | 2.88 | 50.6 | 0.0 | 0.0 | 0.0 | 0 | 699 | 7604 | ok |
+| Q | 1 x 1 x 4 | 1 | 2897 | 40 | 325.8 | 7.50 | 259 | 696.6 | 2.80 | 18.0 | 0.0 | 0.0 | 0.0 | 0 | 699 | 6925 | ok |
+| R | 1 x 1 x 4 | 4 | 2672 | 51 | 352.5 | 8.00 | 299 | 675.9 | 2.88 | 65.1 | 0.0 | 0.0 | 0.0 | 0 | 697 | 6701 | ok |
+
+On the Linux save-wall vs peak-RSS axes the Pareto frontier is **N → R → Q
+→ O → J → C** (sorted from fastest to smallest). A is dominated by R: the
+4 MiB job size is slightly faster in this sample (2,672 vs 2,697 ms) and saves
+35 MiB of RSS. E is dominated by O (3,231 ms / 265 MiB vs 3,703 ms / 309 MiB).
+The previously reported A/E/J/C ordering was correct for the configs measured
+then; the single-frame scan adds new non-dominated points between A/J and C.
+
+There is no frame-order barrier or spool on the single-frame rows because the
+stream goes straight to the uploader. ZSTD job size controls the worker memory directly:
+at 1 frame x 4 workers, job 4 MiB keeps default-level speed (2,672 vs
+2,697 ms) while cutting zstd context from 125 to 65 MiB and tree RSS from 387
+to 353 MiB, with archive size +0.5% (ratio 2.88 vs 2.90). Job 1 MiB drops
+context to 18 MiB and RSS to 326 MiB for +8.4% save time and +3.7% archive
+size (ratio 2.80). At 1 frame x 2 workers, job 1 MiB is 3,231 ms / 265 MiB
+versus 2,908 ms / 409 MiB for the default. Adding a third worker (N) is the
+fastest save (2,649 ms) but costs 394 MiB; one worker (L, 4,636 ms / 370 MiB)
+is not competitive. Every variant restored its full manifest.
+
+The real-service finalists are N (fastest), R (balanced: near-fastest with
+lower RSS) and C (lowest RSS, 173 MiB). The 150 MiB memory target remains
+unreached; it was not forced at the cost of save speed.
+
 `.github/workflows/e1-matrix.yml` repeats the matrix on `ubuntu-latest`
 through `workflow_dispatch`, with an optional tree and configuration filter,
-and uploads both round tables and the metrics. E1 stays opt-in until that
-Linux repeat is recorded.
+and uploads both round tables and the metrics. E1 stays opt-in until the real
+service comparison is recorded.
 
 ## Local Intel restore experiment on Linux
 

@@ -1,6 +1,7 @@
 # Native save compression (E1–E4): ownership and reuse
 
-Status: design, not implemented. Baseline is PAX-D1 (`pax-d1-baseline`).
+Status: E1 is implemented behind `FAST_CACHE_NATIVE_COMPRESS=1`; E2–E4
+are design only. Baseline is PAX-D1 (`pax-d1-baseline`).
 
 ## Goal and the structural problem
 
@@ -86,14 +87,14 @@ each stage lands. The upload queue is the one that does not fit today.
 | `tarBuf` staging | 1 MiB | fixed capacity |
 | zstd CStream context | 16 MiB | to measure; level 3, one thread |
 | compressed output pool | 32 MiB | 8 × 4 MiB or 4 × 8 MiB |
-| upload wait queue | 32 MiB | **today up to 192 MiB**: `AzureBlockSink` defaults to 32 MiB blocks × 6 in flight |
+| upload wait queue | 32 MiB | 4 MiB blocks × 8 in flight (32 MiB); was 192 MiB at 32 × 6 |
 | PAX and entry metadata | 8 MiB | bounded by the pending window |
 | slack | 43 MiB | |
 | **total** | **200 MiB** | |
 
-The upload sink defaults alone can hold 192 MiB, so E1 cannot reach the
-target without also shrinking the upload block size or concurrency. That is
-part of E2/E3, not an optional extra.
+The upload sink was reduced from 32 MiB × 6 (192 MiB) to 4 MiB × 8
+(32 MiB) in flight. E1 and the remaining stages still need to be measured
+against this budget.
 
 ## E1 acceptance
 

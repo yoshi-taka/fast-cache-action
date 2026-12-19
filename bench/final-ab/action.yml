@@ -1,0 +1,27 @@
+name: E1 final A/B
+description: Measure PAX-D1 and E1 variants against the real cache service.
+inputs:
+  path:
+    description: Directory to save and restore.
+    required: true
+  repo:
+    description: Checkout directory used for go mod verify.
+    required: true
+  round:
+    description: Measurement round number.
+    required: true
+  reverse:
+    description: Run the variant list in reverse order.
+    required: false
+    default: "0"
+  repo-name:
+    description: Repository label for the result rows.
+    required: false
+    default: repo
+  variants-dir:
+    description: Directory holding dist-pax and dist-current.
+    required: false
+    default: ""
+runs:
+  using: node24
+  main: final-ab.cjs

@@ -1,0 +1,202 @@
+name: E1 final comparison
+
+# Compare PAX-D1, the selected E1 configurations and actions/cache on the
+# real cache service. One VM per repository, save and restore for every
+# variant, with go mod verify after each restore.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  final-ab:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repo: etcd-io/etcd
+            name: etcd
+          - repo: hashicorp/terraform
+            name: terraform
+          - repo: prometheus/prometheus
+            name: prometheus
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: bun install --frozen-lockfile
+      - name: Build current and PAX-D1 distributions
+        run: |
+          set -euo pipefail
+          BASE="$RUNNER_TEMP/variants"
+          mkdir -p "$BASE"
+          bun run build
+          cp -r dist "$BASE/dist-current"
+          git fetch --tags --force origin
+          git worktree add --detach "$BASE/src-pax" pax-d1-baseline
+          ln -sfn "$GITHUB_WORKSPACE/node_modules" "$BASE/src-pax/node_modules"
+          (cd "$BASE/src-pax" && bun run build)
+          cp -r "$BASE/src-pax/dist" "$BASE/dist-pax"
+      - name: Populate the repository cache
+        run: |
+          set -euo pipefail
+          git clone --depth 1 "https://github.com/${{ matrix.repo }}.git" "$RUNNER_TEMP/repo"
+          cd "$RUNNER_TEMP/repo"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go mod download
+          du -sm "$RUNNER_TEMP/modcache" | cut -f1 > "$RUNNER_TEMP/size.txt"
+          echo "cache $(cat "$RUNNER_TEMP/size.txt") MiB"
+      - name: Start RSS sampler
+        run: |
+          echo idle > "$RUNNER_TEMP/rss.label"
+          setsid bash bench/rss-sample.sh "$RUNNER_TEMP" >/dev/null 2>&1 </dev/null &
+          echo $! > "$RUNNER_TEMP/rss.pid"
+
+      - name: Start upstream round 1 save
+        run: |
+          echo "UP_SAVE_1_START=$(date +%s%3N)" >> "$GITHUB_ENV"
+          echo UP_SAVE_1 > "$RUNNER_TEMP/rss.label"
+      - name: Save with actions/cache (round 1)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: final-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.name }}-upstream-1
+      - name: Stop upstream round 1 save
+        if: always()
+        run: |
+          echo "UP_SAVE_1_MS=$(( $(date +%s%3N) - UP_SAVE_1_START ))" >> "$GITHUB_ENV"
+          echo idle > "$RUNNER_TEMP/rss.label"
+      - name: Move tree aside for upstream round 1 restore
+        run: mv "$RUNNER_TEMP/modcache" "$RUNNER_TEMP/modcache.saved"
+      - name: Start upstream round 1 restore
+        run: |
+          echo "UP_RESTORE_1_START=$(date +%s%3N)" >> "$GITHUB_ENV"
+          echo UP_RESTORE_1 > "$RUNNER_TEMP/rss.label"
+      - name: Restore with actions/cache (round 1)
+        id: upstream-restore-1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: final-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.name }}-upstream-1
+      - name: Stop upstream round 1 restore
+        if: always()
+        run: |
+          echo "UP_RESTORE_1_MS=$(( $(date +%s%3N) - UP_RESTORE_1_START ))" >> "$GITHUB_ENV"
+          echo idle > "$RUNNER_TEMP/rss.label"
+      - name: Verify and clean upstream round 1 restore
+        run: |
+          set -euo pipefail
+          test "${{ steps.upstream-restore-1.outputs.cache-hit }}" = "true"
+          (cd "$RUNNER_TEMP/repo" && GOMODCACHE="$RUNNER_TEMP/modcache" go mod verify)
+          chmod -R u+w "$RUNNER_TEMP/modcache" || true
+          rm -rf "$RUNNER_TEMP/modcache"
+          mv "$RUNNER_TEMP/modcache.saved" "$RUNNER_TEMP/modcache"
+      - name: Record upstream round 1
+        run: |
+          set -euo pipefail
+          save_rss=$(awk '$1=="UP_SAVE_1" && $2>m {m=$2} END {printf "%.1f", m/1024}' "$RUNNER_TEMP/rss.log")
+          restore_rss=$(awk '$1=="UP_RESTORE_1" && $2>m {m=$2} END {printf "%.1f", m/1024}' "$RUNNER_TEMP/rss.log")
+          jq -nc --arg repo "${{ matrix.name }}" --arg variant upstream --argjson round 1 \
+            --argjson saveMs "${UP_SAVE_1_MS:-0}" --argjson restoreMs "${UP_RESTORE_1_MS:-0}" \
+            --argjson saveRssMiB "$save_rss" --argjson restoreRssMiB "$restore_rss" \
+            --argjson hit true --argjson verified true \
+            >> "$RUNNER_TEMP/final-ab.jsonl"
+
+      - name: Run PAX-D1 and E1 variants (round 1)
+        uses: ./bench/final-ab
+        with:
+          path: ${{ runner.temp }}/modcache
+          repo: ${{ runner.temp }}/repo
+          repo-name: ${{ matrix.name }}
+          round: "1"
+      - name: Run PAX-D1 and E1 variants (round 2, reversed)
+        uses: ./bench/final-ab
+        with:
+          path: ${{ runner.temp }}/modcache
+          repo: ${{ runner.temp }}/repo
+          repo-name: ${{ matrix.name }}
+          round: "2"
+          reverse: "1"
+
+      - name: Start upstream round 2 save
+        run: |
+          echo "UP_SAVE_2_START=$(date +%s%3N)" >> "$GITHUB_ENV"
+          echo UP_SAVE_2 > "$RUNNER_TEMP/rss.label"
+      - name: Save with actions/cache (round 2)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: final-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.name }}-upstream-2
+      - name: Stop upstream round 2 save
+        if: always()
+        run: |
+          echo "UP_SAVE_2_MS=$(( $(date +%s%3N) - UP_SAVE_2_START ))" >> "$GITHUB_ENV"
+          echo idle > "$RUNNER_TEMP/rss.label"
+      - name: Move tree aside for upstream round 2 restore
+        run: mv "$RUNNER_TEMP/modcache" "$RUNNER_TEMP/modcache.saved"
+      - name: Start upstream round 2 restore
+        run: |
+          echo "UP_RESTORE_2_START=$(date +%s%3N)" >> "$GITHUB_ENV"
+          echo UP_RESTORE_2 > "$RUNNER_TEMP/rss.label"
+      - name: Restore with actions/cache (round 2)
+        id: upstream-restore-2
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: final-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.name }}-upstream-2
+      - name: Stop upstream round 2 restore
+        if: always()
+        run: |
+          echo "UP_RESTORE_2_MS=$(( $(date +%s%3N) - UP_RESTORE_2_START ))" >> "$GITHUB_ENV"
+          echo idle > "$RUNNER_TEMP/rss.label"
+      - name: Verify and clean upstream round 2 restore
+        run: |
+          set -euo pipefail
+          test "${{ steps.upstream-restore-2.outputs.cache-hit }}" = "true"
+          (cd "$RUNNER_TEMP/repo" && GOMODCACHE="$RUNNER_TEMP/modcache" go mod verify)
+          chmod -R u+w "$RUNNER_TEMP/modcache" || true
+          rm -rf "$RUNNER_TEMP/modcache"
+          mv "$RUNNER_TEMP/modcache.saved" "$RUNNER_TEMP/modcache"
+      - name: Record upstream round 2
+        run: |
+          set -euo pipefail
+          save_rss=$(awk '$1=="UP_SAVE_2" && $2>m {m=$2} END {printf "%.1f", m/1024}' "$RUNNER_TEMP/rss.log")
+          restore_rss=$(awk '$1=="UP_RESTORE_2" && $2>m {m=$2} END {printf "%.1f", m/1024}' "$RUNNER_TEMP/rss.log")
+          jq -nc --arg repo "${{ matrix.name }}" --arg variant upstream --argjson round 2 \
+            --argjson saveMs "${UP_SAVE_2_MS:-0}" --argjson restoreMs "${UP_RESTORE_2_MS:-0}" \
+            --argjson saveRssMiB "$save_rss" --argjson restoreRssMiB "$restore_rss" \
+            --argjson hit true --argjson verified true \
+            >> "$RUNNER_TEMP/final-ab.jsonl"
+
+      - name: Stop RSS sampler
+        if: always()
+        run: kill "$(cat "$RUNNER_TEMP/rss.pid" 2>/dev/null)" 2>/dev/null || true
+      - name: Summary
+        if: always()
+        run: |
+          bun bench/final-ab/summarize.ts "$RUNNER_TEMP/final-ab.jsonl" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e1-final-${{ matrix.name }}
+          path: |
+            ${{ runner.temp }}/final-ab.jsonl
+            ${{ runner.temp }}/size.txt
+            ${{ runner.temp }}/rss.log
+            ${{ runner.temp }}/final-*.jsonl
+          if-no-files-found: ignore
