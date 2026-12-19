@@ -5,6 +5,8 @@ name: E1 final comparison
 # variant, with go mod verify after each restore.
 on:
   workflow_dispatch:
+  push:
+    branches: [walk-ab]
 
 permissions:
   contents: read
