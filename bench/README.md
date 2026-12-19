@@ -85,6 +85,27 @@ PAX 4,511 / upstream 6,896; terraform 5,543 / 7,800 / 3,659 / 8,442. D1 is
 slower than main when most entries fall back, because the C walk's work is
 repeated by the JS encoder; PAX removes that penalty.
 
+### Upload block size and concurrency (local v2 server)
+
+`save-http` on the etcd module cache (705 MiB compressed), medians of two
+runs, tree RSS from `bench/rss-tree.ts`. In-flight is the logical
+`block x concurrency`; the sink also holds the block being assembled.
+
+| block x concurrency | in-flight | wall ms | upload ms | producer wait ms | tree RSS MiB |
+|---|---:|---:|---:|---:|---:|
+| 32 x 6 (current) | 192 MiB | 12,471 | 12,455 | 11,774 | 723 |
+| 16 x 4 | 64 MiB | 11,283 | 11,278 | 10,588 | 517 |
+| 8 x 8 | 64 MiB | 10,571 | 10,565 | 9,860 | 441 |
+| 8 x 4 | 32 MiB | 10,428 | 10,423 | 9,759 | 405 |
+| 4 x 8 | 32 MiB | 4,312 | 4,306 | 3,643 | 366 |
+| 4 x 4 | 16 MiB | 4,281 | 4,276 | 3,585 | 344 |
+| 2 x 8 | 16 MiB | 4,263 | 4,257 | 3,571 | 337 |
+
+The local server buffers each whole request body, so this ranks the
+configurations on one host rather than predicting Azure Blob throughput. The
+current 32 x 6 was both the slowest and the heaviest here; the real-service
+comparison is the next step before changing defaults.
+
 ### Multi-platform real-service check
 
 PAX-D1 against actions/cache on the same Go module cache, using the real cache
