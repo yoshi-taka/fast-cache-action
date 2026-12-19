@@ -7,6 +7,7 @@ import { CompressionMethod } from "../src/constants";
 import { createFramedArchiveStream, isSkippableMagic } from "../src/archive/framed";
 import { feedFramedStream } from "../src/archive/framedRestore";
 import { createDecompressor, detectArchiveFormat } from "../src/archive/compression";
+import { createNativeWalker } from "../src/archive/nativeWalk";
 import { TarExtractor } from "../src/archive/reader";
 import { isZeroBlock, parseHeader, type TarEntry } from "../src/archive/tar";
 import { linkedFileStream, type TarCreateStats } from "../src/archive/writer";
@@ -16,7 +17,11 @@ const dirs: string[] = [];
 const saved = {
     ready: process.env["FAST_CACHE_FRAGMENT_READY"],
     script: process.env["FAST_CACHE_FRAGMENT_SCRIPT"],
-    workers: process.env["FAST_CACHE_PARALLEL_WORKERS"]
+    workers: process.env["FAST_CACHE_PARALLEL_WORKERS"],
+    nativeWalk: process.env["FAST_CACHE_NATIVE_WALK"],
+    nativeEncode: process.env["FAST_CACHE_NATIVE_ENCODE"],
+    nativeCompress: process.env["FAST_CACHE_NATIVE_COMPRESS"],
+    zstdWorkers: process.env["FAST_CACHE_ZSTD_WORKERS"]
 };
 
 afterEach(async () => {
@@ -26,7 +31,11 @@ afterEach(async () => {
     for (const [key, value] of Object.entries({
         FAST_CACHE_FRAGMENT_READY: saved.ready,
         FAST_CACHE_FRAGMENT_SCRIPT: saved.script,
-        FAST_CACHE_PARALLEL_WORKERS: saved.workers
+        FAST_CACHE_PARALLEL_WORKERS: saved.workers,
+        FAST_CACHE_NATIVE_WALK: saved.nativeWalk,
+        FAST_CACHE_NATIVE_ENCODE: saved.nativeEncode,
+        FAST_CACHE_NATIVE_COMPRESS: saved.nativeCompress,
+        FAST_CACHE_ZSTD_WORKERS: saved.zstdWorkers
     })) {
         if (value === undefined) {
             delete process.env[key];
@@ -314,6 +323,35 @@ test("fast tar mode reads our PAX paths", async () => {
 test("skippable detection rejects ordinary data", async () => {
     expect(isSkippableMagic(Buffer.from("not an archive"))).toBe(false);
     expect(isSkippableMagic(Buffer.alloc(128))).toBe(false);
+});
+
+test("native fragment compression restores through the frame reader", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const tree = await makeLinkedTree(workspace);
+    enableFragments();
+    process.env["FAST_CACHE_NATIVE_WALK"] = "1";
+    process.env["FAST_CACHE_NATIVE_ENCODE"] = "1";
+    process.env["FAST_CACHE_NATIVE_COMPRESS"] = "1";
+    const native = createNativeWalker();
+    if (!native || !native.symbols.walkZstdAvailable()) {
+        return;
+    }
+    const archive = await framedArchive(workspace, tree);
+    expect(isSkippableMagic(archive)).toBe(true);
+
+    // Each skippable frame body is an independent zstd stream (a fragment
+    // may hold several concatenated frames, one per walker handle).
+    const out = path.join(workspace, "native-framed-out");
+    await mkdir(out);
+    const extractor = new TarExtractor({ destination: out });
+    await feedFramedStream(
+        archive,
+        (async function* (): AsyncGenerator<Uint8Array> {})(),
+        extractor
+    );
+    await extractor.finish();
+    expect(await treeManifest(path.join(out, "tree"))).toEqual(await treeManifest(tree));
 });
 
 test("small trees stay on the single-stream path", async () => {

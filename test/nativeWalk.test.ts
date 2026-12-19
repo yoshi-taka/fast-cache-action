@@ -437,6 +437,52 @@ test("native compression round-trips to the D1 tar", async () => {
     }
 });
 
+test("native compression concatenates one frame per disjoint root", async () => {
+    const restore = captureEnv([
+        "FAST_CACHE_NATIVE_WALK",
+        "FAST_CACHE_NATIVE_ENCODE",
+        "FAST_CACHE_NATIVE_COMPRESS"
+    ]);
+    try {
+        const workspace = await tempDir();
+        dirs.push(workspace);
+        await makeSampleTree(workspace);
+        const tree = path.join(workspace, "tree");
+        process.env["FAST_CACHE_NATIVE_WALK"] = "1";
+        process.env["FAST_CACHE_NATIVE_ENCODE"] = "1";
+        process.env["FAST_CACHE_NATIVE_COMPRESS"] = "1";
+        const native = createNativeWalker();
+        if (!native || !native.symbols.walkZstdAvailable()) {
+            return;
+        }
+        // Fragment shape: disjoint roots, one frame per walker handle, and no
+        // end-of-archive blocks (the parent writes those once).
+        const roots = [path.join(tree, "sub"), path.join(tree, ".hidden"), path.join(tree, "empty")];
+        const options = { workspace, roots, disjointRoots: true, emitEnd: false };
+        const plain: Buffer[] = [];
+        for await (const chunk of createIterativeTarStream(options)) {
+            plain.push(Buffer.from(chunk));
+        }
+        const compressed: Buffer[] = [];
+        for await (const chunk of createIterativeTarStream({ ...options, compress: true })) {
+            compressed.push(Buffer.from(chunk));
+        }
+        const archive = Buffer.concat(compressed);
+        // Each root starts a new zstd frame; at least two frame magics appear.
+        let magics = 0;
+        for (let i = 0; i + 4 <= archive.length; i++) {
+            if (archive[i] === 0x28 && archive[i + 1] === 0xb5 && archive[i + 2] === 0x2f && archive[i + 3] === 0xfd) {
+                magics++;
+            }
+        }
+        expect(magics).toBeGreaterThanOrEqual(2);
+        // One decompressor decodes the concatenated frames as one stream.
+        expect((await decompressZstd(archive)).equals(Buffer.concat(plain))).toBe(true);
+    } finally {
+        restore();
+    }
+});
+
 test("native compression releases the walker when the consumer stops early", async () => {
     const restore = captureEnv(["FAST_CACHE_NATIVE_WALK", "FAST_CACHE_NATIVE_ENCODE"]);
     try {

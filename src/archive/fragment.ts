@@ -9,6 +9,8 @@ import { createWriteStream, writeFileSync } from "node:fs";
 
 import {
     createIterativeTarStream,
+    nativeCompressionEnabled,
+    type TarCreateOptions,
     type TarCreateStats
 } from "./writer";
 import { compressIterable } from "./compression";
@@ -23,25 +25,42 @@ export async function writeFragment(
     const sidecar = process.env["FAST_CACHE_DEFERRED_HARDLINKS"];
     const linkedPaths: string[] = [];
     let stats: TarCreateStats | undefined;
-    const source = createIterativeTarStream({
+    let zstdMemory = 0;
+    const options: TarCreateOptions = {
         workspace,
         roots,
         disjointRoots: true,
         deferLinkedPath: sidecar ? file => linkedPaths.push(file) : undefined,
         emitEnd: false,
-        onStats: value => { stats = value; }
-    });
+        onStats: value => { stats = value; },
+        onNativeCounters: counters => {
+            // Handles run one at a time in this child, so the maximum is the
+            // live context; the parent sums it across fragments.
+            zstdMemory = Math.max(zstdMemory, counters["zstdMemory"] ?? 0);
+        }
+    };
     const compression = process.env["FAST_CACHE_FRAGMENT_COMPRESSION"];
-    const outputChunks =
-        compression === "zstd" || compression === "gzip"
-            ? compressIterable(
-                  source,
-                  compression === "gzip" ? CompressionMethod.Gzip : CompressionMethod.ZstdWithoutLong
-              )
-            : source;
+    // E1 inside the fragment: the child walker compresses its own tar frame,
+    // so the parent only concatenates skippable headers and bodies. Fall back
+    // to the JS compressor when native compression is not usable here.
+    const nativeCompress =
+        compression === "native" && nativeCompressionEnabled(options);
+    const source = createIterativeTarStream({ ...options, compress: nativeCompress });
+    const outputChunks = nativeCompress
+        ? source
+        : compression === "zstd" || compression === "gzip"
+          ? compressIterable(
+                source,
+                compression === "gzip" ? CompressionMethod.Gzip : CompressionMethod.ZstdWithoutLong
+            )
+          : source;
     try {
         for await (const chunk of outputChunks) {
-            if (!stream.write(chunk)) {
+            // Native-compressed chunks are views of one reused walker buffer.
+            // The file stream keeps a chunk until its write completes, so copy
+            // it before the next walkNext call can overwrite it.
+            const data = nativeCompress ? Buffer.from(chunk) : chunk;
+            if (!stream.write(data)) {
                 await new Promise<void>((resolve, reject) => {
                     stream.once("drain", resolve);
                     stream.once("error", reject);
@@ -58,6 +77,8 @@ export async function writeFragment(
             sidecar,
             JSON.stringify({
                 linkedPaths,
+                zstdMemory,
+                nativeCompress,
                 stats: stats ?? {
                     entries: 0,
                     files: 0,

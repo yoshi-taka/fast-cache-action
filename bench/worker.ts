@@ -68,7 +68,7 @@ async function saveOurs(workspace: string, archive: string, method: CompressionM
     metrics.start("save.pack");
     const options = { workspace, roots };
     const nativeCompress = process.env["FAST_CACHE_NATIVE_COMPRESS"] === "1";
-    const framed = nativeCompress ? undefined : createFramedArchiveStream(options, method);
+    const framed = createFramedArchiveStream(options, method);
     const source = framed ?? (nativeCompress
         ? createArchiveStream({ ...options, compress: true })
         : compressIterable(

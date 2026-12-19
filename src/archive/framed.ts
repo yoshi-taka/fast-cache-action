@@ -128,6 +128,11 @@ async function* generateFramedArchive(
     const tmp = mkdtempSync(path.join(tmpdir(), "fast-cache-frame-"));
     const script = process.env["FAST_CACHE_FRAGMENT_SCRIPT"] || "";
     const prefix = script ? [script, "--write-fragment"] : ["--write-fragment"];
+    // E1: compress inside each fragment's walker and keep the parent as the
+    // frame assembler. The zstd worker count is inherited so inter-frame and
+    // intra-frame parallelism can be compared; fragment workers otherwise
+    // force it to 0 so N children do not each spawn N threads.
+    const nativeFragments = process.env["FAST_CACHE_NATIVE_COMPRESS"] === "1";
     const children = plan.groups.map((group, index) => {
         const output = path.join(tmp, `${index}.zst`);
         const sidecar = path.join(tmp, `${index}.json`);
@@ -137,8 +142,8 @@ async function* generateFramedArchive(
             {
                 env: {
                     ...process.env,
-                    FAST_CACHE_FRAGMENT_COMPRESSION: "zstd",
-                    FAST_CACHE_ZSTD_WORKERS: "0",
+                    FAST_CACHE_FRAGMENT_COMPRESSION: nativeFragments ? "native" : "zstd",
+                    ...(nativeFragments ? {} : { FAST_CACHE_ZSTD_WORKERS: "0" }),
                     FAST_CACHE_DEFERRED_HARDLINKS: sidecar
                 },
                 stdio: ["ignore", "ignore", "pipe"]
@@ -153,11 +158,31 @@ async function* generateFramedArchive(
         // A spawn error on a child we have not awaited yet must not surface as
         // an unhandled rejection; awaiting `exited` later still sees it.
         exited.catch(() => undefined);
-        return { child, output, sidecar, exited, stderr };
+        return { child, output, sidecar, exited, stderr, settledBytes: 0 };
     });
 
     const totalStats = emptyStats();
     const linkedPaths: string[] = [];
+    let zstdMemory = 0;
+    // Compressed bytes that a finished fragment has written to its spool file
+    // while an earlier fragment is still running or uploading. This is the
+    // frame-order wait; it lives on disk, not in the process heap.
+    let waitingBytes = 0;
+    let maxWaitingBytes = 0;
+    for (const item of children) {
+        item.exited
+            .then(code => {
+                if (code !== 0) return;
+                try {
+                    item.settledBytes = statSync(item.output).size;
+                } catch {
+                    return;
+                }
+                waitingBytes += item.settledBytes;
+                if (waitingBytes > maxWaitingBytes) maxWaitingBytes = waitingBytes;
+            })
+            .catch(() => undefined);
+    }
 
     try {
         const marker = encodeSkippableJson({ t: "FCA", v: 1 });
@@ -177,8 +202,11 @@ async function* generateFramedArchive(
             }
             const sidecar = readFragmentSidecar(item.sidecar);
             addStats(totalStats, sidecar.stats);
+            zstdMemory += sidecar.zstdMemory ?? 0;
             for (const file of sidecar.linkedPaths) linkedPaths.push(file);
 
+            waitingBytes -= item.settledBytes;
+            item.settledBytes = 0;
             const length = statSync(item.output).size;
             const header = encodeSkippableJson({ t: "f", k: "fragment", n: length });
             yield header;
@@ -214,6 +242,8 @@ async function* generateFramedArchive(
         metrics.setMeta("parallelFragments", plan.groups.length);
         metrics.setMeta("deferredHardlinks", totalStats.hardlinks);
         metrics.setMeta("framedArchive", true);
+        metrics.setMeta("frameZstdMemory", zstdMemory);
+        metrics.setMeta("frameOrderWaitMaxBytes", maxWaitingBytes);
         options.onStats?.(totalStats);
     } finally {
         for (const item of children) {

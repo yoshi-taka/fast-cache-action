@@ -200,12 +200,14 @@ async function streamArchive(
         // Observe an early failure even if planning throws before the first yield.
         destination.catch(() => undefined);
     }
-    // E1: when the native encoder compresses the single stream itself, the
-    // archive source is already zstd and framing is skipped (each fragment
-    // would compress separately). Opt-in via FAST_CACHE_NATIVE_COMPRESS=1.
+    // E1: when the native encoder compresses the stream itself, the archive
+    // source is already zstd. Prefer the framed path when it applies: each
+    // fragment child then compresses its own frame natively and this parent
+    // only assembles skippable headers and bodies. Opt-in via
+    // FAST_CACHE_NATIVE_COMPRESS=1.
     const nativeCompressed =
         method !== CompressionMethod.Gzip && nativeCompressionEnabled(archiveOptions);
-    const framed = nativeCompressed ? undefined : createFramedArchiveStream(archiveOptions, method);
+    const framed = createFramedArchiveStream(archiveOptions, method);
     let source: AsyncIterable<Uint8Array>;
     if (framed) {
         source = framed;

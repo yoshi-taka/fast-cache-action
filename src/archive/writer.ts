@@ -52,6 +52,11 @@ export interface TarCreateOptions {
      * is still pending, so the parent must be announced before its files.
      */
     reemitParentDirs?: boolean;
+    /**
+     * Internal: native counter totals after the walk (benchmarks read zstd
+     * context memory from here). Only called when the native walker ran.
+     */
+    onNativeCounters?: (counters: Record<string, number>) => void;
 }
 
 export interface TarCreateStats {
@@ -251,11 +256,25 @@ function encodeEligible(options: TarCreateOptions): boolean {
         process.env["FAST_CACHE_NATIVE_ENCODE"] !== "0" &&
         !options.onEntry &&
         !options.linkedFilesOnly &&
-        !options.deferLinkedPath &&
+        // Deferred hardlink identity is collected by the fragment parent. A
+        // native child still emits every other entry itself and hands the
+        // hardlinked ones back as records, so it may run in fragment mode.
+        (!options.deferLinkedPath || options.disjointRoots === true) &&
         !options.reemitParentDirs &&
         // Overlapping roots rely on JS name deduplication.
         (options.roots.length === 1 || options.disjointRoots === true)
     );
+}
+
+/**
+ * E1 can compress more than one root when each root is an independent
+ * fragment: every walker handle owns one zstd frame and the frames are
+ * concatenated, which decodes as one stream. The end-of-archive blocks must
+ * then be written once by the parent, not by every handle.
+ */
+function compressRootsEligible(options: TarCreateOptions): boolean {
+    return options.roots.length === 1 ||
+        (options.disjointRoots === true && options.emitEnd === false);
 }
 
 /**
@@ -265,9 +284,7 @@ function encodeEligible(options: TarCreateOptions): boolean {
  */
 export function nativeCompressionEnabled(options: TarCreateOptions): boolean {
     if (process.env["FAST_CACHE_NATIVE_COMPRESS"] !== "1") return false;
-    // One walker handle is one zstd frame; the end-of-archive blocks belong
-    // to the last one, so E1 only compresses the single-root stream.
-    if (options.roots.length !== 1) return false;
+    if (!compressRootsEligible(options)) return false;
     if (!encodeEligible(options)) return false;
     const native = createNativeWalker();
     return native !== undefined && native.symbols.walkZstdAvailable();
@@ -610,10 +627,11 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
     const compressMode = options.compress === true;
     if (
         compressMode &&
-        (roots.length !== 1 || !native || !encodeEligible(options) || !native.symbols.walkZstdAvailable())
+        (!native || !encodeEligible(options) || !compressRootsEligible(options) ||
+            !native.symbols.walkZstdAvailable())
     ) {
         throw new Error(
-            "Native save compression requested but the native walker, libzstd or a single root is unavailable"
+            "Native save compression requested but the native walker, libzstd or a compatible root layout is unavailable"
         );
     }
     if (native && encodeEligible(options)) {
@@ -749,6 +767,7 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
             metrics.setMeta(`fallback.${name}.bytes`, fallbackBytes[Number(reason)] ?? 0);
             metrics.setMeta(`fallback.${name}.ms`, fallbackMs[Number(reason)] ?? 0);
         }
+        options.onNativeCounters?.(nativeTotals);
     } else if (native) {
         const buffer = Buffer.allocUnsafe(256 * 1024);
         for (const root of [...roots].sort()) {
@@ -1236,6 +1255,10 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
 export interface FragmentSidecar {
     linkedPaths: string[];
     stats: TarCreateStats;
+    /** Largest zstd CStream size over the fragment's walker handles. */
+    zstdMemory?: number;
+    /** Whether the fragment compressed inside its native walker. */
+    nativeCompress?: boolean;
 }
 
 /** Emit each shared inode once before its links, even across fragment boundaries. */
@@ -1445,9 +1468,9 @@ export async function* createParallelTarStream(
 
 /** Public selection point for save: parallel fragments for large Linux trees. */
 export function createArchiveStream(options: TarCreateOptions): AsyncGenerator<Uint8Array> {
-    // E1 compression happens inside the native encoder, which only exists on
-    // the single iterative stream. Framing would compress per fragment and
-    // move compression back out of the walker.
+    // E1 compression happens inside the native encoder. The framed path
+    // selects its own fragment streams in framed.ts; this is the single-stream
+    // entry point (and the fallback when framing does not apply).
     if (options.compress === true) {
         return createIterativeTarStream(options);
     }
