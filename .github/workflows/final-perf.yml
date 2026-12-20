@@ -1,0 +1,281 @@
+name: Final performance
+
+# Final same-VM, alternating-order comparison of current fast-cache against
+# actions/cache over all five repositories on Linux x64/arm64, Windows and
+# macOS. Dispatch-only when on the default branch.
+on:
+  workflow_dispatch:
+  push:
+    branches: [walk-ab]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
+        repo:
+          - etcd-io/etcd
+          - hashicorp/terraform
+          - prometheus/prometheus
+          - grpc/grpc-go
+          - spf13/cobra
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Normalize the temp path
+        run: |
+          WORK="$RUNNER_TEMP"
+          if command -v cygpath >/dev/null 2>&1; then
+            WORK=$(cygpath -u "$RUNNER_TEMP")
+          fi
+          echo "WORK=$WORK" >> "$GITHUB_ENV"
+      - name: Populate the repository cache
+        run: |
+          set -euo pipefail
+          git clone --depth 1 "https://github.com/${{ matrix.repo }}.git" "$RUNNER_TEMP/repo"
+          cd "$WORK/repo"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go mod download
+          bun -e '
+            const fs = require("node:fs"), path = require("node:path");
+            const root = process.argv[1], out = process.argv[2];
+            let files = 0, bytes = 0;
+            const walk = dir => {
+              for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, item.name);
+                if (item.isDirectory()) walk(full);
+                else if (item.isFile()) { files++; bytes += fs.statSync(full).size; }
+              }
+            };
+            walk(root);
+            fs.writeFileSync(path.join(out, "size.txt"), String(Math.ceil(bytes / 1048576)));
+            fs.writeFileSync(path.join(out, "files.txt"), String(files));
+            console.log("cache", Math.ceil(bytes / 1048576), "MiB", files, "files");
+          ' "$RUNNER_TEMP/modcache" "$RUNNER_TEMP"
+      - name: Start RSS sampler
+        if: runner.os != 'Windows'
+        run: |
+          echo idle > "$WORK/rss.label"
+          setsid bash bench/rss-sample.sh "$WORK" >/dev/null 2>&1 </dev/null &
+          echo $! > "$WORK/rss.pid"
+      - name: Initialize timings
+        run: |
+          : > "$WORK/timings.tsv"
+          echo idle > "$WORK/rss.label"
+
+      # ---- round 1: fast save first, upstream restore first ----
+      - name: Start FAST_SAVE_R1
+        run: |
+          bun -e 'console.log(Date.now())' > "$WORK/timer.FAST_SAVE_R1"
+          echo FAST_SAVE_R1 > "$WORK/rss.label"
+      - name: Save with fast-cache (R1)
+        uses: ./save
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: final-fast-${{ matrix.repo }}-${{ matrix.os }}-r1-${{ github.run_id }}
+      - name: Stop FAST_SAVE_R1
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.FAST_SAVE_R1") ))
+          printf 'FAST_SAVE_R1\t%s\n' "$ms" >> "$WORK/timings.tsv"
+          echo idle > "$WORK/rss.label"
+      - name: Start UP_SAVE_R1
+        run: |
+          bun -e 'console.log(Date.now())' > "$WORK/timer.UP_SAVE_R1"
+          echo UP_SAVE_R1 > "$WORK/rss.label"
+      - name: Save with actions/cache (R1)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: final-up-${{ matrix.repo }}-${{ matrix.os }}-r1-${{ github.run_id }}
+      - name: Stop UP_SAVE_R1
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.UP_SAVE_R1") ))
+          printf 'UP_SAVE_R1\t%s\n' "$ms" >> "$WORK/timings.tsv"
+          echo idle > "$WORK/rss.label"
+      - name: Wipe before UP_RESTORE_R1
+        run: |
+          GOMODCACHE="$RUNNER_TEMP/modcache" go clean -modcache || true
+          rm -rf "$WORK/modcache"
+      - name: Start UP_RESTORE_R1
+        run: |
+          bun -e 'console.log(Date.now())' > "$WORK/timer.UP_RESTORE_R1"
+          echo UP_RESTORE_R1 > "$WORK/rss.label"
+      - name: Restore with actions/cache (R1)
+        id: up_restore_r1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: final-up-${{ matrix.repo }}-${{ matrix.os }}-r1-${{ github.run_id }}
+      - name: Stop UP_RESTORE_R1
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.UP_RESTORE_R1") ))
+          printf 'UP_RESTORE_R1\t%s\n' "$ms" >> "$WORK/timings.tsv"
+          echo idle > "$WORK/rss.label"
+      - name: Verify upstream restore (R1)
+        run: |
+          test "${{ steps.up_restore_r1.outputs.cache-hit }}" = "true"
+          cd "$WORK/repo"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go mod verify
+      - name: Wipe before FAST_RESTORE_R1
+        run: |
+          GOMODCACHE="$RUNNER_TEMP/modcache" go clean -modcache || true
+          rm -rf "$WORK/modcache"
+      - name: Start FAST_RESTORE_R1
+        run: |
+          bun -e 'console.log(Date.now())' > "$WORK/timer.FAST_RESTORE_R1"
+          echo FAST_RESTORE_R1 > "$WORK/rss.label"
+      - name: Restore with fast-cache (R1)
+        id: fast_restore_r1
+        uses: ./restore
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: final-fast-${{ matrix.repo }}-${{ matrix.os }}-r1-${{ github.run_id }}
+      - name: Stop FAST_RESTORE_R1
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.FAST_RESTORE_R1") ))
+          printf 'FAST_RESTORE_R1\t%s\n' "$ms" >> "$WORK/timings.tsv"
+          echo idle > "$WORK/rss.label"
+      - name: Verify fast restore (R1)
+        run: |
+          test "${{ steps.fast_restore_r1.outputs.cache-hit }}" = "true"
+          cd "$WORK/repo"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go mod verify
+
+      # ---- round 2: upstream save first, fast restore first ----
+      - name: Start UP_SAVE_R2
+        run: |
+          bun -e 'console.log(Date.now())' > "$WORK/timer.UP_SAVE_R2"
+          echo UP_SAVE_R2 > "$WORK/rss.label"
+      - name: Save with actions/cache (R2)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: final-up-${{ matrix.repo }}-${{ matrix.os }}-r2-${{ github.run_id }}
+      - name: Stop UP_SAVE_R2
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.UP_SAVE_R2") ))
+          printf 'UP_SAVE_R2\t%s\n' "$ms" >> "$WORK/timings.tsv"
+          echo idle > "$WORK/rss.label"
+      - name: Start FAST_SAVE_R2
+        run: |
+          bun -e 'console.log(Date.now())' > "$WORK/timer.FAST_SAVE_R2"
+          echo FAST_SAVE_R2 > "$WORK/rss.label"
+      - name: Save with fast-cache (R2)
+        uses: ./save
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: final-fast-${{ matrix.repo }}-${{ matrix.os }}-r2-${{ github.run_id }}
+      - name: Stop FAST_SAVE_R2
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.FAST_SAVE_R2") ))
+          printf 'FAST_SAVE_R2\t%s\n' "$ms" >> "$WORK/timings.tsv"
+          echo idle > "$WORK/rss.label"
+      - name: Wipe before FAST_RESTORE_R2
+        run: |
+          GOMODCACHE="$RUNNER_TEMP/modcache" go clean -modcache || true
+          rm -rf "$WORK/modcache"
+      - name: Start FAST_RESTORE_R2
+        run: |
+          bun -e 'console.log(Date.now())' > "$WORK/timer.FAST_RESTORE_R2"
+          echo FAST_RESTORE_R2 > "$WORK/rss.label"
+      - name: Restore with fast-cache (R2)
+        id: fast_restore_r2
+        uses: ./restore
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: final-fast-${{ matrix.repo }}-${{ matrix.os }}-r2-${{ github.run_id }}
+      - name: Stop FAST_RESTORE_R2
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.FAST_RESTORE_R2") ))
+          printf 'FAST_RESTORE_R2\t%s\n' "$ms" >> "$WORK/timings.tsv"
+          echo idle > "$WORK/rss.label"
+      - name: Verify fast restore (R2)
+        run: |
+          test "${{ steps.fast_restore_r2.outputs.cache-hit }}" = "true"
+          cd "$WORK/repo"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go mod verify
+      - name: Wipe before UP_RESTORE_R2
+        run: |
+          GOMODCACHE="$RUNNER_TEMP/modcache" go clean -modcache || true
+          rm -rf "$WORK/modcache"
+      - name: Start UP_RESTORE_R2
+        run: |
+          bun -e 'console.log(Date.now())' > "$WORK/timer.UP_RESTORE_R2"
+          echo UP_RESTORE_R2 > "$WORK/rss.label"
+      - name: Restore with actions/cache (R2)
+        id: up_restore_r2
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: final-up-${{ matrix.repo }}-${{ matrix.os }}-r2-${{ github.run_id }}
+      - name: Stop UP_RESTORE_R2
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.UP_RESTORE_R2") ))
+          printf 'UP_RESTORE_R2\t%s\n' "$ms" >> "$WORK/timings.tsv"
+          echo idle > "$WORK/rss.label"
+      - name: Verify upstream restore (R2)
+        run: |
+          test "${{ steps.up_restore_r2.outputs.cache-hit }}" = "true"
+          cd "$WORK/repo"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go mod verify
+
+      - name: Stop RSS sampler
+        if: always() && runner.os != 'Windows'
+        run: kill "$(cat "$WORK/rss.pid" 2>/dev/null)" 2>/dev/null || true
+      - name: Write results
+        if: always()
+        env:
+          REPO: ${{ matrix.repo }}
+          OS_NAME: ${{ matrix.os }}
+        run: |
+          size=$(cat "$WORK/size.txt" 2>/dev/null || echo 0)
+          files=$(cat "$WORK/files.txt" 2>/dev/null || echo 0)
+          : > "$WORK/results.jsonl"
+          for label in FAST_SAVE_R1 UP_SAVE_R1 UP_RESTORE_R1 FAST_RESTORE_R1 FAST_SAVE_R2 UP_SAVE_R2 FAST_RESTORE_R2 UP_RESTORE_R2; do
+            ms=$(awk -v l="$label" '$1 == l { print $2 }' "$WORK/timings.tsv" 2>/dev/null | tail -1)
+            rss=0
+            if [ -f "$WORK/rss.log" ]; then
+              rss=$(awk -v l="$label" '$1 == l && $2 > m { m = $2 } END { print m + 0 }' "$WORK/rss.log")
+            fi
+            printf '{"repo":"%s","os":"%s","label":"%s","sizeMiB":%s,"files":%s,"ms":%s,"rssKB":%s}\n' \
+              "$REPO" "$OS_NAME" "$label" "${size:-0}" "${files:-0}" "${ms:-0}" "${rss:-0}" >> "$WORK/results.jsonl"
+          done
+          cat "$WORK/results.jsonl" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: final-perf-${{ strategy.job-index }}
+          path: |
+            ${{ runner.temp }}/results.jsonl
+            ${{ runner.temp }}/size.txt
+            ${{ runner.temp }}/files.txt
+            ${{ runner.temp }}/timings.tsv
+            ${{ runner.temp }}/rss.log
+          if-no-files-found: ignore
