@@ -391,7 +391,7 @@ export class WritePool {
                         ? undefined
                         : process.platform === "linux" && process.arch === "x64"
                             ? nativeWrite === "0" ? undefined : linuxWriter
-                            : process.platform === "darwin" && nativeWrite !== "0"
+                            : process.platform === "darwin" && nativeWrite === "1"
                                 ? macWriter
                                 : undefined
                 });
