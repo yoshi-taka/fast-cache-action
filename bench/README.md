@@ -106,6 +106,44 @@ configurations on one host rather than predicting Azure Blob throughput. The
 current 32 x 6 was both the slowest and the heaviest here; the real-service
 comparison is the next step before changing defaults.
 
+### Upload buffer ownership and copy elimination
+
+The save loop now hands exclusive chunks to the upload sink
+(`write(chunk, { owned: true })`): compressor output buffers, framed-archive
+headers/spool reads, and fresh per-call native compression buffers are not
+reused after they are yielded. `AzureBlockSink` and `ChunkUploadSink` keep a
+block as a list of owned slices and send it with a `ReadableStream` body plus
+`Content-Length`; they do not copy bytes into a contiguous upload block.
+Retries build a new stream over the same unmodified slices. Callers that pass
+borrowed chunks (the default one-argument `write(chunk)` used by tests and
+fallback paths) are still copied synchronously into a fixed-capacity pool of
+`concurrency + 1` block buffers, released only after the HTTP request settles;
+failed requests drop their buffers instead of recycling them. Metrics expose
+`uploadSinkOwnedBytes`, `uploadSinkCopiedBytes`, `uploadBufferPoolCapacity`,
+and `uploadBufferPoolAllocated`. On the production save path the owned bytes
+equal the uploaded bytes and copied bytes are zero.
+
+HTTP client checks: Bun's `fetch` copies a `Uint8Array` body synchronously at
+call time (mutating the source immediately after `fetch()` did not change the
+bytes received by the server). A `ReadableStream` body is read lazily
+(mutating the source after `fetch()` did change the received bytes), so the
+stream body avoids an additional full-block copy in the client. Node 26
+requires `duplex: "half"` for stream request bodies and accepts an explicit
+`Content-Length`; both Bun and Node paths pass the owned-sink tests.
+
+Direct `AzureBlockSink` measurement on one host: 256 MiB of fresh 64 KiB
+chunks uploaded as 4 MiB blocks x 8 in flight to a local Node HTTP server that
+discards the body. Five alternating rounds, medians:
+
+| sink | wall ms | user+sys ms | max RSS MiB |
+|---|---:|---:|---:|
+| copy into block + Uint8Array body | 92 | 132 | 214 |
+| owned parts + ReadableStream body | 60 | 100 | 173 |
+
+The wall reduction is localhost-specific, but it isolates the two removed
+copies (producer to block buffer, and block buffer to fetch body); the peer
+server and chunk allocation are identical in both arms.
+
 ### Upload block size and concurrency on the real service
 
 [Run 50505790389](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50505790389)

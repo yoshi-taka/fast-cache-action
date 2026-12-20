@@ -3,7 +3,9 @@
 Status: E1 is implemented behind `FAST_CACHE_NATIVE_COMPRESS=1`; the
 real-service comparison (run 50532312666) did not give a stable save win over
 the current PAX-D1 defaults, so E1 remains opt-in and is not the default.
-E2–E4 are design only. Baseline is PAX-D1 (`pax-d1-baseline`).
+E2 (upload buffer ownership and fixed-capacity pool) is implemented in the
+upload sinks; E3–E4 are design only. Baseline is PAX-D1
+(`pax-d1-baseline`).
 
 ## Goal and the structural problem
 
@@ -27,11 +29,12 @@ compressed queue and no child process sit in the data path.
 
 | Buffer | Owner | Lifetime | Contents |
 |---|---|---|---|
-| `out` (walkNext argument) | JS (`writer.ts`, one 1 MiB Buffer) | one `walkNext` call | segment-framed compressed bytes or fallback records |
+| `out` (walkNext argument) | JS (`writer.ts`) | one `walkNext` call | segment-framed compressed bytes or fallback records; reused in non-compress mode, fresh per call in compress mode |
 | `tarBuf` | native walker | whole walk | uncompressed tar stage between encoder and zstd |
 | `zstdCtx` (CStream) | native walker | whole walk | zstd internal state, including a bounded window |
 | JS slab | JS writer | whole save | headers and payloads for fallback entries |
-| upload buffers | upload sink | until the HTTP request settles | compressed bytes handed to the sink |
+| upload parts | upload sink | until the HTTP request settles | owned compressed chunks streamed directly as the request body |
+| pooled upload blocks | upload sink | until the HTTP request settles | borrowed chunks copied into a fixed pool of `concurrency + 1` buffers |
 
 Only one thread touches these in encode mode: native reader threads are
 disabled when `encode` is set. There is no cross-thread sharing.
@@ -47,8 +50,8 @@ disabled when `encode` is set. There is no cross-thread sharing.
    error. It is never shared between walker handles.
 4. **A segment is transferred, not shared.** In compress mode `walkNext`
    returns segments: tag 0 is compressed bytes, tag 1 is a fallback record.
-   JS owns the bytes in `out` until it copies or consumes them; the next
-   `walkNext` may overwrite them.
+   Each call writes into a fresh output buffer, so the yielded slices are
+   owned by the save sink and are not overwritten by the next native call.
 5. **Fallback input is borrowed for one call.** JS encodes a fallback entry in
    its slab and passes it to `walkCompressInput`; the native side reads it only
    during that call and retains nothing.
@@ -57,17 +60,17 @@ disabled when `encode` is set. There is no cross-thread sharing.
    call). Waiting for compressed output to drain would serialize the encoder
    behind the network for no safety benefit: zstd copies what it keeps into
    its own window.
-7. **Output reuse is governed by references.** A chunk yielded to the JS
-   consumer may be reused only after every asynchronous consumer has released
-   it. The current sinks copy the chunk synchronously into their own block
-   buffer (`AzureBlockSink.write` and `ChunkUploadSink.write` both do
-   `buffer.set(chunk)`), so the reference ends when `write()` resolves.
-   A sink that ever sends the chunk itself as a request body must hold the
-   buffer until the request settles. This contract is what a pooled buffer
-   (E2) must assert.
+7. **Output reuse is governed by references.** The save loop transfers
+   owned chunks to the sink; `AzureBlockSink` and `ChunkUploadSink` keep the
+   slices in a block and stream them as the request body, releasing them only
+   after the HTTP request settles. Retries create a new stream over the same
+   unmodified slices. A borrowed caller's chunk is copied synchronously into
+   a fixed-capacity pool block before `write()` resolves; those buffers return
+   to the pool only after a successful request settles.
 8. **Abnormal termination quarantines.** On error, abort or cancel, buffers
    with a live reference are dropped, never returned to a pool. Only buffers
-   whose reference count is zero are recycled.
+   whose request has settled successfully are recycled; failed requests
+   quarantine their pooled buffers.
 9. **Failure:** if zstd reports an error, the walker is marked failed; JS
    aborts the save. No partially compressed frame is uploaded as a complete
    one.
@@ -141,8 +144,10 @@ fragment compression if the memory result holds.
 
 - **E1**: zstd CStream in the walker, `tarBuf` staging, `walkCompressInput` for
   rare fallbacks. Measure wall and tree RSS against PAX-D1.
-- **E2**: fixed-capacity upload buffer pool with explicit return after the
-  sink write settles. Adopt only if E1 is already in and RSS drops.
+- **E2**: fixed-capacity upload buffer pool and owned-chunk streaming with
+  explicit return after the HTTP request settles. Implemented for both upload
+  sinks, independent of E1; local 256 MiB sink measurement cut median wall
+  time 92 → 60 ms and max RSS 214 → 173 MiB (see `bench/README.md`).
 - **E3**: the encode stream awaits the sink directly, so a stalled upload stops
   `walkNext` instead of filling a queue. This is mostly a property of E1's JS
   loop; verify it with a throttled local HTTP sink.
