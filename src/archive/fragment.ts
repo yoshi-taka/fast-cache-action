@@ -58,11 +58,9 @@ export async function writeFragment(
           : source;
     try {
         for await (const chunk of outputChunks) {
-            // Native-compressed chunks are views of one reused walker buffer.
-            // The file stream keeps a chunk until its write completes, so copy
-            // it before the next walkNext call can overwrite it.
-            const data = nativeCompress ? Buffer.from(chunk) : chunk;
-            if (!stream.write(data)) {
+            // Every source yields an exclusive chunk here; the file stream can
+            // retain it until its write completes.
+            if (!stream.write(chunk)) {
                 await new Promise<void>((resolve, reject) => {
                     stream.once("drain", resolve);
                     stream.once("error", reject);

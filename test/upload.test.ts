@@ -31,15 +31,18 @@ const server = Bun.serve({
             return new Response(null, { status: 201 });
         }
         if (request.method === "PATCH") {
-            if (id === "flaky" && flakyFailures < 1) {
+            if (id.startsWith("flaky") && flakyFailures < 1) {
                 flakyFailures++;
                 return new Response("try again", { status: 503 });
             }
             const range = request.headers.get("content-range")!;
             const start = Number(/bytes (\d+)-/.exec(range)![1]);
-            const map = blocks.get(id) ?? new Map<string, Buffer>();
+            let map = blocks.get(id);
+            if (!map) {
+                map = new Map<string, Buffer>();
+                blocks.set(id, map);
+            }
             map.set(String(start).padStart(16, "0"), Buffer.from(await request.arrayBuffer()));
-            blocks.set(id, map);
             return new Response(null, { status: 204 });
         }
         if (request.method === "PUT") {
@@ -109,4 +112,55 @@ test("ChunkUploadSink retries a transient server error", async () => {
     const result = await sink.finish();
     expect(result.size).toBe(data.byteLength);
     expect(flakyFailures).toBe(1);
+    const stored = [...blocks.get("flaky")!.entries()]
+        .sort((a, b) => Number(a[0]) - Number(b[0]))
+        .map(([, value]) => value);
+    expect(Buffer.concat(stored)).toEqual(data);
+});
+
+test("ChunkUploadSink retries with the same owned buffer", async () => {
+    flakyFailures = 0;
+    const data = Buffer.alloc(64 * 1024, 9);
+    const sink = new ChunkUploadSink(`http://127.0.0.1:${server.port}/flaky-owned`, {
+        uploadChunkSize: 64 * 1024,
+        concurrency: 1
+    });
+    await sink.write(data, { owned: true });
+    const result = await sink.finish();
+    expect(result.size).toBe(data.byteLength);
+    expect(flakyFailures).toBe(1);
+    const stored = [...blocks.get("flaky-owned")!.entries()]
+        .sort((a, b) => Number(a[0]) - Number(b[0]))
+        .map(([, value]) => value);
+    expect(Buffer.concat(stored)).toEqual(data);
+});
+
+test("AzureBlockSink streams owned chunks across block boundaries", async () => {
+    const chunks: Buffer[] = [];
+    for (let i = 0; i < 10; i++) {
+        chunks.push(Buffer.alloc(900 * 1024, i + 1));
+    }
+    const expected = Buffer.concat(chunks);
+    const sink = new AzureBlockSink(`http://127.0.0.1:${server.port}/blob/owned`, {
+        blockSize: 4 * 1024 * 1024,
+        concurrency: 2
+    });
+    for (const chunk of chunks) {
+        await sink.write(chunk, { owned: true });
+    }
+    const result = await sink.finish();
+    expect(result.size).toBe(expected.byteLength);
+    expect(blobs.get("owned")).toEqual(expected);
+});
+
+test("AzureBlockSink copies borrowed chunks before the writer reuses them", async () => {
+    const original = Buffer.alloc(100 * 1024, 0x33);
+    const expected = Buffer.from(original);
+    const sink = new AzureBlockSink(`http://127.0.0.1:${server.port}/blob/borrowed`, {
+        blockSize: 4 * 1024 * 1024
+    });
+    await sink.write(original);
+    original.fill(0x44);
+    await sink.finish();
+    expect(blobs.get("borrowed")).toEqual(expected);
 });

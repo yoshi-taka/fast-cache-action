@@ -641,7 +641,12 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
         if (compress) {
             metrics.setMeta("nativeCompress", true);
         }
-        const buffer = Buffer.allocUnsafe(1024 * 1024);
+        // Non-compress native encoding hands its segment views to the
+        // compressor, which drains a 1 MiB buffer before the next call. In
+        // compress mode the emitted slices go to the sink, so each call gets
+        // a fresh buffer whose slices can be handed over without a copy.
+        const sharedBuffer = compress ? undefined : Buffer.allocUnsafe(1024 * 1024);
+        const allocateOutput = (): Buffer => (compress ? Buffer.allocUnsafe(1024 * 1024) : sharedBuffer!);
         const fallbackCount: Record<number, number> = {};
         const fallbackBytes: Record<number, number> = {};
         const fallbackMs: Record<number, number> = {};
@@ -661,11 +666,10 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
                 throw walkError(handle, root);
             }
             native.symbols.walkWorkspace(handle, workspace);
-            // Compressed segments in `buffer` are valid only until the next
-            // native call. Every consumer in the save pipeline copies
-            // synchronously (AzureBlockSink.write and ChunkUploadSink.write
-            // both buffer.set the chunk, the bench file sink writes it), so
-            // yielding the view is the one-copy ownership transfer.
+            // Each call writes into a buffer that is not reused afterwards, so
+            // the yielded slices are owned by the consumer. The non-compress
+            // path still reuses one 1 MiB buffer because the compressor drains
+            // it before the next call.
             const deliver = function* (chunk: Uint8Array): Generator<Uint8Array> {
                 if (!compress) {
                     yield chunk;
@@ -674,7 +678,8 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
                 let offset = 0;
                 while (offset < chunk.byteLength) {
                     const part = chunk.subarray(offset);
-                    const step = native.symbols.walkCompressInput(handle, part, buffer);
+                    const out = allocateOutput();
+                    const step = native.symbols.walkCompressInput(handle, part, out);
                     if (step.produced < 0) {
                         throw walkError(step.produced, root);
                     }
@@ -683,12 +688,13 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
                     }
                     offset += step.consumed;
                     if (step.produced > 0) {
-                        yield buffer.subarray(0, step.produced);
+                        yield out.subarray(0, step.produced);
                     }
                 }
             };
             try {
                 for (;;) {
+                    const buffer = allocateOutput();
                     const bytes = native.symbols.walkNext(handle, buffer, buffer.length);
                     if (bytes === 0) {
                         break;

@@ -49,13 +49,9 @@ function arg(name: string, fallback?: string): string {
 async function writeAll(iterable: AsyncIterable<Uint8Array>, file: string): Promise<number> {
     const stream = createWriteStream(file, { highWaterMark: 1024 * 1024 });
     let bytes = 0;
-    // Native-compressed chunks are views of one reused walker buffer. The
-    // production sinks copy synchronously, so the bench file sink does the
-    // same here; an async fs write would retain the view past the next call.
-    const copy = process.env["FAST_CACHE_NATIVE_COMPRESS"] === "1";
     for await (const chunk of iterable) {
         bytes += chunk.byteLength;
-        if (!stream.write(copy ? Buffer.from(chunk) : chunk)) {
+        if (!stream.write(chunk)) {
             await new Promise<void>(resolve => stream.once("drain", resolve));
         }
     }

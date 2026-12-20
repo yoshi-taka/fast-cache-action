@@ -166,7 +166,7 @@ export async function saveCache(
 }
 
 interface UploadSink {
-    write(chunk: Uint8Array): Promise<void>;
+    write(chunk: Uint8Array, options?: { owned?: boolean }): Promise<void>;
     finish(): Promise<{ size: number }>;
 }
 
@@ -234,7 +234,10 @@ async function streamArchive(
                     `Cache size of ~${Math.round(uploaded / MiB)} MB (${uploaded} B) is over the 10GB limit, not saving cache.`
                 );
             }
-            await sink.write(chunk);
+            // Every archive source hands over exclusive chunks: framed archive
+            // headers/spool reads, compressor output buffers, and per-call
+            // native compression buffers are not reused after being yielded.
+            await sink.write(chunk, { owned: true });
         }
         return await (sink ?? await destination).finish();
     } finally {

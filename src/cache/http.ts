@@ -475,29 +475,215 @@ export interface BlobUploadOptions {
     startedAt?: number;
 }
 
+function uploadPartsLength(parts: Uint8Array[]): number {
+    let total = 0;
+    for (const part of parts) {
+        total += part.byteLength;
+    }
+    return total;
+}
+
+/**
+ * A request body made from already-owned buffers. Bun and Node both read the
+ * stream lazily instead of copying the whole body up front, so the upload
+ * keeps ownership of the parts until the request settles. Retries build a new
+ * stream over the same unmodified parts.
+ */
+function uploadStreamBody(parts: Uint8Array[]): ReadableStream<Uint8Array> {
+    // Snapshot the list so a sink can drop its own reference after the request
+    // settles without mutating the stream's still-pending pull closure.
+    const source = parts.slice();
+    let index = 0;
+    return new ReadableStream<Uint8Array>({
+        pull(controller) {
+            while (index < source.length) {
+                const part = source[index++];
+                if (part.byteLength > 0) {
+                    controller.enqueue(part);
+                    return;
+                }
+            }
+            controller.close();
+        }
+    });
+}
+
+function streamBodyInit(parts: Uint8Array[], length: number): {
+    body: BodyInit;
+    duplex?: "half";
+} {
+    if (length === 0) {
+        return { body: new Uint8Array(0) as unknown as BodyInit };
+    }
+    return { body: uploadStreamBody(parts) as unknown as BodyInit, duplex: "half" };
+}
+
+/** Fixed-capacity pool of block buffers; buffers return only after HTTP settles. */
+class UploadBufferPool {
+    private readonly free: Buffer[] = [];
+    private allocated = 0;
+
+    constructor(
+        readonly blockSize: number,
+        readonly capacity: number
+    ) {}
+
+    acquire(): Buffer {
+        const buffer = this.free.pop();
+        if (buffer) {
+            return buffer;
+        }
+        if (this.allocated >= this.capacity) {
+            throw new Error(
+                `Upload buffer pool exhausted (${this.capacity} blocks of ${this.blockSize} bytes)`
+            );
+        }
+        this.allocated++;
+        return Buffer.allocUnsafe(this.blockSize);
+    }
+
+    release(buffer: Buffer): void {
+        this.free.push(buffer);
+    }
+
+    stats(): { capacity: number; allocated: number; free: number } {
+        return {
+            capacity: this.capacity,
+            allocated: this.allocated,
+            free: this.free.length
+        };
+    }
+}
+
+interface UploadBlock {
+    parts: Uint8Array[];
+    size: number;
+    pooled?: Buffer;
+}
+
+/**
+ * Collects uploaded bytes into fixed-size blocks. Chunks marked owned are
+ * handed to the HTTP stream without copying; borrowed chunks are copied into
+ * a pooled block buffer so the producer may reuse its storage immediately.
+ */
+class UploadBlockBuilder {
+    private parts: Uint8Array[] = [];
+    private used = 0;
+    private pooled: Buffer | undefined;
+    private mode: "owned" | "pooled" | undefined;
+    private readonly pool: UploadBufferPool;
+    private copiedBytes = 0;
+    private ownedBytes = 0;
+
+    constructor(
+        readonly blockSize: number,
+        concurrency: number
+    ) {
+        this.pool = new UploadBufferPool(blockSize, concurrency + 1);
+    }
+
+    get pending(): number {
+        return this.used;
+    }
+
+    append(chunk: Uint8Array, offset: number, take: number, owned: boolean): void {
+        if (this.used === 0 && this.mode === undefined) {
+            this.mode = owned ? "owned" : "pooled";
+        }
+        const part = chunk.subarray(offset, offset + take);
+        if (this.mode === "owned") {
+            if (owned) {
+                this.parts.push(part);
+                this.ownedBytes += take;
+            } else {
+                // A borrowed chunk in an owned stream must survive the
+                // producer's next call, so copy it.
+                this.parts.push(Buffer.from(part));
+                this.copiedBytes += take;
+            }
+        } else {
+            let buffer = this.pooled;
+            if (!buffer) {
+                buffer = this.pool.acquire();
+                this.pooled = buffer;
+            }
+            buffer.set(part, this.used);
+            this.copiedBytes += take;
+        }
+        this.used += take;
+    }
+
+    take(): UploadBlock | undefined {
+        if (this.used === 0) {
+            return undefined;
+        }
+        if (this.pooled) {
+            this.parts.push(this.pooled.subarray(0, this.used));
+        }
+        const block: UploadBlock = {
+            parts: this.parts,
+            size: this.used,
+            pooled: this.pooled
+        };
+        this.parts = [];
+        this.used = 0;
+        this.pooled = undefined;
+        return block;
+    }
+
+    release(block: UploadBlock): void {
+        block.parts.length = 0;
+        if (block.pooled) {
+            this.pool.release(block.pooled);
+            block.pooled = undefined;
+        }
+    }
+
+    stats(): Record<string, number> {
+        const pool = this.pool.stats();
+        return {
+            uploadBufferPoolCapacity: pool.capacity,
+            uploadBufferPoolAllocated: pool.allocated,
+            uploadSinkCopiedBytes: this.copiedBytes,
+            uploadSinkOwnedBytes: this.ownedBytes
+        };
+    }
+}
+
 async function putWithRetry(
     url: string,
-    body: Uint8Array,
+    body: Uint8Array | Uint8Array[],
     headers: Record<string, string>,
     options: BlobUploadOptions
 ): Promise<void> {
+    const parts = Array.isArray(body) ? body : undefined;
+    const length = parts ? uploadPartsLength(parts) : (body as Uint8Array).byteLength;
     const attempts = 4;
     let last: unknown;
     for (let attempt = 1; attempt <= attempts; attempt++) {
         try {
-            const response = await fetch(url, {
+            const init: RequestInit & { duplex?: "half" } = {
                 method: "PUT",
                 headers: {
                     ...headers,
-                    "Content-Length": String(body.byteLength)
+                    "Content-Length": String(length)
                 },
-                body: body as unknown as BodyInit,
                 signal: options.signal
-            });
+            };
+            if (parts) {
+                const streamed = streamBodyInit(parts, length);
+                init.body = streamed.body;
+                if (streamed.duplex) {
+                    init.duplex = streamed.duplex;
+                }
+            } else {
+                init.body = body as unknown as BodyInit;
+            }
+            const response = await fetch(url, init);
             noteResponse(response.status, !response.ok && attempt < attempts && retryable(response.status));
             if (response.ok) {
-                addBytes("upload", body.byteLength);
-                options.onUploaded?.(body.byteLength);
+                addBytes("upload", length);
+                options.onUploaded?.(length);
                 // Drain a small response body so the connection can be reused.
                 await response.arrayBuffer().catch(() => undefined);
                 return;
@@ -544,8 +730,7 @@ export class AzureBlockSink {
     private readonly concurrency: number;
     private readonly signal?: AbortSignal;
     private readonly startedAt?: number;
-    private buffer: Buffer;
-    private used = 0;
+    private readonly builder: UploadBlockBuilder;
     private index = 0;
     private readonly ids: string[] = [];
     private readonly inflight = new Set<Promise<void>>();
@@ -553,6 +738,7 @@ export class AzureBlockSink {
     private totalSize = 0;
     private uploadRequestMs = 0;
     private firstUploadAt?: number;
+    private failure: unknown;
 
     constructor(url: string, options: BlobUploadOptions = {}) {
         this.url = url;
@@ -560,43 +746,41 @@ export class AzureBlockSink {
         this.concurrency = Math.max(1, options.concurrency ?? 6);
         this.signal = options.signal;
         this.startedAt = options.startedAt;
-        this.buffer = Buffer.allocUnsafe(this.blockSize);
+        this.builder = new UploadBlockBuilder(this.blockSize, this.concurrency);
     }
 
-    async write(chunk: Uint8Array): Promise<void> {
+    async write(chunk: Uint8Array, options: { owned?: boolean } = {}): Promise<void> {
         this.totalSize += chunk.byteLength;
+        const owned = options.owned === true;
         let offset = 0;
         while (offset < chunk.byteLength) {
-            const take = Math.min(chunk.byteLength - offset, this.blockSize - this.used);
-            this.buffer.set(chunk.subarray(offset, offset + take), this.used);
-            this.used += take;
+            const take = Math.min(chunk.byteLength - offset, this.blockSize - this.builder.pending);
+            this.builder.append(chunk, offset, take, owned);
             offset += take;
-            if (this.used === this.blockSize) {
+            if (this.builder.pending === this.blockSize) {
                 await this.flushBlock();
             }
         }
     }
 
     private async flushBlock(): Promise<void> {
-        if (this.used === 0) {
+        const block = this.builder.take();
+        if (!block) {
             return;
         }
         this.startedBlocks = true;
         const index = this.index++;
         const id = blockId(index);
         this.ids.push(id);
-        const length = this.used;
-        const data = this.buffer.subarray(0, length);
-        this.buffer = Buffer.allocUnsafe(this.blockSize);
-        this.used = 0;
         const url = withQuery(this.url, { comp: "block", blockid: id });
         if (this.firstUploadAt === undefined) {
             this.firstUploadAt = performance.now();
         }
         const requestStart = performance.now();
-        const promise = putWithRetry(
+        let promise!: Promise<void>;
+        promise = putWithRetry(
             url,
-            data,
+            block.parts,
             {
                 "x-ms-blob-type": "BlockBlob",
                 "x-ms-version": "2023-11-03",
@@ -604,10 +788,19 @@ export class AzureBlockSink {
             },
             { signal: this.signal }
         )
+            .then(() => {
+                this.builder.release(block);
+            })
+            .catch(error => {
+                this.failure ??= error;
+                throw error;
+            })
             .finally(() => {
                 this.uploadRequestMs += performance.now() - requestStart;
                 this.inflight.delete(promise);
             });
+        // A rejected block may settle before finish() attaches its waiter.
+        void promise.catch(() => undefined);
         this.inflight.add(promise);
         if (this.inflight.size >= this.concurrency) {
             await Promise.race(this.inflight);
@@ -618,14 +811,15 @@ export class AzureBlockSink {
         if (!this.startedBlocks) {
             // Single Put Blob. This is the common path for small caches and
             // avoids the block-list round trip entirely.
-            const body = this.buffer.subarray(0, this.used);
+            const block = this.builder.take();
+            const parts = block?.parts ?? [];
             if (this.firstUploadAt === undefined) {
                 this.firstUploadAt = performance.now();
             }
             const requestStart = performance.now();
             await putWithRetry(
                 this.url,
-                body,
+                parts,
                 {
                     "x-ms-blob-type": "BlockBlob",
                     "x-ms-version": "2023-11-03",
@@ -634,6 +828,9 @@ export class AzureBlockSink {
                 { signal: this.signal }
             );
             this.uploadRequestMs += performance.now() - requestStart;
+            if (block) {
+                this.builder.release(block);
+            }
         } else {
             await this.flushBlock();
             while (this.inflight.size > 0) {
@@ -642,6 +839,9 @@ export class AzureBlockSink {
                 if (failed) {
                     throw failed.reason;
                 }
+            }
+            if (this.failure !== undefined) {
+                throw this.failure;
             }
             const xml =
                 `<?xml version="1.0" encoding="utf-8"?><BlockList>` +
@@ -664,6 +864,9 @@ export class AzureBlockSink {
         setMeta("httpRetries", httpCounters.retries);
         setMeta("http429", httpCounters.status429);
         setMeta("http503", httpCounters.status503);
+        for (const [key, value] of Object.entries(this.builder.stats())) {
+            setMeta(key, value);
+        }
         if (this.startedAt !== undefined && this.firstUploadAt !== undefined) {
             setMeta("firstUploadMs", this.firstUploadAt - this.startedAt);
         }
@@ -681,12 +884,12 @@ export class ChunkUploadSink {
     private readonly concurrency: number;
     private readonly token?: string;
     private readonly signal?: AbortSignal;
-    private buffer: Buffer;
-    private used = 0;
+    private readonly builder: UploadBlockBuilder;
     private offset = 0;
     private readonly inflight = new Set<Promise<void>>();
     private totalSize = 0;
     private uploadRequestMs = 0;
+    private failure: unknown;
 
     constructor(
         url: string,
@@ -697,53 +900,58 @@ export class ChunkUploadSink {
         this.concurrency = Math.max(1, options.concurrency ?? 4);
         this.token = options.token;
         this.signal = options.signal;
-        this.buffer = Buffer.allocUnsafe(this.chunkSize);
+        this.builder = new UploadBlockBuilder(this.chunkSize, this.concurrency);
     }
 
-    async write(chunk: Uint8Array): Promise<void> {
+    async write(chunk: Uint8Array, options: { owned?: boolean } = {}): Promise<void> {
         this.totalSize += chunk.byteLength;
+        const owned = options.owned === true;
         let offset = 0;
         while (offset < chunk.byteLength) {
-            const take = Math.min(chunk.byteLength - offset, this.chunkSize - this.used);
-            this.buffer.set(chunk.subarray(offset, offset + take), this.used);
-            this.used += take;
+            const take = Math.min(chunk.byteLength - offset, this.chunkSize - this.builder.pending);
+            this.builder.append(chunk, offset, take, owned);
             offset += take;
-            if (this.used === this.chunkSize) {
+            if (this.builder.pending === this.chunkSize) {
                 await this.flush();
             }
         }
     }
 
     private async flush(): Promise<void> {
-        if (this.used === 0) {
+        const block = this.builder.take();
+        if (!block) {
             return;
         }
-        const data = this.buffer;
-        const length = this.used;
+        const length = block.size;
         const start = this.offset;
         const end = start + length - 1;
         this.offset += length;
-        this.used = 0;
-        this.buffer = Buffer.allocUnsafe(this.chunkSize);
         const headers: Record<string, string> = {
             "Content-Type": "application/octet-stream",
-            "Content-Range": `bytes ${start}-${end}/*`
+            "Content-Range": `bytes ${start}-${end}/*`,
+            "Content-Length": String(length)
         };
         if (this.token) {
             headers["Authorization"] = `Bearer ${this.token}`;
         }
-        const promise = (async () => {
+        let promise!: Promise<void>;
+        promise = (async () => {
             const requestStart = performance.now();
             let lastError: unknown;
             for (let attempt = 1; attempt <= 3; attempt++) {
                 let response: Response;
+                const streamed = streamBodyInit(block.parts, length);
+                const init: RequestInit & { duplex?: "half" } = {
+                    method: "PATCH",
+                    headers: { ...headers, "User-Agent": USER_AGENT },
+                    body: streamed.body,
+                    signal: this.signal
+                };
+                if (streamed.duplex) {
+                    init.duplex = streamed.duplex;
+                }
                 try {
-                    response = await fetch(this.url, {
-                        method: "PATCH",
-                        headers: { ...headers, "User-Agent": USER_AGENT },
-                        body: data.subarray(0, length) as unknown as BodyInit,
-                        signal: this.signal
-                    });
+                    response = await fetch(this.url, init);
                 } catch (err) {
                     lastError = err;
                     if (attempt === 3) {
@@ -769,7 +977,18 @@ export class ChunkUploadSink {
                 await sleep(250 * attempt);
             }
             throw lastError instanceof Error ? lastError : new Error(String(lastError));
-        })().finally(() => this.inflight.delete(promise));
+        })()
+            .then(() => {
+                this.builder.release(block);
+            })
+            .catch(error => {
+                this.failure ??= error;
+                throw error;
+            })
+            .finally(() => {
+                this.inflight.delete(promise);
+            });
+        void promise.catch(() => undefined);
         this.inflight.add(promise);
         if (this.inflight.size >= this.concurrency) {
             await Promise.race(this.inflight);
@@ -785,12 +1004,18 @@ export class ChunkUploadSink {
                 throw failed.reason;
             }
         }
+        if (this.failure !== undefined) {
+            throw this.failure;
+        }
         setMeta("uploadRequestMs", this.uploadRequestMs);
         setMeta("uploadBytes", this.totalSize);
         setMeta("httpRequests", httpCounters.requests);
         setMeta("httpRetries", httpCounters.retries);
         setMeta("http429", httpCounters.status429);
         setMeta("http503", httpCounters.status503);
+        for (const [key, value] of Object.entries(this.builder.stats())) {
+            setMeta(key, value);
+        }
         return { size: this.totalSize };
     }
 }
