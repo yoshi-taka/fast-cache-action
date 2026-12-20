@@ -5,6 +5,8 @@ name: Final performance
 # macOS. Dispatch-only when on the default branch.
 on:
   workflow_dispatch:
+  push:
+    branches: [walk-ab]
 
 permissions:
   contents: read
