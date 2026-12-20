@@ -1,0 +1,247 @@
+name: Temp diag
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [walk-ab]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Node version
+        run: node --version && bun --version && which zstd || true
+      - name: Prepare cobra cache
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP"
+          git clone --depth 1 https://github.com/spf13/cobra.git "$W/repo"
+          cd "$W/repo"
+          GOMODCACHE="$W/modcache" go mod download
+          find "$W/modcache" -type f | wc -l
+          du -sb "$W/modcache"
+      - name: Shell token probe
+        run: |
+          echo "runtime_token=${ACTIONS_RUNTIME_TOKEN:+present}"
+          echo "results_url=${ACTIONS_RESULTS_URL:+present}"
+          echo "cache_url=${ACTIONS_CACHE_URL:+present}"
+      - name: Copy node bundle
+        run: cp dist/node/index.js .github/temp-actions/save-node/index.js
+      - name: Init
+        run: |
+          mkdir -p "$RUNNER_TEMP/diag"
+          : > "$RUNNER_TEMP/diag/timings.tsv"
+      # Round 1: current bootstrap -> Bun, then direct Node
+      - name: Start M1
+        run: |
+          bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M1"
+      - name: M1 current save
+        uses: ./save
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/m-M1.jsonl
+          FAST_CACHE_STARTUP_TRACE: '1'
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: diag-mac-${{ github.run_id }}-M1
+      - name: Stop M1
+        if: always()
+        run: |
+          bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M1.end"
+          cat "$RUNNER_TEMP/diag/m-M1.jsonl" || true
+      - name: Start M2
+        run: |
+          bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M2"
+      - name: M2 node direct save
+        uses: ./.github/temp-actions/save-node
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/m-M2.jsonl
+          FAST_CACHE_STARTUP_TRACE: '1'
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: diag-mac-${{ github.run_id }}-M2
+      - name: Stop M2
+        if: always()
+        run: |
+          bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M2.end"
+          cat "$RUNNER_TEMP/diag/m-M2.jsonl" || true
+      # Round 2 reversed: direct Node then current
+      - name: Start M3
+        run: |
+          bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M3"
+      - name: M3 node direct save
+        uses: ./.github/temp-actions/save-node
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/m-M3.jsonl
+          FAST_CACHE_STARTUP_TRACE: '1'
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: diag-mac-${{ github.run_id }}-M3
+      - name: Stop M3
+        if: always()
+        run: |
+          bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M3.end"
+          cat "$RUNNER_TEMP/diag/m-M3.jsonl" || true
+      - name: Start M4
+        run: |
+          bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M4"
+      - name: M4 current save
+        uses: ./save
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/m-M4.jsonl
+          FAST_CACHE_STARTUP_TRACE: '1'
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: diag-mac-${{ github.run_id }}-M4
+      - name: Stop M4
+        if: always()
+        run: |
+          bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M4.end"
+          cat "$RUNNER_TEMP/diag/m-M4.jsonl" || true
+      # Round 3: current again
+      - name: Start M5
+        run: |
+          bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M5"
+      - name: M5 current save
+        uses: ./save
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/m-M5.jsonl
+          FAST_CACHE_STARTUP_TRACE: '1'
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: diag-mac-${{ github.run_id }}-M5
+      - name: Stop M5
+        if: always()
+        run: |
+          bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M5.end"
+          cat "$RUNNER_TEMP/diag/m-M5.jsonl" || true
+      - name: Summarize macos
+        if: always()
+        run: |
+          for n in M1 M2 M3 M4 M5; do
+            s=$(cat "$RUNNER_TEMP/diag/t.$n" 2>/dev/null || echo 0)
+            e=$(cat "$RUNNER_TEMP/diag/t.$n.end" 2>/dev/null || echo 0)
+            echo "$n external_ms=$((e-s))"
+            if [ -f "$RUNNER_TEMP/diag/m-$n.jsonl" ]; then
+              bun -e 'const fs=require("fs"); const t=fs.readFileSync(process.argv[1],"utf8").trim(); if(t) console.log(process.argv[2], JSON.stringify(JSON.parse(t.split("\n").at(-1))))' "$RUNNER_TEMP/diag/m-$n.jsonl" "$n" || true
+            fi
+          done | tee "$RUNNER_TEMP/diag/summary-macos.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: temp-diag-macos
+          path: ${{ runner.temp }}/diag
+
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Versions
+        run: node --version && bun --version && which zstd && zstd --version && uname -a && nproc && lscpu | head -25 || true
+      - name: Prepare etcd cache
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP"
+          git clone --depth 1 https://github.com/etcd-io/etcd.git "$W/repo"
+          cd "$W/repo"
+          GOMODCACHE="$W/modcache" go mod download
+          find "$W/modcache" -type f | wc -l
+          du -sb "$W/modcache"
+      - name: Init
+        run: mkdir -p "$RUNNER_TEMP/diag" && : > "$RUNNER_TEMP/diag/timings.tsv"
+      - name: A1 default
+        uses: ./save
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/a-A1.jsonl
+          FAST_CACHE_STARTUP_TRACE: '1'
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: diag-arm-${{ github.run_id }}-A1
+      - name: B1 js walk
+        uses: ./save
+        env:
+          FAST_CACHE_NATIVE_WALK: '0'
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/a-B1.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: diag-arm-${{ github.run_id }}-B1
+      - name: C1 native walk js encode
+        uses: ./save
+        env:
+          FAST_CACHE_NATIVE_ENCODE: '0'
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/a-C1.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: diag-arm-${{ github.run_id }}-C1
+      - name: D1 e1 native compress
+        uses: ./save
+        env:
+          FAST_CACHE_NATIVE_COMPRESS: '1'
+          FAST_CACHE_ZSTD_WORKERS: '3'
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/a-D1.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: diag-arm-${{ github.run_id }}-D1
+      - name: E1 zstd single thread
+        uses: ./save
+        env:
+          FAST_CACHE_ZSTD_THREADS: '1'
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/a-E1.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: diag-arm-${{ github.run_id }}-E1
+      - name: A2 default repeat
+        uses: ./save
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/a-A2.jsonl
+          FAST_CACHE_STARTUP_TRACE: '1'
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: diag-arm-${{ github.run_id }}-A2
+      - name: Summarize arm64
+        if: always()
+        run: |
+          for n in A1 B1 C1 D1 E1 A2; do
+            if [ -f "$RUNNER_TEMP/diag/a-$n.jsonl" ]; then
+              echo "--- $n ---"
+              cat "$RUNNER_TEMP/diag/a-$n.jsonl"
+            else
+              echo "--- $n missing ---"
+            fi
+          done | tee "$RUNNER_TEMP/diag/summary-arm64.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: temp-diag-arm64
+          path: ${{ runner.temp }}/diag
