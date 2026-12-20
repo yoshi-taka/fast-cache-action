@@ -23,7 +23,11 @@ import {
 } from "../archive/compression";
 import { TarExtractor } from "../archive/reader";
 import { allowedRootsForPatterns, workspacePath } from "../archive/paths";
-import { isFramedArchiveMagic, isOwnArchiveMagic } from "../archive/framed";
+import {
+    isFramedArchiveMagic,
+    isOwnArchiveMagic,
+    SINGLE_STREAM_MARKER
+} from "../archive/framed";
 import { feedFramedStream } from "../archive/framedRestore";
 import { detectCompressionMethod } from "./version";
 import {
@@ -243,6 +247,45 @@ function instrumentBody(
         }
     };
     return { rest: instrumented, timing };
+}
+
+/**
+ * Remove our 8-byte single-stream skippable marker before decompression.
+ * Node's zstd decoder stops after the first frame, so a leading skippable
+ * frame would hide the real archive frame there; stripping keeps both Bun
+ * and Node on the same single-frame input. The marker is usually in `first`.
+ */
+function stripSingleStreamMarker(stream: DownloadStream): DownloadStream {
+    const markerLength = SINGLE_STREAM_MARKER.byteLength;
+    const contentLength =
+        stream.contentLength === undefined ? undefined : stream.contentLength - markerLength;
+    if (stream.first.byteLength >= markerLength) {
+        return { ...stream, first: stream.first.subarray(markerLength), contentLength };
+    }
+    let remaining = markerLength - stream.first.byteLength;
+    const rest: AsyncIterable<Uint8Array> = {
+        [Symbol.asyncIterator]() {
+            return (async function* () {
+                for await (const chunk of stream.rest) {
+                    if (remaining > 0) {
+                        if (chunk.byteLength <= remaining) {
+                            remaining -= chunk.byteLength;
+                            releaseChunk(chunk);
+                            continue;
+                        }
+                        const release = (chunk as Releasable).release;
+                        const view = chunk.subarray(remaining);
+                        if (release) (view as Releasable).release = release;
+                        remaining = 0;
+                        yield view;
+                        continue;
+                    }
+                    yield chunk;
+                }
+            })();
+        }
+    };
+    return { ...stream, first: new Uint8Array(0), rest, contentLength };
 }
 
 function reportBodyTiming(timing: BodyTiming): void {
@@ -507,6 +550,8 @@ export async function restoreCache(
         const format = detectArchiveFormat(stream.first);
         const framed = isFramedArchiveMagic(stream.first);
         const ownArchive = isOwnArchiveMagic(stream.first);
+        const payload =
+            ownArchive && !framed ? stripSingleStreamMarker(download) : download;
         const nativeBinary =
             process.env["FAST_CACHE_NATIVE_STREAM_BIN"] ??
             path.join(actionRoot(), "bin", `${process.platform}-${process.arch}`, "fast-cache-stream");
@@ -517,7 +562,7 @@ export async function restoreCache(
             existsSync(nativeBinary)
         ) {
             metrics.start("restore.extract");
-            await feedNativeStream(nativeBinary, download, format, workspace, allowedRoots);
+            await feedNativeStream(nativeBinary, payload, format, workspace, allowedRoots);
             if (body) reportBodyTiming(body.timing);
             metrics.end("restore.extract", { meta: { format, native: true } });
             core.info("Cache restored successfully (native streaming engine)");
@@ -570,7 +615,7 @@ export async function restoreCache(
         }
 
         metrics.start("restore.extract");
-        const result = await feedCompressed(download, format, extractor, undefined, pipelinedZstd);
+        const result = await feedCompressed(payload, format, extractor, undefined, pipelinedZstd);
         const stats = await extractor.finish();
         if (body) reportBodyTiming(body.timing);
         metrics.end("restore.extract", {
