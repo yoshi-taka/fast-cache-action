@@ -7,7 +7,7 @@ import * as core from "../runtime/core";
 import { CacheFileSizeLimit, CompressionMethod } from "../constants";
 import { ValidationError } from "../errors";
 import * as metrics from "../metrics";
-import { createArchiveStream, nativeCompressionEnabled, planParallelFragments, type TarCreateStats } from "../archive/writer";
+import { createArchiveStream, estimateArchiveWithinLimit, nativeCompressionEnabled, planParallelFragments, type TarCreateStats } from "../archive/writer";
 import { createFramedArchiveStream, SINGLE_STREAM_MARKER } from "../archive/framed";
 import { resolvePaths, workspacePath } from "../archive/paths";
 import { compressSaveIterable } from "../archive/compression";
@@ -86,7 +86,6 @@ async function saveCacheInner(
     options: CacheOptions,
     enableCrossOsArchive: boolean
 ): Promise<number> {
-    armUploadPreconnect();
     metrics.start("save.setup");
     checkPaths(paths);
     checkKey(key);
@@ -125,6 +124,27 @@ async function saveCacheInner(
     };
 
     if (serviceVersion === "v2") {
+        const requestedBlockSize = parseInt(
+            process.env["FAST_CACHE_UPLOAD_BLOCK_SIZE"] ?? String(4 * MiB),
+            10
+        );
+        const uploadBlockSize = Math.max(
+            4 * MiB,
+            Number.isFinite(requestedBlockSize) ? requestedBlockSize : 4 * MiB
+        );
+        let predictedSingleBlock = false;
+        try {
+            predictedSingleBlock = estimateArchiveWithinLimit(
+                resolved.roots,
+                Math.floor(uploadBlockSize * 0.9)
+            );
+        } catch {
+            predictedSingleBlock = false;
+        }
+        metrics.setMeta("uploadPreconnectEligible", predictedSingleBlock);
+        if (predictedSingleBlock) {
+            armUploadPreconnect();
+        }
         metrics.start("save.reserve");
         const reservation = createCacheEntryV2(
             key,
@@ -136,7 +156,7 @@ async function saveCacheInner(
             metrics.end("save.reserve");
             // Fragment workers keep packing while the reservation is in flight.
             return new AzureBlockSink(entry.uploadUrl, {
-                blockSize: parseInt(process.env["FAST_CACHE_UPLOAD_BLOCK_SIZE"] ?? String(4 * MiB), 10),
+                blockSize: uploadBlockSize,
                 concurrency: uploadConcurrency(),
                 startedAt: started
             });

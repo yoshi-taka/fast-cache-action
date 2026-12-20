@@ -1443,6 +1443,50 @@ function estimateTreeBytes(absolute: string): number {
 }
 
 /**
+ * Cheap upper-bound probe for a cache that is likely to fit in one blob block.
+ *
+ * Counts a conservative 1 KiB of tar metadata per entry in addition to file
+ * bytes, and stops walking as soon as the limit is exceeded. Used only to
+ * decide whether speculative upload connections are worth opening; an
+ * underestimate can only store a slightly oversized archive, while the false
+ * result simply skips preconnect.
+ */
+export function estimateArchiveWithinLimit(roots: string[], limitBytes: number): boolean {
+    let estimate = 0;
+    const stack = [...roots];
+    while (stack.length > 0) {
+        const current = stack.pop()!;
+        let stat: Stats;
+        try {
+            stat = lstatSync(current);
+        } catch {
+            continue;
+        }
+        estimate += 1024;
+        if (estimate > limitBytes) {
+            return false;
+        }
+        if (stat.isDirectory()) {
+            let children: string[];
+            try {
+                children = readdirSync(current);
+            } catch {
+                continue;
+            }
+            for (const child of children) {
+                stack.push(path.join(current, child));
+            }
+        } else if (stat.isFile()) {
+            estimate += stat.size;
+            if (estimate > limitBytes) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/**
  * Partition sorted top-level children into `workers` contiguous groups.
  * Contiguous groups keep the archive in walk order. With byte weights the
  * split follows the estimated bytes; the optional first-frame fraction makes

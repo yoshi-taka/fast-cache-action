@@ -66,6 +66,10 @@ let armedAt = 0;
 let token = 0;
 let candidates: Map<string, Candidate> | undefined;
 let activeHandle: UploadPreconnectHandle | undefined;
+let launchTimer: ReturnType<typeof setTimeout> | undefined;
+let launchQueue: string[] = [];
+let launchedCount = 0;
+let plannedCount = 0;
 
 function preconnectDisabled(): boolean {
     if (process.platform === "win32") return true;
@@ -142,54 +146,86 @@ function destroyCandidate(candidate: Candidate): void {
     }
 }
 
-function startCandidates(): Map<string, Candidate> {
+function clearLaunchTimer(): void {
+    if (launchTimer) {
+        clearTimeout(launchTimer);
+        launchTimer = undefined;
+    }
+    launchQueue = [];
+}
+
+function launchCandidate(host: string, map: Map<string, Candidate>, started: number): void {
+    const socket = tls.connect({
+        host,
+        port: 443,
+        servername: host,
+        rejectUnauthorized: true,
+        ALPNProtocols: ["http/1.1"]
+    });
+    const candidate: Candidate = {
+        host,
+        socket,
+        ready: Promise.resolve()
+    };
+    candidate.ready = new Promise<void>((resolve, reject) => {
+        candidate.timer = setTimeout(() => {
+            if (candidate.readyMs !== undefined || candidate.error) return;
+            candidate.error = "preconnect timed out";
+            destroyCandidate(candidate);
+            reject(new Error(candidate.error));
+        }, CandidateConnectTimeoutMs);
+        (candidate.timer as { unref?: () => void }).unref?.();
+        socket.once("secureConnect", () => {
+            if (candidate.error) return;
+            if (candidate.timer) {
+                clearTimeout(candidate.timer);
+                candidate.timer = undefined;
+            }
+            candidate.readyMs = performance.now() - started;
+            resolve();
+        });
+        socket.once("error", error => {
+            if (candidate.error) return;
+            if (candidate.timer) {
+                clearTimeout(candidate.timer);
+                candidate.timer = undefined;
+            }
+            candidate.error = String(error);
+            reject(error);
+        });
+    });
+    // The rejection is consumed through the handle; never leave it unhandled.
+    candidate.ready.catch(() => undefined);
+    socket.on("error", () => undefined);
+    map.set(host, candidate);
+    launchedCount++;
+    setMeta("uploadPreconnectLaunched", launchedCount);
+}
+
+function startCandidates(hosts: string[]): Map<string, Candidate> {
     const map = new Map<string, Candidate>();
     const started = performance.now();
-    for (const host of candidateHosts()) {
-        const socket = tls.connect({
-            host,
-            port: 443,
-            servername: host,
-            rejectUnauthorized: true,
-            ALPNProtocols: ["http/1.1"]
-        });
-        const candidate: Candidate = {
-            host,
-            socket,
-            ready: Promise.resolve()
-        };
-        candidate.ready = new Promise<void>((resolve, reject) => {
-            candidate.timer = setTimeout(() => {
-                if (candidate.readyMs !== undefined || candidate.error) return;
-                candidate.error = "preconnect timed out";
-                destroyCandidate(candidate);
-                reject(new Error(candidate.error));
-            }, CandidateConnectTimeoutMs);
-            (candidate.timer as { unref?: () => void }).unref?.();
-            socket.once("secureConnect", () => {
-                if (candidate.error) return;
-                if (candidate.timer) {
-                    clearTimeout(candidate.timer);
-                    candidate.timer = undefined;
-                }
-                candidate.readyMs = performance.now() - started;
-                resolve();
-            });
-            socket.once("error", error => {
-                if (candidate.error) return;
-                if (candidate.timer) {
-                    clearTimeout(candidate.timer);
-                    candidate.timer = undefined;
-                }
-                candidate.error = String(error);
-                reject(error);
-            });
-        });
-        // The rejection is consumed through the handle; never leave it unhandled.
-        candidate.ready.catch(() => undefined);
-        socket.on("error", () => undefined);
-        map.set(host, candidate);
-    }
+    plannedCount = hosts.length;
+    launchedCount = 0;
+    launchQueue = hosts.slice();
+    setMeta("uploadPreconnectPlanned", plannedCount);
+    setMeta("uploadPreconnectLaunched", 0);
+    const batchValue = Number(process.env["FAST_CACHE_PRECONNECT_BATCH"]);
+    const batchSize = Number.isFinite(batchValue) && batchValue >= 1 ? Math.floor(batchValue) : 4;
+    const staggerValue = Number(process.env["FAST_CACHE_PRECONNECT_STAGGER_MS"]);
+    const staggerMs = Number.isFinite(staggerValue) && staggerValue >= 0 ? Math.floor(staggerValue) : 20;
+    const launchBatch = () => {
+        launchTimer = undefined;
+        const batch = launchQueue.splice(0, batchSize);
+        for (const host of batch) {
+            launchCandidate(host, map, started);
+        }
+        if (launchQueue.length > 0) {
+            launchTimer = setTimeout(launchBatch, staggerMs);
+            (launchTimer as { unref?: () => void }).unref?.();
+        }
+    };
+    launchBatch();
     return map;
 }
 
@@ -219,10 +255,11 @@ export function armUploadPreconnect(): void {
         setMeta("uploadPreconnectCandidateDelayMs", Math.round((performance.now() - armedAt) * 10) / 10);
         if (hosts.length === 0) {
             setMeta("uploadPreconnectCandidates", 0);
+            setMeta("uploadPreconnectPlanned", 0);
             armed = false;
             return;
         }
-        candidates = startCandidates();
+        candidates = startCandidates(hosts);
         setMeta("uploadPreconnectCandidates", candidates.size);
     };
     let deferredTimerCheck = false;
@@ -252,6 +289,7 @@ export function armUploadPreconnect(): void {
                 startOnce();
             } else {
                 if (candidates) {
+                    clearLaunchTimer();
                     for (const candidate of candidates.values()) {
                         destroyCandidate(candidate);
                     }
@@ -280,6 +318,7 @@ export function claimUploadPreconnect(hostname: string): UploadPreconnectHandle 
     if (activeHandle) {
         activeHandle.release();
     }
+    clearLaunchTimer();
     const map = candidates;
     candidates = undefined;
     token++;
@@ -290,6 +329,8 @@ export function claimUploadPreconnect(hostname: string): UploadPreconnectHandle 
     const host = hostname.toLowerCase();
     const chosen = map.get(host);
     setMeta("uploadPreconnectHost", host);
+    setMeta("uploadPreconnectCandidates", launchedCount);
+    setMeta("uploadPreconnectLaunchedAtClaim", launchedCount);
     setMeta("uploadPreconnectClaimed", chosen !== undefined);
     setMeta("uploadPreconnectClaimMs", Math.round((performance.now() - armedAt) * 10) / 10);
     setMeta("uploadPreconnectReadyMs", chosen?.readyMs === undefined ? null : Math.round(chosen.readyMs * 10) / 10);
@@ -326,6 +367,7 @@ export function claimUploadPreconnect(hostname: string): UploadPreconnectHandle 
 export function releaseUploadPreconnect(): void {
     token++;
     armed = false;
+    clearLaunchTimer();
     if (candidates) {
         for (const candidate of candidates.values()) {
             destroyCandidate(candidate);
