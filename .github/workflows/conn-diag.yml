@@ -17,7 +17,7 @@ jobs:
       max-parallel: 6
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
-        mode: [flow, flow-preconnect, tls, curl, hosts]
+        mode: [flow, tls, curl, hosts]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -29,3 +29,20 @@ jobs:
         uses: ./.github/actions/conn-diag
         with:
           mode: ${{ matrix.mode }}
+  spec:
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - name: Run speculative preconnect A/B
+        uses: ./.github/actions/conn-diag
+        with:
+          mode: spec-ab

@@ -321,13 +321,153 @@ async function curlMode(): Promise<void> {
 async function hostsMode(): Promise<void> {
     const tag = `${process.env["GITHUB_RUN_ID"] ?? "local"}-${process.env["GITHUB_RUN_ATTEMPT"] ?? "0"}-${process.pid}-${Date.now()}`;
     const hosts: string[] = [];
-    for (let index = 1; index <= 5; index++) {
-        const reserved = await reserve(`diag-conn-hosts-${tag}-${index}`);
+    const pairs: Array<{ key: string; host: string; ms: number }> = [];
+    const count = Number(process.env["DIAG_HOST_COUNT"] ?? "64");
+    for (let index = 1; index <= count; index++) {
+        const key = `diag-conn-hosts-${tag}-${index}`;
+        const reserved = await reserve(key);
         const summary = reserveSummary(reserved);
         if (typeof summary.blobHost === "string") hosts.push(summary.blobHost);
+        pairs.push({ key, host: String(summary.blobHost), ms: summary.reserveMs as number });
         emit("host_reserve", { index, ...summary });
     }
-    emit("host_summary", { hosts, unique: [...new Set(hosts)] });
+    const indices = [...new Set(hosts.map(host => host.replace(/^productionresultssa(\d+)\..*$/, "$1")))].sort((a, b) => Number(a) - Number(b));
+    emit("host_summary", { hosts, unique: [...new Set(hosts)], indices, pairs });
+}
+
+function startPreconnect(label: string, url: string, started: number, log: Map<string, { settledMs?: number; error?: string }>): void {
+    if (typeof fetchImpl.preconnect !== "function") return;
+    const entry: { settledMs?: number; error?: string } = {};
+    log.set(label, entry);
+    try {
+        const result: unknown = fetchImpl.preconnect(url);
+        if (result && typeof (result as Promise<unknown>).then === "function") {
+            (result as Promise<unknown>).then(
+                () => {
+                    entry.settledMs = round(performance.now() - started);
+                },
+                error => {
+                    entry.error = String(error);
+                }
+            );
+        } else {
+            entry.settledMs = round(performance.now() - started);
+        }
+    } catch (error) {
+        entry.error = String(error);
+    }
+}
+
+async function singleMode(speculative: boolean): Promise<void> {
+    const started = performance.now();
+    const key = `diag-conn-single-${process.env["GITHUB_RUN_ID"] ?? "local"}-${process.env["GITHUB_RUN_ATTEMPT"] ?? "0"}-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const preconnectLog = new Map<string, { settledMs?: number; error?: string }>();
+    startPreconnect("api", api, started, preconnectLog);
+    if (speculative) {
+        const count = Number(process.env["DIAG_CANDIDATE_COUNT"] ?? "41");
+        for (let index = 0; index < count; index++) {
+            const host = `productionresultssa${index}.blob.core.windows.net`;
+            startPreconnect(host, `https://${host}/`, started, preconnectLog);
+        }
+    }
+    const preconnectCallMs = performance.now() - started;
+    const reserved = await reserve(key);
+    const reservedAt = performance.now();
+    const summary = reserveSummary(reserved);
+    const blobHost = typeof summary.blobHost === "string" ? summary.blobHost : "";
+    const settledBeforeReserve = blobHost ? preconnectLog.get(blobHost)?.settledMs : undefined;
+    const settledCountBeforeReserve = [...preconnectLog.values()].filter(item => item.settledMs !== undefined).length;
+    let uploadMs = 0;
+    let uploadSettled: number | undefined;
+    let finalizeMs = 0;
+    if (reserved.url) {
+        const payload = new Uint8Array(1024);
+        payload.fill(11);
+        uploadMs = await putBlob(reserved.url, payload);
+        uploadSettled = round(performance.now() - started);
+        finalizeMs = await finalize(key, payload.byteLength);
+    }
+    const totalMs = performance.now() - started;
+    const actualPreconnect = blobHost ? preconnectLog.get(blobHost) : undefined;
+    const settledCountAtEnd = [...preconnectLog.values()].filter(item => item.settledMs !== undefined).length;
+    const preconnectTimes = [...preconnectLog.values()]
+        .map(item => item.settledMs)
+        .filter((value): value is number => value !== undefined);
+    const result = {
+        speculative,
+        totalMs: round(totalMs),
+        reserveMs: round(reservedAt - started),
+        uploadMs: round(uploadMs),
+        finalizeMs: round(finalizeMs),
+        uploadFinishedMs: uploadSettled,
+        blobHost,
+        blobIndex: blobHost ? Number(blobHost.replace(/^productionresultssa(\d+)\..*$/, "$1")) : undefined,
+        candidateCount: preconnectLog.size,
+        preconnectCallMs: round(preconnectCallMs),
+        actualPreconnect: actualPreconnect ?? null,
+        actualPreconnectSettledBeforeReserve: settledBeforeReserve,
+        settledBeforeReserve,
+        settledAtEnd: settledCountAtEnd,
+        preconnectMaxSettledMs: preconnectTimes.length ? round(Math.max(...preconnectTimes)) : undefined,
+        preconnectMinSettledMs: preconnectTimes.length ? round(Math.min(...preconnectTimes)) : undefined,
+        key
+    };
+    console.log(`DIAG single_result ${JSON.stringify(result)}`);
+}
+
+async function specAbMode(): Promise<void> {
+    const rounds = Number(process.env["DIAG_ROUNDS"] ?? "4");
+    const results: Array<Record<string, unknown>> = [];
+    for (let round = 1; round <= rounds; round++) {
+        const order = round % 2 === 1 ? ["single", "single-spec"] : ["single-spec", "single"];
+        const pair: Record<string, Record<string, unknown>> = {};
+        for (const mode of order) {
+            const child = Bun.spawnSync(["bun", "bench/conn-diag.ts", mode], {
+                stdout: "pipe",
+                stderr: "inherit",
+                env: { ...process.env, DIAG_CHILD: "1" }
+            });
+            const text = new TextDecoder().decode(child.stdout);
+            const line = text
+                .split("\n")
+                .reverse()
+                .find(item => item.startsWith("DIAG single_result "));
+            if (!line) {
+                emit("spec_ab_child_failed", { round, mode, exit: child.exitCode });
+                continue;
+            }
+            const parsed = JSON.parse(line.slice("DIAG single_result ".length)) as Record<string, unknown>;
+            pair[mode] = parsed;
+        }
+        const base = pair["single"];
+        const spec = pair["single-spec"];
+        if (base && spec) {
+            const delta = Number(spec.totalMs) - Number(base.totalMs);
+            emit("spec_ab_pair", {
+                round,
+                order,
+                baseTotalMs: base.totalMs,
+                specTotalMs: spec.totalMs,
+                deltaMs: round(delta),
+                deltaPct: round((delta / Number(base.totalMs)) * 100),
+                baseReserveMs: base.reserveMs,
+                specReserveMs: spec.reserveMs,
+                baseUploadMs: base.uploadMs,
+                specUploadMs: spec.uploadMs,
+                baseFinalizeMs: base.finalizeMs,
+                specFinalizeMs: spec.finalizeMs,
+                baseBlobIndex: base.blobIndex,
+                specBlobIndex: spec.blobIndex,
+                specActualPreconnect: spec.actualPreconnect,
+                specSettledBeforeReserve: spec.settledBeforeReserve,
+                specSettledAtEnd: spec.settledAtEnd,
+                specPreconnectMaxMs: spec.preconnectMaxSettledMs
+            });
+            results.push({ round, deltaPct: round((delta / Number(base.totalMs)) * 100) });
+        }
+    }
+    const wins = results.filter(item => Number(item.deltaPct) < 0).length;
+    emit("spec_ab_summary", { pairs: results.length, wins, results });
 }
 
 async function main(): Promise<void> {
@@ -349,6 +489,12 @@ async function main(): Promise<void> {
         await curlMode();
     } else if (mode === "hosts") {
         await hostsMode();
+    } else if (mode === "single") {
+        await singleMode(false);
+    } else if (mode === "single-spec") {
+        await singleMode(true);
+    } else if (mode === "spec-ab") {
+        await specAbMode();
     } else {
         throw new Error(`unknown mode ${mode}`);
     }
