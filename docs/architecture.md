@@ -162,17 +162,19 @@ producer keeps a core; higher levels on tiny archives did not improve real
 service saves. Where Bun provides `fetch.preconnect`, the cache-service URL is
 warmed as the bundle evaluates and the signed upload URL is warmed when the
 upload sink is constructed; `FAST_CACHE_PRECONNECT=0` disables connection
-warm-up. Save-side speculative upload preconnect is armed only for v2 saves
-whose roots pass a cheap bounded metadata estimate (`estimateArchiveWithinLimit`)
-as a likely single-block archive: at most 90% of the effective upload block
-size, counting 1 KiB of tar overhead per entry. Large and multi-block saves
-therefore open no probe or speculative sockets. A TCP probe to the cache-service
-URL measures link latency after that estimate. When the probe exceeds
+warm-up. Save-side speculative upload preconnect is opt-in and armed only for
+v2 saves whose roots pass a cheap bounded metadata estimate
+(`estimateArchiveWithinLimit`) as a likely single-block archive: at most 90% of
+the effective upload block size, counting 1 KiB of tar overhead per entry.
+Large and multi-block saves therefore open no probe or speculative sockets. A
+TCP probe to the cache-service URL measures link latency after that estimate. When the probe exceeds
 `FAST_CACHE_PRECONNECT_THRESHOLD_MS` (default 50 ms) or has not completed by
 then, TLS connections are opened to the configured set of known result-storage
-shard hosts (`FAST_CACHE_PRECONNECT_COUNT`, default 16 of the 23 observed
+shard hosts (`FAST_CACHE_PRECONNECT_COUNT` (opt-in, default `0`; `4`–`23` of the observed
 `productionresultssa0`–`19`, `30`–`32` hosts, ordered by observed frequency)
-while `CreateCacheEntry` is in flight. Candidates launch in staggered batches
+while `CreateCacheEntry` is in flight. With the default `0` no probe or
+speculative connections are opened for any save. When enabled, candidates
+launch in staggered batches
 (4 hosts every 10 ms) and unlaunched candidates are dropped if the reservation
 resolves first. Each connection verifies the server certificate and hostname
 and negotiates HTTP/1.1 ALPN. Once the signed URL resolves it names one shard

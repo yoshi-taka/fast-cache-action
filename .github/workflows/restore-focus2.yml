@@ -1,6 +1,6 @@
-name: Follow-up evaluation
+name: Restore focus second batch
 
-# Temporary push-triggered restore focus and candidate count evaluation.
+# Temporary push-triggered grpc-go restore focus, second batch.
 on: push
 
 permissions:
@@ -17,7 +17,7 @@ jobs:
       max-parallel: 4
       matrix:
         os: [macos-latest, windows-latest]
-        vm: [1, 2, 3, 4]
+        vm: [5, 6, 7, 8]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
@@ -237,34 +237,3 @@ jobs:
             const files = Number(fs.readFileSync(path.join(work, "files.txt"), "utf8"));
             for (let r = 1; r <= 4; r++) console.log("RRESULT " + JSON.stringify({ os: process.env.OS_NAME, vm: process.env.VM, round: r, sizeMiB, files, fastMs: timings["FAST_RESTORE_R" + r], upMs: timings["UP_RESTORE_R" + r] }));
           '
-  real-counts:
-    strategy:
-      fail-fast: false
-      max-parallel: 6
-      matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
-        repeat: [1, 2, 3]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
-      - uses: actions/setup-go@v5
-        with:
-          go-version: stable
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - name: Populate cobra cache
-        run: |
-          set -euo pipefail
-          git clone --depth 1 "https://github.com/spf13/cobra.git" "$RUNNER_TEMP/repo"
-          cd "$RUNNER_TEMP/repo"
-          GOMODCACHE="$RUNNER_TEMP/modcache" go mod download
-      - name: Sweep real cobra cache
-        uses: ./.github/actions/real-counts
-        with:
-          fixture: ${{ runner.temp }}/modcache
-          key_prefix: realc-${{ github.run_id }}-${{ matrix.os }}-${{ matrix.repeat }}
-          rounds: "3"

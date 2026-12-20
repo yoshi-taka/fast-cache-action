@@ -25,7 +25,7 @@ import { setMeta } from "../metrics";
 const ShardHostOrder = [8, 0, 3, 6, 19, 31, 12, 4, 11, 14, 5, 32, 2, 10, 7, 13, 15, 30, 1, 18, 9, 16, 17];
 const ShardHosts = ShardHostOrder.map(index => `productionresultssa${index}.blob.core.windows.net`);
 
-const DefaultCandidateCount = 16;
+const DefaultCandidateCount = 0;
 const DefaultProbeThresholdMs = 50;
 const DefaultWaitMs = 120;
 const CandidateConnectTimeoutMs = 3_000;
