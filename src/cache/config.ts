@@ -47,6 +47,18 @@ export function hostedMacRunner(
     );
 }
 
+/** True on a GitHub-hosted Windows runner. */
+export function hostedWindowsRunner(
+    env: Record<string, string | undefined> = process.env,
+    platform: NodeJS.Platform = process.platform
+): boolean {
+    return (
+        platform === "win32" &&
+        env["GITHUB_ACTIONS"] === "true" &&
+        env["RUNNER_ENVIRONMENT"] === "github-hosted"
+    );
+}
+
 export function isFeatureAvailable(): boolean {
     if (getCacheServiceVersion() === "v2") {
         return !!process.env["ACTIONS_RESULTS_URL"];

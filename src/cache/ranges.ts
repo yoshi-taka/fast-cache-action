@@ -10,7 +10,7 @@ import { USER_AGENT } from "../constants";
 import { HttpError } from "../errors";
 import { addBytes, setMeta } from "../metrics";
 import { openDownload, streamResponse, type DownloadStream } from "./http";
-import { hostedLinuxRunner, hostedMacRunner } from "./config";
+import { hostedLinuxRunner, hostedMacRunner, hostedWindowsRunner } from "./config";
 
 const MiB = 1024 * 1024;
 /** Requested plus buffered payload is capped at this. */
@@ -81,10 +81,12 @@ export function parseDownloadConcurrency(raw: string | undefined): number {
 }
 
 /**
- * Bun only. An explicit FAST_CACHE_DOWNLOAD_CONCURRENCY (2, 4 or 8) wins.
+ * Bun only. An explicit FAST_CACHE_DOWNLOAD_CONCURRENCY value wins.
  * GitHub-hosted Linux runners use sixteen requests, because the body wait
  * dominated a real 641 MiB restore there. On GitHub-hosted macOS runners
- * eight ranges halved a 705 MiB download (8.8 s to 4.5 s). Elsewhere one GET.
+ * eight ranges halved a 705 MiB download (8.8 s to 4.5 s). On GitHub-hosted
+ * Windows runners eight ranges took a 705 MiB restore from 16.4 s to 11.7 s.
+ * Elsewhere one GET.
  */
 export function downloadConcurrency(
     env: Record<string, string | undefined> = process.env,
@@ -102,6 +104,9 @@ export function downloadConcurrency(
         return 16;
     }
     if (hostedMacRunner(env, platform)) {
+        return 8;
+    }
+    if (hostedWindowsRunner(env, platform)) {
         return 8;
     }
     return 1;
