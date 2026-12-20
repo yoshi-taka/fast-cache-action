@@ -966,7 +966,14 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
         yield* createIterativeTarStream(options);
         return;
     }
-    const bunRead = process.env["FAST_CACHE_BUN_READ"] !== "0" && typeof Bun !== "undefined";
+    // On macOS, fs/promises readFile uses the thread pool and returns its
+    // Buffer directly; Bun.file().arrayBuffer() was about half as fast over
+    // many small files on hosted runners. FAST_CACHE_BUN_READ=1 opts back in.
+    const bunReadValue = process.env["FAST_CACHE_BUN_READ"];
+    const bunRead =
+        process.platform === "darwin"
+            ? bunReadValue === "1" && typeof Bun !== "undefined"
+            : bunReadValue !== "0" && typeof Bun !== "undefined";
     let completedFiles = 0;
 
     const producerStart = performance.now();
