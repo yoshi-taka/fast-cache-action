@@ -28,7 +28,7 @@ function wipe(target) {
     }
 }
 
-function runOne(kind, key, variant, round) {
+function runOne(kind, key, variant, round, record = true) {
     const label = `${kind}-${variant.name}-r${round}`;
     const output = path.join(temp, `probe-${label}.out`);
     const state = path.join(temp, `probe-${label}.state`);
@@ -90,7 +90,9 @@ function runOne(kind, key, variant, round) {
         bytes,
         meta
     };
-    fs.appendFileSync(resultsFile, JSON.stringify(row) + "\n");
+    if (record) {
+        fs.appendFileSync(resultsFile, JSON.stringify(row) + "\n");
+    }
     console.log(`probe ${JSON.stringify({
         tag,
         kind,
@@ -128,6 +130,9 @@ if (mode === "seed") {
     const row = runOne("save", `${prefix}-base`, variant, 0);
     if (row.status !== 0) process.exitCode = 1;
 } else if (mode === "save") {
+    if (process.env.INPUT_WARMUP === "true") {
+        runOne("save", `${prefix}-warmup`, { name: "warmup", env: {} }, 0, false);
+    }
     for (let round = 1; round <= rounds; round++) {
         const ordered = round % 2 === 0 ? [...variants].reverse() : variants;
         for (const variant of ordered) {

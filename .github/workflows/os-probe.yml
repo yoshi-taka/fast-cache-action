@@ -20,30 +20,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - tag: mac-restore-grpc-check
-            os: macos-latest
-            repo: grpc/grpc-go
-            mode: restore
-            rounds: "4"
-            variants: '[{"name":"default","env":{}},{"name":"js4","env":{"FAST_CACHE_NATIVE_WRITE":"0"}},{"name":"native8","env":{"FAST_CACHE_WRITE_WORKERS":"8"}},{"name":"slowtar","env":{"FAST_CACHE_FAST_TAR":"0"}}]'
-          - tag: mac-restore-prometheus-check
-            os: macos-latest
-            repo: prometheus/prometheus
-            mode: restore
-            rounds: "1"
-            variants: '[{"name":"default","env":{}},{"name":"js4","env":{"FAST_CACHE_NATIVE_WRITE":"0"}},{"name":"slowtar","env":{"FAST_CACHE_FAST_TAR":"0"}}]'
-          - tag: mac-save-terraform-prefetch2
+          - tag: mac-save-terraform-warm
             os: macos-latest
             repo: hashicorp/terraform
             mode: save
-            rounds: "1"
-            variants: '[{"name":"default","env":{}},{"name":"prefetch256","env":{"FAST_CACHE_PREFETCH":"256"}},{"name":"prefetch512","env":{"FAST_CACHE_PREFETCH":"512"}},{"name":"bunfile","env":{"FAST_CACHE_BUN_READ":"1"}}]'
-          - tag: win-restore-etcd-workers
-            os: windows-latest
-            repo: etcd-io/etcd
-            mode: restore
             rounds: "2"
-            variants: '[{"name":"default","env":{}},{"name":"workers0","env":{"FAST_CACHE_WRITE_WORKERS":"0"}}]'
+            warmup: "true"
+            variants: '[{"name":"default","env":{}},{"name":"prefetch512","env":{"FAST_CACHE_PREFETCH":"512"}},{"name":"bunfile","env":{"FAST_CACHE_BUN_READ":"1"}},{"name":"bunfile512","env":{"FAST_CACHE_BUN_READ":"1","FAST_CACHE_PREFETCH":"512"}}]'
+          - tag: mac-save-grpc-warm
+            os: macos-latest
+            repo: grpc/grpc-go
+            mode: save
+            rounds: "2"
+            warmup: "true"
+            variants: '[{"name":"default","env":{}},{"name":"prefetch512","env":{"FAST_CACHE_PREFETCH":"512"}},{"name":"bunfile","env":{"FAST_CACHE_BUN_READ":"1"}},{"name":"bunfile512","env":{"FAST_CACHE_BUN_READ":"1","FAST_CACHE_PREFETCH":"512"}}]'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
@@ -72,15 +62,6 @@ jobs:
           git clone --depth 1 "https://github.com/${{ matrix.repo }}.git" "$RUNNER_TEMP/repo"
           cd "$WORK/repo"
           GOMODCACHE="$RUNNER_TEMP/modcache" go mod download
-      - name: Seed cache for restore probes
-        if: matrix.mode == 'restore'
-        uses: ./bench/os-probe
-        with:
-          mode: seed
-          tree: ${{ runner.temp }}/modcache
-          prefix: probe-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.tag }}
-          tag: ${{ matrix.tag }}
-          variants: '[{"name":"base","env":{}}]'
       - name: Run probe
         uses: ./bench/os-probe
         with:
@@ -89,6 +70,7 @@ jobs:
           prefix: probe-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.tag }}
           tag: ${{ matrix.tag }}
           rounds: ${{ matrix.rounds }}
+          warmup: ${{ matrix.warmup }}
           variants: ${{ matrix.variants }}
       - uses: actions/upload-artifact@v4
         if: always()
