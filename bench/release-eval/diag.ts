@@ -1,0 +1,564 @@
+/**
+ * Targeted diagnostics for the v0.2.0 defeat conditions.
+ * Invoked by the local Node action with EVAL_SCRIPT=diag.ts; inherits the
+ * runner's cache service credentials.
+ */
+import { spawnSync } from "node:child_process";
+import {
+    appendFileSync,
+    closeSync,
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    openSync,
+    readdirSync,
+    readFileSync,
+    readSync,
+    rmSync,
+    statSync,
+    writeFileSync
+} from "node:fs";
+import * as path from "node:path";
+
+import { AzureBlockSink } from "../../src/cache/http";
+import { createCacheEntryV2, finalizeCacheEntryV2 } from "../../src/cache/v2";
+import { CompressionMethod } from "../../src/constants";
+
+type Variant = "fast" | "upstream";
+interface VariantSpec {
+    label: string;
+    action: Variant;
+    env?: Record<string, string>;
+    inputPath?: string;
+}
+
+const root = path.resolve(import.meta.dir, "../..");
+const evalSh = path.join(root, "bench", "release-eval", "eval.sh");
+const workspace = process.env.GITHUB_WORKSPACE || root;
+const work = process.env.RUNNER_TEMP || process.env.TMPDIR || "/tmp";
+const cachePath = path.join(work, "cache");
+const resultsDir = path.join(work, "results");
+const diagDir = path.join(work, "diag-results");
+const diagTmp = path.join(work, "diag-tmp");
+const fastDir = path.join(workspace, ".eval-actions", "fast");
+const upstreamDir = path.join(workspace, ".eval-actions", "upstream");
+const actions: Record<Variant, string> = { fast: fastDir, upstream: upstreamDir };
+const ecosystem = process.env.ECOSYSTEM!;
+const platform = process.env.PLATFORM!;
+const evalId = process.env.EVAL_ID || `${ecosystem}-${platform}`;
+const suite = process.env.DIAG_SUITE || ecosystem;
+const runId = process.env.GITHUB_RUN_ID || "local";
+const runAttempt = process.env.GITHUB_RUN_ATTEMPT || "1";
+const keyPrefix = `diag-${runId}-${runAttempt}-${evalId}`;
+const rounds = Math.max(1, Math.min(3, Number(process.env.DIAG_ROUNDS || "2")));
+const nodeBin = Bun.which("node") || "node";
+
+for (const dir of [diagDir, diagTmp, resultsDir]) mkdirSync(dir, { recursive: true });
+
+function bashPath(): string {
+    if (process.platform !== "win32") return "bash";
+    const candidates = [
+        process.env.EVAL_BASH,
+        path.join(process.env.ProgramFiles || "C:\\Program Files", "Git", "bin", "bash.exe"),
+        path.join(process.env.ProgramFiles || "C:\\Program Files", "Git", "usr", "bin", "bash.exe"),
+        "bash"
+    ].filter(Boolean) as string[];
+    for (const candidate of candidates) {
+        if (candidate === "bash" || existsSync(candidate)) return candidate;
+    }
+    return "bash";
+}
+const bash = bashPath();
+
+function shellQuote(value: string): string {
+    return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+function runShell(command: string, options: { env?: Record<string, string>; timeout?: number } = {}) {
+    return spawnSync(bash, ["-lc", command], {
+        cwd: root,
+        env: { ...process.env, ...(options.env || {}) },
+        encoding: "utf8",
+        timeout: options.timeout
+    });
+}
+
+function runHelper(args: string[]): void {
+    const result = spawnSync(bash, [evalSh, ...args], {
+        cwd: root,
+        env: { ...process.env, ECOSYSTEM: ecosystem, PLATFORM: platform },
+        stdio: "inherit"
+    });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error(`eval.sh ${args.join(" ")} failed with ${result.status}`);
+}
+
+function readJsonl(file: string): any[] {
+    if (!existsSync(file)) return [];
+    return readFileSync(file, "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+}
+
+function trimMetrics(metrics: any[] | null): any[] | null {
+    if (!metrics) return null;
+    return metrics.map((entry) => {
+        const meta = { ...(entry.meta || {}) };
+        delete meta.memoryEnd;
+        return { ...entry, meta };
+    });
+}
+
+function invokeSave(spec: VariantSpec, round: number): any {
+    const key = `${keyPrefix}-${spec.label}-r${round}`;
+    const entrypoint = path.join(actions[spec.action], "dist", "save-only", "index.js");
+    const output = path.join(diagTmp, `${spec.label}-r${round}-output.txt`);
+    const state = path.join(diagTmp, `${spec.label}-r${round}-state.txt`);
+    const metricsFile = path.join(diagDir, `metrics-${spec.label}-r${round}.jsonl`);
+    writeFileSync(output, "");
+    writeFileSync(state, "");
+    const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        ...(spec.env || {}),
+        INPUT_PATH: spec.inputPath || cachePath,
+        INPUT_KEY: key,
+        INPUT_ENABLECROSSOSARCHIVE: "false",
+        GITHUB_OUTPUT: output,
+        GITHUB_STATE: state
+    };
+    if (spec.action === "fast") env.FAST_CACHE_METRICS_FILE = metricsFile;
+    else delete env.FAST_CACHE_METRICS_FILE;
+    console.log(`diag save ${spec.label} r${round} key=${key}`);
+    const started = performance.now();
+    const result = spawnSync(nodeBin, [entrypoint], {
+        cwd: workspace,
+        env,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        maxBuffer: 32 * 1024 * 1024
+    });
+    const ms = Math.round(performance.now() - started);
+    if (result.error) throw result.error;
+    if (result.status !== 0) {
+        throw new Error(`${spec.label} save failed (${result.status}):\n${(result.stderr || "").slice(-2000)}`);
+    }
+    const metrics = spec.action === "fast" ? trimMetrics(readJsonl(metricsFile)) : null;
+    const cache = cacheInfoAndDelete(key);
+    return {
+        label: spec.label,
+        action: spec.action,
+        round,
+        key,
+        ms,
+        archiveBytes: cache.sizeInBytes ?? null,
+        uploadMeta: metrics
+            ? metrics
+                  .filter((m) => m.meta && m.meta.uploadBytes !== undefined)
+                  .map((m) => ({
+                      wallMs: m.wallMs,
+                      cpuUserMs: m.cpuUserMs,
+                      cpuSystemMs: m.cpuSystemMs,
+                      peakRssBytes: m.peakRssBytes,
+                      spans: m.spans,
+                      bytes: m.bytes,
+                      meta: m.meta
+                  }))[0] ?? null
+            : null
+    };
+}
+
+function cacheQuery(query: string): any[] {
+    const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
+    const repository = process.env.GITHUB_REPOSITORY;
+    if (!token || !repository) return [];
+    const apiBase = process.env.GITHUB_API_URL || "https://api.github.com";
+    const proc = spawnSync(
+        "curl",
+        [
+            "-fsSL",
+            "-H",
+            `Authorization: Bearer ${token}`,
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            "X-GitHub-Api-Version: 2022-11-28",
+            "-H",
+            "User-Agent: fast-cache-action-release-diag",
+            `${apiBase}/repos/${repository}/actions/caches?per_page=100&${query}`
+        ],
+        { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 }
+    );
+    if (proc.status !== 0) return [];
+    try {
+        const body = JSON.parse(proc.stdout) as { actions_caches?: any[] };
+        return (body.actions_caches || []).map((item: any) => ({
+            id: item.id,
+            key: item.key,
+            sizeInBytes: item.size_in_bytes,
+            ref: item.ref,
+            createdAt: item.created_at
+        }));
+    } catch {
+        return [];
+    }
+}
+
+function deleteCache(id: number): void {
+    const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
+    const repository = process.env.GITHUB_REPOSITORY;
+    if (!token || !repository) return;
+    const apiBase = process.env.GITHUB_API_URL || "https://api.github.com";
+    spawnSync(
+        "curl",
+        [
+            "-fsSL",
+            "-X",
+            "DELETE",
+            "-H",
+            `Authorization: Bearer ${token}`,
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            "X-GitHub-Api-Version: 2022-11-28",
+            `${apiBase}/repos/${repository}/actions/caches/${id}`
+        ],
+        { encoding: "utf8" }
+    );
+}
+
+function sleep(ms: number): void {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function cacheInfoAndDelete(key: string): { sizeInBytes?: number; id?: number } {
+    for (let attempt = 0; attempt < 30; attempt++) {
+        const match = cacheQuery(`key=${encodeURIComponent(key)}`).find((item) => item.key === key);
+        if (match) {
+            if (match.id) deleteCache(match.id);
+            return { sizeInBytes: match.sizeInBytes, id: match.id };
+        }
+        sleep(500);
+    }
+    return {};
+}
+
+function cleanupPrefix(): void {
+    const items = cacheQuery(`key=${encodeURIComponent(keyPrefix)}`).filter((item) =>
+        String(item.key).startsWith(keyPrefix + "-")
+    );
+    for (const item of items) if (item.id) deleteCache(item.id);
+}
+
+function analyzeTree(rootDir: string): any {
+    const totals = {
+        files: 0,
+        dirs: 0,
+        symlinks: 0,
+        bytes: 0,
+        nlink1Files: 0,
+        nlink1PlusFiles: 0,
+        nlink1PlusBytes: 0,
+        uniqueInodesNlink1Plus: 0,
+        duplicateLinksWithinTree: 0,
+        pathOver100: 0
+    };
+    const inodeCounts = new Map<string, number>();
+    const stack = [rootDir];
+    while (stack.length) {
+        const dir = stack.pop()!;
+        let names: string[];
+        try {
+            names = readdirSync(dir);
+        } catch {
+            continue;
+        }
+        for (const name of names) {
+            const full = path.join(dir, name);
+            let info;
+            try {
+                info = lstatSync(full);
+            } catch {
+                continue;
+            }
+            const rel = path.relative(rootDir, full);
+            if (rel.length > 100) totals.pathOver100++;
+            if (info.isDirectory()) {
+                totals.dirs++;
+                stack.push(full);
+            } else if (info.isSymbolicLink()) {
+                totals.symlinks++;
+            } else if (info.isFile()) {
+                totals.files++;
+                totals.bytes += info.size;
+                const inode = `${info.dev}:${info.ino}`;
+                inodeCounts.set(inode, (inodeCounts.get(inode) ?? 0) + 1);
+                if (info.nlink > 1) {
+                    totals.nlink1PlusFiles++;
+                    totals.nlink1PlusBytes += info.size;
+                } else {
+                    totals.nlink1Files++;
+                }
+            }
+        }
+    }
+    totals.uniqueInodesNlink1Plus = [...inodeCounts.values()].filter((count) => count > 0).length;
+    for (const count of inodeCounts.values()) {
+        if (count > 1) totals.duplicateLinksWithinTree += count - 1;
+    }
+    return totals;
+}
+
+function probeTools(): Record<string, string | null> {
+    const result: Record<string, string | null> = {};
+    for (const [name, command] of Object.entries({
+        zstd: "command -v zstd && zstd --version | head -n 1",
+        tar: "command -v tar && tar --version | head -n 1",
+        gzip: "command -v gzip && gzip --version 2>&1 | head -n 1",
+        bun: "bun --version",
+        node: "node --version",
+        cpu: "uname -m"
+    })) {
+        const proc = runShell(command);
+        result[name] = proc.status === 0 ? proc.stdout.trim() : null;
+    }
+    return result;
+}
+
+function biggestFiles(rootDir: string, limit: number): Array<{ path: string; size: number }> {
+    const files: Array<{ path: string; size: number }> = [];
+    const stack = [rootDir];
+    while (stack.length) {
+        const dir = stack.pop()!;
+        let names: string[];
+        try {
+            names = readdirSync(dir);
+        } catch {
+            continue;
+        }
+        for (const name of names) {
+            const full = path.join(dir, name);
+            let info;
+            try {
+                info = lstatSync(full);
+            } catch {
+                continue;
+            }
+            if (info.isDirectory()) stack.push(full);
+            else if (info.isFile() && info.size >= 1024 * 1024) files.push({ path: full, size: info.size });
+        }
+    }
+    return files.sort((a, b) => b.size - a.size).slice(0, limit);
+}
+
+function compressionSamples(zstd: string | null): any {
+    const files = biggestFiles(cachePath, 8);
+    const rows: any[] = [];
+    if (!zstd) return { available: false, files: rows };
+    const tmp = path.join(diagTmp, "compressed-sample.zst");
+    for (const file of files) {
+        const row: any = {
+            path: path.relative(cachePath, file.path),
+            bytes: file.size,
+            levels: {}
+        };
+        for (const level of [1, 3, 5]) {
+            const start = performance.now();
+            const proc = spawnSync(zstd, ["-q", "-T1", `-${level}`, "-f", "-o", tmp, file.path], {
+                encoding: "utf8",
+                maxBuffer: 4 * 1024 * 1024
+            });
+            const ms = Math.round(performance.now() - start);
+            if (proc.status !== 0) {
+                row.levels[String(level)] = { error: (proc.stderr || "").slice(0, 200) };
+                continue;
+            }
+            const out = statSync(tmp).size;
+            rmSync(tmp, { force: true });
+            row.levels[String(level)] = {
+                ms,
+                bytes: out,
+                ratioPct: Math.round((out / file.size) * 1000) / 10,
+                mbPerSec: ms > 0 ? Math.round((file.size / 1048576) / (ms / 1000)) : null
+            };
+        }
+        rows.push(row);
+    }
+    return { available: true, files: rows };
+}
+
+async function uploadOnly(archivePath: string, zstdPresent: boolean): Promise<any> {
+    const variants = [
+        { label: "upload-4m-c8", blockSize: 4 * 1024 * 1024, concurrency: 8 },
+        { label: "upload-4m-c16", blockSize: 4 * 1024 * 1024, concurrency: 16 },
+        { label: "upload-16m-c8", blockSize: 16 * 1024 * 1024, concurrency: 8 },
+        { label: "upload-64m-c8", blockSize: 64 * 1024 * 1024, concurrency: 8 },
+        { label: "upload-64m-c4", blockSize: 64 * 1024 * 1024, concurrency: 4 },
+        { label: "upload-128m-c2", blockSize: 128 * 1024 * 1024, concurrency: 2 }
+    ];
+    const rows: any[] = [];
+    const archiveBytes = statSync(archivePath).size;
+    for (let round = 1; round <= rounds; round++) {
+        const ordered = round % 2 === 1 ? variants : [...variants].reverse();
+        for (const variant of ordered) {
+            const key = `${keyPrefix}-${variant.label}-r${round}`;
+            const reserveStart = performance.now();
+            const reservation = await createCacheEntryV2(
+                key,
+                [cachePath],
+                CompressionMethod.ZstdWithoutLong,
+                false
+            );
+            const reserveMs = Math.round(performance.now() - reserveStart);
+            const sink = new AzureBlockSink(reservation.uploadUrl, {
+                blockSize: variant.blockSize,
+                concurrency: variant.concurrency,
+                startedAt: performance.now()
+            });
+            const fd = openSync(archivePath, "r");
+            const readSize = 4 * 1024 * 1024;
+            const uploadStart = performance.now();
+            try {
+                let position = 0;
+                for (;;) {
+                    const buffer = Buffer.allocUnsafe(readSize);
+                    const count = readSync(fd, buffer, 0, readSize, position);
+                    if (count <= 0) break;
+                    position += count;
+                    await sink.write(count === readSize ? buffer : buffer.subarray(0, count), { owned: true });
+                }
+                await sink.finish();
+            } finally {
+                closeSync(fd);
+            }
+            const uploadMs = Math.round(performance.now() - uploadStart);
+            const finalizeStart = performance.now();
+            await finalizeCacheEntryV2(key, reservation.version, archiveBytes);
+            const finalizeMs = Math.round(performance.now() - finalizeStart);
+            const cache = cacheInfoAndDelete(key);
+            const internal = sink as any;
+            rows.push({
+                label: variant.label,
+                blockSize: variant.blockSize,
+                concurrency: variant.concurrency,
+                round,
+                uploadMs,
+                reserveMs,
+                finalizeMs,
+                archiveBytes,
+                cacheSizeBytes: cache.sizeInBytes ?? null,
+                requests: (internal.ids?.length ?? 0) + 1,
+                uploadRequestMs: internal.uploadRequestMs ?? null
+            });
+        }
+    }
+    return { archivePath: path.basename(archivePath), archiveBytes, zstdPresent, rows };
+}
+
+async function runPlaywright(): Promise<any> {
+    runHelper(["warm"]);
+    const tools = probeTools();
+    const structure = analyzeTree(cachePath);
+    const variants: VariantSpec[] = [
+        { label: "upstream", action: "upstream" },
+        { label: "fast-default", action: "fast" },
+        { label: "fast-level3", action: "fast", env: { FAST_CACHE_ZSTD_LEVEL: "3" } },
+        { label: "fast-level1", action: "fast", env: { FAST_CACHE_ZSTD_LEVEL: "1" } },
+        { label: "fast-level3-t0", action: "fast", env: { FAST_CACHE_ZSTD_LEVEL: "3", FAST_CACHE_ZSTD_THREADS: "0" } },
+        { label: "fast-level1-t0", action: "fast", env: { FAST_CACHE_ZSTD_LEVEL: "1", FAST_CACHE_ZSTD_THREADS: "0" } },
+        { label: "fast-level3-block16", action: "fast", env: { FAST_CACHE_ZSTD_LEVEL: "3", FAST_CACHE_UPLOAD_BLOCK_SIZE: String(16 * 1024 * 1024) } },
+        { label: "fast-level3-block64", action: "fast", env: { FAST_CACHE_ZSTD_LEVEL: "3", FAST_CACHE_UPLOAD_BLOCK_SIZE: String(64 * 1024 * 1024) } },
+        { label: "fast-level3-conc4", action: "fast", env: { FAST_CACHE_ZSTD_LEVEL: "3", CACHE_UPLOAD_CONCURRENCY: "4" } },
+        { label: "fast-level3-conc16", action: "fast", env: { FAST_CACHE_ZSTD_LEVEL: "3", CACHE_UPLOAD_CONCURRENCY: "16" } },
+        { label: "fast-level3-syncread", action: "fast", env: { FAST_CACHE_ZSTD_LEVEL: "3", FAST_CACHE_SYNC_READ: "1" } },
+        { label: "fast-default-block64", action: "fast", env: { FAST_CACHE_UPLOAD_BLOCK_SIZE: String(64 * 1024 * 1024) } }
+    ];
+    const saves: any[] = [];
+    for (let round = 1; round <= rounds; round++) {
+        const ordered = round % 2 === 1 ? variants : [...variants].reverse();
+        for (const variant of ordered) saves.push(invokeSave(variant, round));
+    }
+
+    // Create one fixed compressed archive for upload-only comparisons.
+    const zstdProbe = spawnSync(bash, ["-lc", "command -v zstd"], { encoding: "utf8" });
+    const zstdBin = zstdProbe.status === 0 ? zstdProbe.stdout.trim() : "";
+    const hasZstd = Boolean(zstdBin);
+    const archivePath = path.join(diagTmp, hasZstd ? "upload-only.tar.zst" : "upload-only.tar.gz");
+    const archiveStart = performance.now();
+    const tarCommand = hasZstd
+        ? `set -o pipefail; tar --posix -cf - -C ${shellQuote(work)} cache | ${shellQuote(zstdBin)} -q -3 -T0 -o ${shellQuote(archivePath)}`
+        : `set -o pipefail; tar --posix -cf - -C ${shellQuote(work)} cache | gzip -1 > ${shellQuote(archivePath)}`;
+    const archiveProc = runShell(tarCommand, { timeout: 300000 });
+    const archiveCreateMs = Math.round(performance.now() - archiveStart);
+    if (archiveProc.status !== 0) {
+        throw new Error(`upload-only archive failed: ${(archiveProc.stderr || "").slice(-1000)}`);
+    }
+    const upload = await uploadOnly(archivePath, hasZstd);
+    upload.archiveCreateMs = archiveCreateMs;
+    upload.toolProbe = tools;
+    const compression = compressionSamples(hasZstd ? zstdBin : null);
+    rmSync(archivePath, { force: true });
+    return { suite: "playwright", tools, structure, saves, upload, compression };
+}
+
+async function runPnpm(): Promise<any> {
+    runHelper(["warm"]);
+    const tools = probeTools();
+    const originalStats = analyzeTree(cachePath);
+    const copyPath = path.join(work, "cache-nlink1");
+    rmSync(copyPath, { recursive: true, force: true });
+    runShell(`cp -a ${shellQuote(cachePath)} ${shellQuote(copyPath)}`);
+    const copyStats = analyzeTree(copyPath);
+    const variants: VariantSpec[] = [
+        { label: "upstream", action: "upstream" },
+        { label: "fast-default", action: "fast" },
+        { label: "fast-nlink1", action: "fast", inputPath: copyPath },
+        { label: "fast-zstd-t0", action: "fast", env: { FAST_CACHE_ZSTD_THREADS: "0" } },
+        { label: "fast-native-no-encode", action: "fast", env: { FAST_CACHE_NATIVE_ENCODE: "0" } },
+        { label: "fast-js-walk", action: "fast", env: { FAST_CACHE_NATIVE_WALK: "0" } }
+    ];
+    const saves: any[] = [];
+    for (let round = 1; round <= rounds; round++) {
+        const ordered = round % 2 === 1 ? variants : [...variants].reverse();
+        for (const variant of ordered) saves.push(invokeSave(variant, round));
+    }
+    rmSync(copyPath, { recursive: true, force: true });
+    return { suite: "pnpm", tools, originalStats, copyStats, saves };
+}
+
+let failure: string | undefined;
+let payload: any;
+try {
+    if (suite === "playwright") payload = await runPlaywright();
+    else if (suite === "pnpm") payload = await runPnpm();
+    else throw new Error(`unknown DIAG_SUITE ${suite}`);
+} catch (error) {
+    failure = String((error as Error)?.stack || error);
+    console.error(failure);
+    process.exitCode = 1;
+} finally {
+    try {
+        cleanupPrefix();
+    } catch (error) {
+        console.error(`cleanup failed: ${error}`);
+    }
+    const host = existsSync(path.join(resultsDir, "host.json"))
+        ? JSON.parse(readFileSync(path.join(resultsDir, "host.json"), "utf8"))
+        : null;
+    const out = {
+        schema: 1,
+        suite,
+        ecosystem,
+        platform,
+        evalId,
+        runId,
+        runAttempt,
+        rounds,
+        host,
+        failure: failure || null,
+        finishedAt: new Date().toISOString(),
+        ...(payload || {})
+    };
+    writeFileSync(path.join(diagDir, "result.json"), JSON.stringify(out, null, 2) + "\n");
+    console.log(`wrote ${path.join(diagDir, "result.json")}`);
+}

@@ -5,7 +5,8 @@
 const { spawnSync } = require("node:child_process");
 const path = require("node:path");
 
-const result = spawnSync("bun", [path.join(__dirname, "run.ts"), ...process.argv.slice(2)], {
+const script = process.env.EVAL_SCRIPT || "run.ts";
+const result = spawnSync("bun", [path.join(__dirname, script), ...process.argv.slice(2)], {
     cwd: process.env.GITHUB_WORKSPACE || path.resolve(__dirname, "../.."),
     env: process.env,
     stdio: "inherit"

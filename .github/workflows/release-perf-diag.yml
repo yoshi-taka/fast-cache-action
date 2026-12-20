@@ -1,0 +1,232 @@
+name: Release performance diagnostics
+
+# Targeted diagnostics for the released v0.2.0 defeat conditions:
+# - Playwright macOS save: compression levels, block size/concurrency,
+#   upload-only on one fixed archive, large-file compression sampling.
+# - pnpm Linux arm64 save: store hardlink structure, native walker/encoder
+#   coverage, JS fallback comparison.
+# - Python macOS restore: independent-VM repeats of the alternating test.
+on:
+  workflow_dispatch:
+    inputs:
+      suites:
+        description: "Comma-separated suites (playwright,pnpm,python)"
+        required: false
+        default: "playwright,pnpm,python"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-perf-diag-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  playwright-macos:
+    if: contains(inputs.suites, 'playwright')
+    strategy:
+      fail-fast: false
+      matrix:
+        repeat: [0, 1]
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      ECOSYSTEM: playwright
+      PLATFORM: macos
+      DIAG_SUITE: playwright
+      EVAL_SCRIPT: diag.ts
+      DIAG_ROUNDS: "2"
+      EVAL_ID: diag-playwright-macos-${{ matrix.repeat }}
+      EVAL_FAST_REF: "yoshi-taka/fast-cache-action@v0.2.0"
+      EVAL_UPSTREAM_REF: "actions/cache@v6.1.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: yoshi-taka/fast-cache-action
+          ref: 1cc9a0a35249fea291c6589f10fa2e2d4ddbf926
+          path: .eval-actions/fast
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: actions/cache
+          ref: 55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+          path: .eval-actions/upstream
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Verify release distribution revisions
+        run: |
+          test "$(git -C .eval-actions/fast rev-parse HEAD)" = "1cc9a0a35249fea291c6589f10fa2e2d4ddbf926"
+          test "$(git -C .eval-actions/upstream rev-parse HEAD)" = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
+      - name: Run Playwright macOS save diagnostics
+        uses: ./bench/release-eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-playwright-macos-${{ matrix.repeat }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diag-results
+          if-no-files-found: ignore
+
+  pnpm-linux-arm64:
+    if: contains(inputs.suites, 'pnpm')
+    strategy:
+      fail-fast: false
+      matrix:
+        repeat: [0, 1]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      ECOSYSTEM: pnpm
+      PLATFORM: linux-arm64
+      DIAG_SUITE: pnpm
+      EVAL_SCRIPT: diag.ts
+      DIAG_ROUNDS: "2"
+      EVAL_ID: diag-pnpm-linux-arm64-${{ matrix.repeat }}
+      EVAL_FAST_REF: "yoshi-taka/fast-cache-action@v0.2.0"
+      EVAL_UPSTREAM_REF: "actions/cache@v6.1.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: yoshi-taka/fast-cache-action
+          ref: 1cc9a0a35249fea291c6589f10fa2e2d4ddbf926
+          path: .eval-actions/fast
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: actions/cache
+          ref: 55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+          path: .eval-actions/upstream
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install pnpm
+        run: npm install -g pnpm@12.29.0
+      - name: Verify release distribution revisions
+        run: |
+          test "$(git -C .eval-actions/fast rev-parse HEAD)" = "1cc9a0a35249fea291c6589f10fa2e2d4ddbf926"
+          test "$(git -C .eval-actions/upstream rev-parse HEAD)" = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
+      - name: Run pnpm Linux arm64 save diagnostics
+        uses: ./bench/release-eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-pnpm-linux-arm64-${{ matrix.repeat }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diag-results
+          if-no-files-found: ignore
+
+  python-macos-restore:
+    if: contains(inputs.suites, 'python')
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        repeat: [0, 1, 2, 3, 4, 5]
+    runs-on: macos-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      ECOSYSTEM: python
+      PLATFORM: macos
+      EVAL_ROUNDS: "2"
+      EVAL_ID: diag-python-macos-vm${{ matrix.repeat }}
+      EVAL_FAST_REF: "yoshi-taka/fast-cache-action@v0.2.0"
+      EVAL_UPSTREAM_REF: "actions/cache@v6.1.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: yoshi-taka/fast-cache-action
+          ref: 1cc9a0a35249fea291c6589f10fa2e2d4ddbf926
+          path: .eval-actions/fast
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: actions/cache
+          ref: 55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+          path: .eval-actions/upstream
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: python -m pip install --disable-pip-version-check uv
+      - name: Verify release distribution revisions
+        run: |
+          test "$(git -C .eval-actions/fast rev-parse HEAD)" = "1cc9a0a35249fea291c6589f10fa2e2d4ddbf926"
+          test "$(git -C .eval-actions/upstream rev-parse HEAD)" = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
+      - name: Run Python macOS restore diagnostics
+        uses: ./bench/release-eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-python-macos-${{ matrix.repeat }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/results
+          if-no-files-found: ignore
+
+  cleanup:
+    needs: [playwright-macos, pnpm-linux-arm64, python-macos-restore]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Delete leftover diagnostic caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          prefix="diag-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-"
+          ids=$(gh cache list --repo "$REPO" --limit 1000 --json id,key --jq ".[] | select(.key | startswith(\"$prefix\")) | .id" 2>/dev/null || true)
+          if [ -n "$ids" ]; then
+            for id in $ids; do gh cache delete --repo "$REPO" "$id" >/dev/null 2>&1 || true; done
+            echo "deleted leftover caches for $prefix"
+          fi
