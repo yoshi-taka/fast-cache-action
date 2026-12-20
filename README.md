@@ -131,12 +131,18 @@ matrix above:
   x64 Bun restores with 4+ CPUs), 4 on macOS and Windows, 256 KiB small-file
   threshold, 64 in-flight files, 128 MiB buffered budget, GC every 10,000
   files. Bun uses bounded ranged downloads on GitHub-hosted runners (16 on
-  Linux, 8 on macOS and Windows); Node uses one GET.
+  Linux, 8 on macOS and Windows); Node uses one GET. Independent deferred
+  hardlinks are resolved concurrently (default 32, opt-out via
+  `FAST_CACHE_HARDLINK_CONCURRENCY=1`) while duplicate targets and dependent
+  links stay ordered.
 - Save: zstd (external CLI when present, in-process fallback), level 3 on
   all platforms, 4 MiB v2 upload blocks with 8 in flight, 32 MiB v1 chunks,
   parallel fragments for large trees, native walker/tar encoding on Linux
   x64/arm64 Bun (including PAX and hardlinks), and native small-file writes
-  on Linux x64 Bun. The external zstd child uses one fewer thread than the
+  on Linux x64 Bun. A bounded size-weighted sample of file slices estimates
+  level-1/3 ratios and compression throughput and picks level/threads by
+  predicted streaming completion time (`FAST_CACHE_ADAPTIVE_COMPRESSION=0`
+  disables sampling). The external zstd child uses one fewer thread than the
   available CPUs on Linux and automatic threads (`-T0`) on macOS. Speculative
   shard preconnect is off (`FAST_CACHE_PRECONNECT_COUNT=0`); ordinary
   `fetch.preconnect` warm-up is on.
@@ -170,6 +176,9 @@ Lower-level tuning: `FAST_CACHE_WRITE_WORKERS`, `FAST_CACHE_GC_EVERY`,
 `FAST_CACHE_FAST_TAR`, `FAST_CACHE_UPLOAD_BLOCK_SIZE`,
 `FAST_CACHE_RANGE_BLOCK_BYTES`, `FAST_CACHE_RANGE_WINDOW_BYTES`,
 `FAST_CACHE_EXTRACT_CONCURRENCY`, `FAST_CACHE_MAX_BUFFERED_BYTES`,
+`FAST_CACHE_HARDLINK_CONCURRENCY`, `FAST_CACHE_ADAPTIVE_COMPRESSION`,
+`FAST_CACHE_ADAPTIVE_SCAN_LIMIT`, `FAST_CACHE_ADAPTIVE_SAMPLE_FILES`,
+`FAST_CACHE_ADAPTIVE_SAMPLE_BYTES`, `FAST_CACHE_ADAPTIVE_UPLOAD_MBPS`,
 `CACHE_UPLOAD_CHUNK_SIZE` and `CACHE_UPLOAD_CONCURRENCY`. They keep their
 built-in defaults unless set. `FAST_CACHE_ZSTD_THREADS=0` restores zstd auto
 thread selection.

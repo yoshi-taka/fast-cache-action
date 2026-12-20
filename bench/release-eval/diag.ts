@@ -206,8 +206,11 @@ function invokeRestore(label: string, round: number, key: string, extraEnv: Reco
         throw new Error(`${label} restore failed (${result.status}):\n${(result.stderr || "").slice(-2000)}`);
     }
     const outputText = readFileSync(output, "utf8");
-    if (!/^cache-hit=(?:true|<<[^\n]+\ntrue)/m.test(outputText)) {
-        throw new Error(`${label} restore did not report cache-hit=true`);
+    if (!/cache-hit(?:=|<<[^\n]+\n)true/m.test(outputText)) {
+        throw new Error(
+            `${label} restore did not report cache-hit=true (output=${JSON.stringify(outputText)}; ` +
+                `stdout=${JSON.stringify((result.stdout || "").slice(-1000))}; stderr=${JSON.stringify((result.stderr || "").slice(-1000))})`
+        );
     }
     const metrics = action === "fast" ? trimMetrics(readJsonl(metricsFile)) : null;
     return { label, action, round, key, ms, metrics };

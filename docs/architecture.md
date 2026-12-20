@@ -362,11 +362,17 @@ are low-risk to skip, but their saving is small compared with open/write/close.
   checks index references to identify live content. For these workloads,
   check whether the cache directory exists before restore and measure
   the install or build itself: a cache hit need not read every entry.
-- Save uses the `zstd` CLI when available (multi-threaded, level 3 on all
-  platforms; macOS uses automatic thread count `-T0` and Linux leaves one
-  core for producer/upload; `FAST_CACHE_ZSTD_LEVEL`/`FAST_CACHE_ZSTD_THREADS`
-  override level and threads), with Bun's `node:zlib` zstd stream as
-  fallback. Restore uses Bun's libzstd streaming decoder.
+- Save uses a bounded size-weighted sample of 128 KiB slices (largest files
+  plus an even spread over a bounded metadata scan) to compare zstd level 1
+  and 3 by estimated streaming completion `max(compress, upload)`; callers
+  can override level/threads explicitly or disable sampling with
+  `FAST_CACHE_ADAPTIVE_COMPRESSION=0`. The zstd CLI is used when available
+  (level 3; macOS uses automatic threads `-T0` and Linux leaves one core for
+  the producer; large-file-dominated samples may use all cores), with Bun's
+  `node:zlib` zstd stream as fallback. Restore uses Bun's libzstd streaming
+  decoder. Hardlinks are resolved after the data stream in concurrent
+  independent batches while preserving duplicate target order and path
+  boundary checks.
 - A full GC every 10,000 extracted files keeps RSS bounded on million-file
   trees; set `FAST_CACHE_GC_EVERY=0` to disable.
 - Optional sync paths:

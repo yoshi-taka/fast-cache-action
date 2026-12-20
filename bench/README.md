@@ -2343,7 +2343,9 @@ commits; no local clone or development-branch archive code is used).
 
 The follow-up diagnostics and v0.3 fixes for the Playwright macOS save and
 pnpm Linux arm64 save losses are in
-[bench/v0.3-perf-investigation.md](v0.3-perf-investigation.md).
+[bench/v0.3-perf-investigation.md](v0.3-perf-investigation.md), and the
+36-condition floor recalculation is in
+[bench/v0.3-floor-analysis.md](v0.3-floor-analysis.md).
 
 ## Reproducing on a runner
 
