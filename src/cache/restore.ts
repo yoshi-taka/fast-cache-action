@@ -23,7 +23,7 @@ import {
 } from "../archive/compression";
 import { TarExtractor } from "../archive/reader";
 import { allowedRootsForPatterns, workspacePath } from "../archive/paths";
-import { isSkippableMagic } from "../archive/framed";
+import { isFramedArchiveMagic, isOwnArchiveMagic } from "../archive/framed";
 import { feedFramedStream } from "../archive/framedRestore";
 import { detectCompressionMethod } from "./version";
 import {
@@ -505,7 +505,8 @@ export async function restoreCache(
             return entry.cacheKey;
         }
         const format = detectArchiveFormat(stream.first);
-        const framed = isSkippableMagic(stream.first);
+        const framed = isFramedArchiveMagic(stream.first);
+        const ownArchive = isOwnArchiveMagic(stream.first);
         const nativeBinary =
             process.env["FAST_CACHE_NATIVE_STREAM_BIN"] ??
             path.join(actionRoot(), "bin", `${process.platform}-${process.arch}`, "fast-cache-stream");
@@ -522,7 +523,7 @@ export async function restoreCache(
             core.info("Cache restored successfully (native streaming engine)");
             return entry.cacheKey;
         }
-        if (framed) {
+        if (ownArchive && process.env["FAST_CACHE_FAST_TAR"] !== "0") {
             extractor.setFastTar(true);
         }
         // The HTTP content length is free; no extra filesystem stats.

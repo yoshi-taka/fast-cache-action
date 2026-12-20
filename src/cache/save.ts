@@ -8,7 +8,7 @@ import { CacheFileSizeLimit, CompressionMethod } from "../constants";
 import { ValidationError } from "../errors";
 import * as metrics from "../metrics";
 import { createArchiveStream, nativeCompressionEnabled, type TarCreateStats } from "../archive/writer";
-import { createFramedArchiveStream } from "../archive/framed";
+import { createFramedArchiveStream, SINGLE_STREAM_MARKER } from "../archive/framed";
 import { resolvePaths, workspacePath } from "../archive/paths";
 import { compressIterable, createSaveCompressor } from "../archive/compression";
 import {
@@ -210,7 +210,7 @@ async function streamArchive(
     const nativeCompressed =
         method !== CompressionMethod.Gzip && nativeCompressionEnabled(archiveOptions);
     const framed = createFramedArchiveStream(archiveOptions, method);
-    const source: AsyncIterable<Uint8Array> = framed ?? (nativeCompressed
+    const rawSource: AsyncIterable<Uint8Array> = framed ?? (nativeCompressed
         ? createArchiveStream({ ...archiveOptions, compress: true })
         : compressIterable(
               createArchiveStream(archiveOptions),
@@ -218,6 +218,13 @@ async function streamArchive(
               bytes => metrics.addBytes("archive.uncompressed", bytes),
               createSaveCompressor
           ));
+    const source: AsyncIterable<Uint8Array> =
+        framed || method === CompressionMethod.Gzip
+            ? rawSource
+            : (async function* () {
+                  yield SINGLE_STREAM_MARKER;
+                  yield* rawSource;
+              })();
     metrics.start("save.upload");
     let uploaded = 0;
     try {

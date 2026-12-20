@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { saveCache } from "../src/cache/save";
 import { restoreCache } from "../src/cache/restore";
-import { isSkippableMagic } from "../src/archive/framed";
+import { isSkippableMagic, SINGLE_STREAM_MARKER } from "../src/archive/framed";
 import { captureEnv, cleanup, makeSampleTree, tempDir, treeManifest } from "./helpers";
 
 interface Entry {
@@ -211,6 +211,19 @@ test("v2 save and restore round-trip", async () => {
     const cacheId = await saveCache(["tree"], "v2-key");
     expect(cacheId).toBe(42);
     expect(entries.size).toBe(1);
+    const archive = entries.get("v2-key")!.data;
+    expect(Array.from(archive.subarray(0, 4))).toEqual(Array.from(SINGLE_STREAM_MARKER.subarray(0, 4)));
+    if (Bun.which("zstd")) {
+        // The leading marker is a standard skippable frame: normal zstd
+        // decoders must still read the archive.
+        const temp = await tempDir();
+        const file = path.join(temp, "cache.tzst");
+        await writeFile(file, archive);
+        const decoded = Bun.spawnSync(["zstd", "-d", "-c", file]);
+        expect(decoded.exitCode).toBe(0);
+        expect(decoded.stdout.byteLength).toBeGreaterThan(0);
+        await cleanup(temp);
+    }
 
     const restoreRoot = await tempDir();
     process.env["GITHUB_WORKSPACE"] = restoreRoot;

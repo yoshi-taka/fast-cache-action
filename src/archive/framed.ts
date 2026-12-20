@@ -52,7 +52,7 @@ function encodeSkippableJson(value: object): Buffer {
     return encodeSkippableFrame(Buffer.from(JSON.stringify(value), "utf8"));
 }
 
-/** True when the first bytes start a zstd skippable frame (our framed format). */
+/** True when the first bytes start a zstd skippable frame. */
 export function isSkippableMagic(prefix: Uint8Array): boolean {
     return (
         prefix.byteLength >= 4 &&
@@ -61,6 +61,35 @@ export function isSkippableMagic(prefix: Uint8Array): boolean {
         prefix[1] === 0x2a &&
         prefix[2] === 0x4d &&
         prefix[3] === 0x18
+    );
+}
+
+/**
+ * Our own zstd archives start with a skippable marker: 0x50 for the framed
+ * format and 0x51 for a single concatenated stream. Recognizing it lets the
+ * restore use the fast tar parser, which skips checksums and GNU-only types
+ * our writer never emits. A zero-length payload keeps the prefix at 8 bytes.
+ */
+export const SINGLE_STREAM_MARKER = new Uint8Array([0x51, 0x2a, 0x4d, 0x18, 0, 0, 0, 0]);
+
+export function isFramedArchiveMagic(prefix: Uint8Array): boolean {
+    return (
+        prefix.byteLength >= 4 &&
+        prefix[0] === 0x50 &&
+        prefix[1] === 0x2a &&
+        prefix[2] === 0x4d &&
+        prefix[3] === 0x18
+    );
+}
+
+export function isOwnArchiveMagic(prefix: Uint8Array): boolean {
+    return (
+        isFramedArchiveMagic(prefix) ||
+        (prefix.byteLength >= 4 &&
+            prefix[0] === 0x51 &&
+            prefix[1] === 0x2a &&
+            prefix[2] === 0x4d &&
+            prefix[3] === 0x18)
     );
 }
 
