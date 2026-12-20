@@ -1,0 +1,47 @@
+name: Preconnect overhead diagnostic
+
+# Temporary push-triggered probe overhead check. Remove after collecting data.
+on: push
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  overhead:
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        repeat: [1, 2, 3]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Build fixture
+        run: |
+          bun -e '
+            const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
+            const root = process.argv[1];
+            fs.mkdirSync(root, { recursive: true });
+            for (let i = 0; i < 220; i++) {
+              const blocks = [];
+              for (let j = 0; j < 64; j++) blocks.push(crypto.createHash("sha256").update(String(i) + ":" + String(j)).digest());
+              fs.writeFileSync(path.join(root, "f" + String(i).padStart(3, "0") + ".bin"), Buffer.concat(blocks));
+            }
+          ' "$RUNNER_TEMP/fixture"
+      - name: Measure probe overhead
+        uses: ./.github/actions/preoff-ab
+        with:
+          fixture: ${{ runner.temp }}/fixture
+          key_prefix: preoff-${{ github.run_id }}-${{ matrix.os }}-${{ matrix.repeat }}
+          rounds: "6"
