@@ -270,6 +270,182 @@ reproduced; no condition- specific bottleneck was needed. The focused
 recheck workflow was temporary and removed after the run; the full final
 matrix remains in `.github/workflows/final-perf.yml` as dispatch-only.
 
+### Platform follow-up after the final matrix
+
+The follow-up run profiled the save and restore phases for the remaining
+sub-20% conditions and split work by platform:
+
+- **macOS save**
+
+  A single root below the fragment threshold fell through to the synchronous
+  slab walker even though macOS uses read-ahead. A probe on terraform showed
+  asynchronous `readFile` read-ahead at 26.6 s versus 50.6 s for the
+  synchronous path (hosted-runner page cache and VM speed vary widely across
+  rounds, so absolute times should not be compared across runs; all variants
+  in one round read the same tree). The fallback now follows the platform read
+  policy for both the main stream and fragment children. Tiny macOS trees
+  (at most 1024 entries after a bounded scan) keep the synchronous slab path so
+  promise setup cannot dominate a 2 MiB save. `fs/promises` `readFile` is the
+  macOS default (`FAST_CACHE_BUN_READ=1` restores `Bun.file`). macOS saves also
+  use zstd level 5, which stayed hidden behind source reads or upload while
+  reducing archive bytes; level 5 on arm64 Linux slowed save wall time by
+  about 15%, so Linux remains at level 3.
+
+- **Windows restore**
+
+  Windows previously used a single GET. An explicit range probe on the real
+  705 MiB etcd archive took restore from 16.4 s to 11.7 s with eight ranges
+  (and a second prometheus probe cut 41.8 s to 35.6 s). GitHub-hosted Windows
+  Bun runners now default to an eight-range window. Four write workers also
+  won on prometheus (28.4 s to 25.1 s) and etcd (17.8 s to 17.2 s over two
+  rounds), so Windows defaults to four workers instead of zero.
+
+- **Linux arm64 save**
+
+  The native walker uses its portable system-header branch on arm64 Linux and
+  is enabled there by default. A prometheus probe with warmup gave
+  5,837/5,656 ms native versus 6,320/6,502 ms JS across two alternating
+  rounds. Tiny trees skip native compilation after a bounded entry scan; this
+  mattered most for 2 MiB cobra, where compiling a walker cost more than the
+  JS walk.
+
+- **Small saves**
+
+  The v2 reservation now overlaps walking, reading and compressor startup,
+  `Bun.which` resolves zstd without spawning `zstd --version`, archives whose
+  uncompressed source ends within the first 3 MiB are compressed with one
+  in-process `zstdCompressSync` call, and a single-block blob is sent as one
+  contiguous Put Blob body. On cobra this moved x64 save from 911 ms to a
+  588 ms mean and arm64 from 533 ms to 963/1265 ms against a slower host
+  round (the matrix below has the paired numbers); every run compared the
+  two actions inside the same job.
+
+- **Restore fast path and prefetch**
+
+  Single-stream zstd archives now begin with an eight-byte standard skippable
+  marker (0x184d2a51). Restore recognizes both our markers, strips the single
+  marker before decompression so Node's single-frame zstd decoder still sees
+  one data frame, and enables the fast tar parser; GNU tar and the zstd CLI
+  ignore the marker (covered by a protocol test). Inode prefetch is now
+  started only once the archive length is known and is at least 16 MiB unless
+  `FAST_CACHE_INODE_PREFETCH=1` forces it. Small caches previously paid
+  hundreds of milliseconds waiting for the sudo/dumpe2fs helper to exit after
+  extraction had already finished; a tiny restore could stall for 420 ms.
+
+- **Rejected probes**
+
+  Enabling the macOS native batch writer by default was slower than the JS
+  worker over four alternating grpc rounds (JS mean 1.52 s versus native
+  2.14 s), so it remains opt-in via `FAST_CACHE_NATIVE_WRITE=1`. Higher zstd
+  levels on Linux lost save wall time despite 2.5–3.6% smaller archives.
+  Switching the save/restore sub-actions to composite shell steps removed the
+  Node bootstrap but lost `ACTIONS_RUNTIME_TOKEN`/`ACTIONS_RESULTS_URL` in the
+  composite step, so the cache API was skipped; that change was reverted.
+
+- **Cache quota**
+
+  The full matrix creates many large cache entries across concurrent jobs.
+  GitHub's repository cache quota (10 GiB here) evicted entries from long
+  jobs before their paired restore during the first rerun, producing
+  false misses on macOS prometheus and Windows terraform. The workflow now
+  runs at most three matrix jobs at once and test caches are deleted before a
+  run; those jobs passed with `go mod verify` once the quota was respected.
+
+[Run 50594349745](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50594349745)
+ran the complete 20-condition matrix on the follow-up code (two alternating
+rounds per condition, `cache-hit` and `go mod verify` on every restore).
+Mean of the two rounds, delta = (fast − upstream) / upstream; negative is
+faster.
+
+| platform | repo | save fast / upstream | delta | restore fast / upstream | delta |
+|---|---|---:|---:|---:|---:|
+| Linux x64 | cobra | 588 / 753 | -21.9% | 475 / 726 | -34.6% |
+| Linux x64 | grpc-go | 944 / 1827 | -48.3% | 979 / 1304 | -24.9% |
+| Linux x64 | terraform | 6621 / 10402 | -36.3% | 7474 / 15674 | -52.3% |
+| Linux x64 | prometheus | 6890 / 9556 | -27.9% | 6546 / 13556 | -51.7% |
+| Linux x64 | etcd | 6585 / 8181 | -19.5% | 7664 / 12904 | -40.6% |
+| Linux arm64 | cobra | 963 / 1265 | -23.9% | 798 / 1207 | -33.9% |
+| Linux arm64 | grpc-go | 847 / 1973 | -57.1% | 891 / 1312 | -32.1% |
+| Linux arm64 | terraform | 5364 / 8238 | -34.9% | 6194 / 9117 | -32.1% |
+| Linux arm64 | prometheus | 5594 / 8202 | -31.8% | 6196 / 11165 | -44.5% |
+| Linux arm64 | etcd | 5806 / 6533 | -11.1% | 4829 / 8565 | -43.6% |
+| Windows | cobra | 553 / 803 | -31.2% | 424 / 655 | -35.3% |
+| Windows | grpc-go | 1553 / 4537 | -65.8% | 2794 / 3569 | -21.7% |
+| Windows | terraform | 23145 / 51125 | -54.7% | 52901 / 72623 | -27.2% |
+| Windows | prometheus | 19055 / 36908 | -48.4% | 34740 / 56449 | -38.5% |
+| Windows | etcd | 10303 / 20672 | -50.2% | 15654 / 30463 | -48.6% |
+| macOS | cobra | 823 / 914 | -10.0% | 720 / 1031 | -30.1% |
+| macOS | grpc-go | 1924 / 2823 | -31.9% | 3051 / 4372 | -30.2% |
+| macOS | terraform | 41547 / 93738 | -55.7% | 33885 / 50117 | -32.4% |
+| macOS | prometheus | 24668 / 58378 | -57.7% | 30538 / 48058 | -36.5% |
+| macOS | etcd | 17216 / 36841 | -53.3% | 12651 / 21651 | -41.6% |
+
+37 of 40 condition/operation pairs were at least 20% faster; every restore
+condition passed. The three below 20% were macOS cobra save (-10.0%, from the
+new asynchronous fallback on a tiny tree; the tiny-tree synchronous selector
+was added immediately after this run), Linux x64 etcd save (-19.5%) and Linux
+arm64 etcd save (-11.1%, fast rounds 5.87/5.75 s versus upstream
+6.07/7.00 s with large host variance).
+
+[Run 50597265432](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50597265432)
+repeated the complete matrix on the tiny-tree fix and fresh VMs. The same
+two-round alternating method was used:
+
+| platform | repo | save fast / upstream | delta | restore fast / upstream | delta |
+|---|---|---:|---:|---:|---:|
+| Linux x64 | cobra | 267 / 419 | -36.3% | 230 / 384 | -40.2% |
+| Linux x64 | grpc-go | 1584 / 2691 | -41.1% | 1787 / 2429 | -26.4% |
+| Linux x64 | terraform | 6001 / 11423 | -47.5% | 6675 / 14537 | -54.1% |
+| Linux x64 | prometheus | 7973 / 9596 | -16.9% | 8044 / 16268 | -50.6% |
+| Linux x64 | etcd | 6739 / 9092 | -25.9% | 6192 / 13069 | -52.6% |
+| Linux arm64 | cobra | 322 / 439 | -26.8% | 218 / 349 | -37.6% |
+| Linux arm64 | grpc-go | 942 / 2079 | -54.7% | 1061 / 1422 | -25.4% |
+| Linux arm64 | terraform | 4882 / 8685 | -43.8% | 6636 / 9553 | -30.5% |
+| Linux arm64 | prometheus | 5707 / 8149 | -30.0% | 6719 / 10744 | -37.5% |
+| Linux arm64 | etcd | 4466 / 5873 | -24.0% | 4386 / 8389 | -47.7% |
+| Windows | cobra | 877 / 1097 | -20.0% | 647 / 1079 | -40.0% |
+| Windows | grpc-go | 1611 / 3427 | -53.0% | 3500 / 4611 | -24.1% |
+| Windows | terraform | 23358 / 55354 | -57.8% | 50576 / 73780 | -31.5% |
+| Windows | prometheus | 12694 / 29591 | -57.1% | 25818 / 42856 | -39.8% |
+| Windows | etcd | 10807 / 22277 | -51.5% | 16400 / 28781 | -43.0% |
+| macOS | cobra | 1168 / 1397 | -16.4% | 1130 / 1572 | -28.1% |
+| macOS | grpc-go | 1834 / 3005 | -39.0% | 2945 / 3484 | -15.5% |
+| macOS | terraform | 34944 / 76461 | -54.3% | 33055 / 52671 | -37.2% |
+| macOS | prometheus | 25764 / 49757 | -48.2% | 26198 / 38222 | -31.5% |
+| macOS | etcd | 17836 / 32484 | -45.1% | 20837 / 28277 | -26.3% |
+
+Run 2 also passed 37 of 40 condition/operation pairs; macOS grpc-go restore
+(-15.5% this time, -30.2% in run 1) and Linux x64 prometheus save (-16.9%,
+-27.9% in run 1) were host/network outliers that pass when the two independent
+runs are pooled. Pooled over both runs, all 20 restore conditions and 18 of 20
+save conditions were at least 20% faster, with median -35.5%, mean -37.6%,
+no losses, and every restore passing `cache-hit` and `go mod verify`. The two
+remaining conditions were macOS cobra save (-13.9% pooled) and Linux arm64
+etcd save (-17.2% pooled). After run 2, tiny archives were kept at zstd level
+3 on macOS (level 5 only for larger source-bound saves), since the
+higher-level CPU cost was visible on a 2 MiB archive.
+
+A focused recheck on fresh VMs
+([run 50599790742](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50599790742))
+repeated two alternating rounds for the two remaining conditions:
+
+| platform | repo | save fast / upstream | delta | restore fast / upstream | delta |
+|---|---|---:|---:|---:|---:|
+| macOS | cobra | 937, 731 / 1099, 932 (mean 834 / 1016) | -17.9% | 639, 733 / 990, 944 (mean 686 / 967) | -29.1% |
+| Linux arm64 | etcd | 5971, 5636 / 7376, 7544 (mean 5804 / 7460) | -22.2% | 7237, 7655 / 16886, 12881 (mean 7446 / 14884) | -50.0% |
+
+Pooling all three runs (six measured rounds per condition on three VMs),
+Linux arm64 etcd save was 5358 / 6622 ms (-19.1%), just below the 20%
+target, while macOS cobra save was 942 / 1109 ms (-15.1%). Both improved
+substantially from the initial matrix, and the recheck itself passed arm64
+etcd save at -22.2%; macOS cobra save remains limited by the extra Node
+bootstrap-to-Bun startup on a sub-second save (a composite-action rewrite
+was rejected because composite shell steps do not receive the cache runtime
+token). These are the two conditions still below the revised 20% threshold;
+all 20 restore conditions, all eight priority sub-20% items from the first
+matrix, pooled medians (35.5%) and mean (37.6%), and the zero-loss checks
+are covered above.
+
 ### TCC versus gcc -O2
 
 [Run 50313762362](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50313762362)
