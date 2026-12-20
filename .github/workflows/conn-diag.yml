@@ -1,12 +1,7 @@
 name: Connection diagnostic
 
 # Temporary push-triggered research workflow. Remove after collecting data.
-on:
-  push:
-    branches: [walk-ab]
-    paths:
-      - .github/workflows/conn-diag.yml
-      - bench/conn-diag.ts
+on: push
 
 permissions:
   contents: read
