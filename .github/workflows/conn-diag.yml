@@ -31,4 +31,6 @@ jobs:
         with:
           bun-version-file: .bun-version
       - name: Run connection diagnostic
-        run: bun bench/conn-diag.ts ${{ matrix.mode }}
+        uses: ./.github/actions/conn-diag
+        with:
+          mode: ${{ matrix.mode }}
