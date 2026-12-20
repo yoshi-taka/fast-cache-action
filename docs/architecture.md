@@ -126,10 +126,14 @@ with `openat`, metadata taken from the opened descriptor (`fstat`) or
 `fstatat` for links, and packed records handed to JS in 256 KiB batches.
 Children are sorted by JS UTF-16 string order so the archive is identical to
 the JS walk, which remains the fallback on other hosts and when
-`FAST_CACHE_NATIVE_WALK=0` is set. The native encoder can also write the
+`FAST_CACHE_NATIVE_WALK=0` is set. On Linux x64 and arm64 the directory reader
+uses direct `getdents64` syscalls (`linux_dirent64` is shared by both ABIs);
+other POSIX hosts use `readdir`. The native encoder can also write the
 ustar header and stream the payload straight into the output buffer; entries
 that need PAX records or hardlink identity stay on the JS encoder, and both
-kinds are interleaved in archive order. On macOS and Windows a single root
+kinds are interleaved in archive order. The portable tar-header checksum uses
+a 64-bit SWAR byte sum rather than a scalar byte loop, which matters under
+TinyCC on arm64 where the encoder itself runs unoptimised. On macOS and Windows a single root
 without fragment planning uses async read-ahead (`fs/promises` `readFile` on
 macOS, `Bun.file` on Windows by default) instead of synchronous slab reads;
 macOS trees of at most 1024 entries keep the synchronous slab path after a
@@ -145,11 +149,21 @@ headers so directory mtimes match GNU tar.
 Compression and upload overlap. The v2 reservation starts before archive
 production and is awaited only when the first compressed chunk is ready, so
 walking, reading and compressor startup overlap the CreateCacheEntry round
-trip. If the uncompressed source ends within the first 3 MiB, the archive is
-compressed in-process in one call instead of spawning a zstd child; larger
-archives hand the buffered bytes to the streaming compressor. A tiny archive
-whose whole body fits in one blob block is sent as one contiguous Put Blob
-body. v2 uploads blocks while frames are still being generated; v1 uses
+trip. For single-stream zstd archives the 8-byte skippable marker is yielded
+after pulling the first compressed chunk, so producing the archive cannot
+serialize behind the reservation. The parallel-fragment plan is computed once
+per save and shared by the framed and single-stream paths. If the uncompressed
+source ends within the first 3 MiB, the archive is compressed in-process in
+one call instead of spawning a zstd child; larger archives hand the buffered
+bytes to the streaming compressor. The external zstd child defaults to one
+fewer than the available CPU count when at least three CPUs are present
+(`-T0` auto remains available through `FAST_CACHE_ZSTD_THREADS=0`) so the
+producer keeps a core; higher levels on tiny archives did not improve real
+service saves. Where Bun provides `fetch.preconnect`, the cache-service URL is
+warmed as the bundle evaluates and the signed upload URL is warmed when the
+upload sink is constructed; `FAST_CACHE_PRECONNECT=0` disables both. A tiny
+archive whose whole body fits in one blob block is sent as one contiguous Put
+Blob body. v2 uploads blocks while frames are still being generated; v1 uses
 ranged PATCH requests. The archive size is not needed until finalize/commit.
 
 ## Compatibility
@@ -315,12 +329,21 @@ are low-risk to skip, but their saving is small compared with open/write/close.
 
 ## Distribution
 
-`action.yml` uses a tiny Node bootstrap (`dist/*/index.js`). The bootstrap
-prefers, in order:
+`action.yml` uses a tiny CommonJS Node bootstrap (`dist/<mode>/index.js`, with
+a generated local `package.json` marking that wrapper directory as CommonJS).
+It prefers, in order:
 
 1. `bin/<platform>-<arch>/fast-cache` — standalone `bun build --compile` binary
-2. `dist/bun/index.js` — Bun bundle (no install needed when Bun is present)
-3. `dist/node/index.js` — Node 24 fallback using the same streaming code
+2. `dist/bun/{save,restore}.js` — per-mode Bun bundle
+3. `dist/node/{save,restore}.js` — Node 24 fallback using the same streaming code
+
+On POSIX the bootstrap replaces itself with the selected runtime through
+`process.execve` when available (falling back to `spawn`) and resolves `bun`
+from `PATH` without spawning a probe process. Save and restore have separate
+tree-shaken bundles so a save does not load the restore parser/download graph
+and vice versa; `dist/bun/index.js` and `dist/node/index.js` remain the full
+CLI bundles used by direct entry points, benchmarks and the native binary
+build.
 
 `bun run build` creates the bundles and bootstraps. `bun run build:native`
 adds a binary for the host; `bun run scripts/build.ts --native --all`
@@ -350,10 +373,12 @@ faster. AOT is not enabled for the pinned 1.5.0 artifacts.
 - Sparse-file tar entries are not reconstructed.
 - Linux, macOS and Windows are validated against the real cache service in
   both directions (upstream save → this restore, this save → upstream restore).
-- On Linux, save's directory walk is native on x64 Bun hosts, but file reads,
-  tar encoding and compression still run in JavaScript; syscall throughput
-  remains the limit when the page cache is warm. Extraction uses parallel
-  workers and a smaller archive, but raw syscall throughput is close to GNU
-  tar on ext4/overlayfs.
+- On Linux x64 and arm64 Bun hosts, save's directory walk and plain/PAX tar
+  encoding are native; compression uses the external zstd child (E1 in-process
+  compression remains opt-in). Real-service arm64 saves of large Go module
+  caches are often upload-bound: the shared cache-service request path plus
+  upload bandwidth dominate wall time once the native producer and zstd are
+  overlapped. Extraction uses parallel workers and a smaller archive, but raw
+  syscall throughput is close to GNU tar on ext4/overlayfs.
 - The archive size is smaller than upstream because upstream emits a PAX header
   per entry; this is valid but not byte-identical.

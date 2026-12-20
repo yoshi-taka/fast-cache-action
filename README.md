@@ -116,6 +116,7 @@ to disable.
 | `FAST_CACHE_NOATIME` | On Linux, applies `chattr +A` to new literal cache directories, so reads in the next step do not update access times. Default on for GitHub-hosted Linux runners; `1` forces it, `0` disables it. No mount or root access is needed. It does not speed up restore itself and is not for caches that use atime for eviction. |
 | `FAST_CACHE_INODE_PREFETCH` | On GitHub-hosted Linux x64 runners with Bun, runs a bundled helper through non-interactive sudo. It advises the kernel to prefetch up to 112 MiB of ext4 inode tables read-only. Default on there for archives of at least 16 MiB; smaller archives skip the helper startup. `0` disables it and `1` forces it. It can increase disk traffic and page-cache use; restore continues if it is unavailable. |
 | `FAST_CACHE_METRICS_FILE` | Write phase metrics to the given file. `FAST_CACHE_METRICS=1` or `RUNNER_DEBUG` also enables metrics output. |
+| `FAST_CACHE_PRECONNECT` | Set to `0` to disable optional Bun `fetch.preconnect` warm-up for the cache-service URL and signed upload URL. Preconnect is best-effort and has no effect where the runtime lacks it or on Windows. |
 
 `FAST_CACHE_WRITE_WORKERS`, `FAST_CACHE_GC_EVERY`, `FAST_CACHE_PARALLEL_SAVE`,
 `FAST_CACHE_PARALLEL_MIN_CHILDREN`, `FAST_CACHE_SYNC_READ`,
@@ -124,7 +125,10 @@ to disable.
 `FAST_CACHE_ZSTD_LEVEL`, `FAST_CACHE_ZSTD_JOB_SIZE`,
 `FAST_CACHE_SYNC_EXTRACT_LIMIT` and `FAST_CACHE_SOCKET_TIMEOUT_MS` expose
 lower-level tuning and keep their built-in defaults unless set (save zstd
-defaults to level 5 on macOS and level 3 elsewhere). `FAST_CACHE_BUN_READ=0` uses `fs/promises`
+defaults to level 5 for larger macOS saves and level 3 for tiny archives on
+all platforms; the external zstd child uses one fewer than the available CPU
+count when at least three CPUs are present, leaving a core for the producer,
+and `FAST_CACHE_ZSTD_THREADS=0` restores zstd auto). `FAST_CACHE_BUN_READ=0` uses `fs/promises`
 `readFile` read-ahead on save instead of `Bun.file` (macOS uses `readFile` by
 default; `1` restores `Bun.file`). `FAST_CACHE_FAST_TAR=0` disables the fast
 tar parser for archives written by this action.

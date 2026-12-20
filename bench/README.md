@@ -446,6 +446,146 @@ all 20 restore conditions, all eight priority sub-20% items from the first
 matrix, pooled medians (35.5%) and mean (37.6%), and the zero-loss checks
 are covered above.
 
+### Small-cache startup and Linux arm64 follow-up
+
+The remaining sub-20% conditions from the previous matrix were profiled on
+both platforms before changing defaults. Temporary diagnostic workflows on
+`walk-ab` ([run 50603402635](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50603402635),
+[50604324144](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50604324144),
+[50604701828](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50604701828),
+[50605315923](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50605315923),
+[50605532955](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50605532955))
+collected save/restore metrics and local-mock timings; the workflows were
+deleted after the measurements.
+
+- **Where macOS cobra save time goes**
+
+  Metrics on a slow macOS runner (`50605315923`, including about 25 ms of
+  metric-file overhead) measured a 1028 ms save: lifecycle/setup/resolve
+  4.7 ms, reserve 236 ms, upload+archive 876 ms, finalize 143 ms. The tar walk
+  itself was 11 ms; the 664 KB single-block upload was 641 ms. Stamps showed
+  Node startup 25 ms, `execve` to Bun 6 ms, Bun startup plus bundle
+  evaluation to `runMain` 23 ms, plus the runner's ~67 ms gap between the
+  previous step and the action process. Most of the remaining wall time is
+  the three shared cache-service requests and upload bandwidth, not archive
+  work.
+
+  Changes kept:
+
+  - Per-mode, tree-shaken bundles: save 144 KB and restore 87 KB instead of
+    the 219 KB combined bundle. A self-contained CommonJS wrapper replaces
+    the ESM loader hop and `execve`s Bun (or Node) on POSIX, falling back to
+    `spawn` where unavailable; the redirect is best-effort and keeps the
+    same binary -> Bun -> Node fallback order.
+  - Single-stream archives now pull the first compressed chunk *before*
+    yielding the 8-byte skippable marker. Previously the marker was yielded
+    first, so waiting for the v2 reservation serialized all archive work
+    behind the `CreateCacheEntry` round trip (about 20-70 ms on slow
+    networks). Framed children already start before the parent marker.
+  - The parallel-fragment plan is computed once per save and shared by the
+    framed and single-stream paths; tiny roots skip the CPU-count probe.
+  - Tiny-archive levels were sampled on the real service: level 6 reduced the
+    archive from 664 KB to 620 KB (-6.7%) but mean save was 1200 vs 1163 ms;
+    level 5 was neutral (1102 vs 1102 ms on six alternating samples each).
+    Level 3 remains the default. `fetch.preconnect` for the cache service
+    and signed upload URL is best-effort; the CLI preconnect probe was
+    neutral (mean 1217 vs 1211 ms on four samples each).
+
+  Clean paired runs without metrics (4-6 alternating samples per variant)
+  measured macOS cobra save at -21.8%, -24.4% and -20.3% versus upstream
+  (pooled fast mean 1152 ms vs 1483 ms, -22.3%). The final matrix below added
+  one slow-network sample (-17.2%) and the focused recheck measured -27.1%.
+
+- **Linux arm64 etcd save**
+
+  The etcd module cache has 88,922 entries (70,531 files, 2.04 GB
+  uncompressed); the native walker and native encoder handle 100% of entries
+  (42,375 PAX headers, zero fallback). Local-mock saves removed the cache
+  service and upload latency from the comparison: default 2.83 s vs JS walk
+  3.76-4.03 s, JS encode 3.61 s, and single-threaded zstd 5.47-5.67 s.
+  Enabling native compression (E1) stayed around the same or slower wall
+  time and remains opt-in. Earlier real-service differences of 4.5-6.0 s
+  therefore tracked upload bandwidth and VM speed, not a native-encoder
+  regression; a same-VM run where upstream itself dropped to 6.0 s made the
+  delta look like -4%.
+
+  Changes kept:
+
+  - Linux arm64 uses the same direct `getdents64` syscall path as x64
+    instead of `dup` + `fdopendir` + `readdir`; per-walk `getdentsNs` fell
+    from 102 ms to about 45 ms (calls doubled because the explicit EOF read
+    is now counted).
+  - The portable tar-header checksum uses a 64-bit SWAR byte sum. Compiler
+    A/B on the etcd tree measured TCC 774 ms versus `gcc -O2` 584 ms
+    (1.32x), with `encodeNs` 148 ms vs 13.8 ms; the SWAR path reduced TCC
+    `encodeNs` from 190 ms to 111-128 ms in real/local runs. Compiling with
+    the system compiler at runtime was rejected because the compile alone
+    took 0.58 s.
+  - The external zstd child now defaults to one fewer than the available CPU
+    count when at least three CPUs exist (three workers on the four-vCPU
+    arm64 runner; `FAST_CACHE_ZSTD_THREADS=0` restores zstd auto). On the
+    local mock with four vCPUs, three threads ran in 1.867 s both rounds,
+    while auto/T2 averaged about 2.0 s; level 1 was faster (1.764-1.768 s)
+    but raised the archive from 704 MB to 777 MB (+10%), and level 2 was
+    1.85-2.04 s (+4.8% bytes), so both remain opt-in. Real-service
+    compression still uses the same zstd 1.6.0 `-3 -T3` path on arm64; once
+    producer and compressor are overlapped, the remaining wall time is
+    largely the shared cache-service upload/network path (upstream itself
+    reported about 1 MB/s on the slow macOS host and roughly 200 MB/s on the
+    fast 4-vCPU arm64 host).
+
+  The focused clean paired run (`50604701828`) measured arm64 etcd save at
+  5598 vs 7331 ms (-23.6%, three alternating rounds, every restore verified
+  with `go mod verify`).
+
+- **Final matrix after these changes**
+
+  [Run 50605740185](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50605740185)
+  repeated the full 20-condition matrix on commit `0e2dee6` with two
+  alternating rounds per condition and `cache-hit` + `go mod verify` on every
+  restore.
+
+| platform | repo | cache MiB | save fast / upstream | delta | restore fast / upstream | delta |
+|---|---|---:|---:|---:|---:|---:|
+| Linux x64 | cobra | 2 | 1022 / 1280 | -20.2% | 906 / 1305 | -30.6% |
+| Linux x64 | grpc-go | 168 | 1085 / 1829 | -40.7% | 1099 / 1534 | -28.4% |
+| Linux x64 | terraform | 1757 | 6386 / 12924 | -50.6% | 8161 / 12738 | -35.9% |
+| Linux x64 | prometheus | 2405 | 5460 / 8328 | -34.4% | 6194 / 11916 | -48.0% |
+| Linux x64 | etcd | 1949 | 4565 / 6210 | -26.5% | 4757 / 9588 | -50.4% |
+| Linux arm64 | cobra | 2 | 1010 / 1260 | -19.9% | 916 / 1266 | -27.6% |
+| Linux arm64 | grpc-go | 168 | 2008 / 2580 | -22.2% | 1840 / 1914 | -3.8% |
+| Linux arm64 | terraform | 1757 | 4395 / 8891 | -50.6% | 6332 / 8655 | -26.8% |
+| Linux arm64 | prometheus | 2405 | 5726 / 8459 | -32.3% | 6920 / 11494 | -39.8% |
+| Linux arm64 | etcd | 1949 | 3854 / 6265 | -38.5% | 4181 / 7784 | -46.3% |
+| Windows | cobra | 2 | 470 / 688 | -31.6% | 326 / 594 | -45.1% |
+| Windows | grpc-go | 168 | 1486 / 3475 | -57.3% | 3068 / 4590 | -33.2% |
+| Windows | terraform | 1757 | 12058 / 38240 | -68.5% | 31084 / 43444 | -28.5% |
+| Windows | prometheus | 2405 | 16560 / 35491 | -53.3% | 32462 / 50042 | -35.1% |
+| Windows | etcd | 1949 | 12000 / 23953 | -49.9% | 20672 / 32919 | -37.2% |
+| macOS | cobra | 2 | 1237 / 1494 | -17.2% | 1191 / 1657 | -28.1% |
+| macOS | grpc-go | 168 | 2024 / 3469 | -41.7% | 3403 / 5027 | -32.3% |
+| macOS | terraform | 1757 | 43018 / 110012 | -60.9% | 31912 / 55427 | -42.4% |
+| macOS | prometheus | 2405 | 25820 / 52374 | -50.7% | 26806 / 40782 | -34.3% |
+| macOS | etcd | 1949 | 16920 / 33225 | -49.1% | 13792 / 26416 | -47.8% |
+
+  All 40 condition/operation pairs were faster (zero losses); save median
+  -41.2% / mean -40.8%, restore median -34.7% / mean -35.1%. Save was >=20%
+  on 18 of 20 conditions and restore on 19 of 20. The exceptions were macOS
+  cobra save (-17.2%), arm64 cobra save (-19.9%) and arm64 grpc-go restore
+  (-3.8%, a slow-network host whose upstream restore also fell from its usual
+  1.2-1.6 s to 1.9-2.1 s).
+
+  A focused four-round alternating recheck on fresh VMs
+  ([run 50608949636](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50608949636))
+  for those three conditions passed every check with `go mod verify`:
+  macOS cobra save 391 / 537 ms (-27.1%) and restore 338 / 501 ms (-32.5%);
+  arm64 cobra save 429 / 650 ms (-33.9%) and restore 366 / 588 ms (-37.8%);
+  arm64 grpc-go save 1369 / 2291 ms (-40.3%) and restore 1307 / 1757 ms
+  (-25.6%). This confirms the two small-cache saves and the arm64 grpc-go
+  restore are above 20% on a fresh VM; on very slow macOS URL latency the
+  shared reserve/upload/finalize round trips set a floor near 20% regardless
+  of our startup/archive cost.
+
 ### TCC versus gcc -O2
 
 [Run 50313762362](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50313762362)
