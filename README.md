@@ -112,7 +112,7 @@ to disable.
 
 | Variable | Effect |
 | --- | --- |
-| `FAST_CACHE_DOWNLOAD_CONCURRENCY` | `2`, `4` or `8` requests HTTP byte ranges for HTTPS Azure Blob cache URLs on Linux with Bun. On GitHub-hosted Linux runners the default is `4`; `1` disables it. `2`/`4` use 4 MiB blocks, `8` uses 2 MiB blocks, with a 16 MiB window. Other values and hosts use one GET. |
+| `FAST_CACHE_DOWNLOAD_CONCURRENCY` | Sets the HTTP byte-range window (1–32) for HTTPS Azure Blob cache URLs when Bun is available. `1` disables ranges and uses one GET. Defaults on GitHub-hosted runners are 16 on Linux, 8 on macOS and 8 on Windows; elsewhere one GET. Windows of 8 or more use 8 MiB blocks, smaller windows 4 MiB (the remaining bytes of small archives are split to fill the window), capped by the window byte budget. |
 | `FAST_CACHE_NOATIME` | On Linux, applies `chattr +A` to new literal cache directories, so reads in the next step do not update access times. Default on for GitHub-hosted Linux runners; `1` forces it, `0` disables it. No mount or root access is needed. It does not speed up restore itself and is not for caches that use atime for eviction. |
 | `FAST_CACHE_INODE_PREFETCH` | On GitHub-hosted Linux x64 runners with Bun, runs a bundled helper through non-interactive sudo. It advises the kernel to prefetch up to 112 MiB of ext4 inode tables read-only. Default on there; `0` disables it. It can increase disk traffic and page-cache use; restore continues if it is unavailable. |
 | `FAST_CACHE_METRICS_FILE` | Write phase metrics to the given file. `FAST_CACHE_METRICS=1` or `RUNNER_DEBUG` also enables metrics output. |
@@ -123,7 +123,10 @@ to disable.
 `FAST_CACHE_NATIVE_COMPRESS`, `FAST_CACHE_ZSTD_WORKERS`,
 `FAST_CACHE_ZSTD_JOB_SIZE`, `FAST_CACHE_SYNC_EXTRACT_LIMIT` and
 `FAST_CACHE_SOCKET_TIMEOUT_MS` expose lower-level tuning and keep their
-built-in defaults unless set.
+built-in defaults unless set. `FAST_CACHE_BUN_READ=0` uses `fs/promises`
+`readFile` read-ahead on save instead of `Bun.file` (macOS uses `readFile` by
+default; `1` restores `Bun.file`). `FAST_CACHE_FAST_TAR=0` disables the fast
+tar parser for archives written by this action.
 
 ## Documentation and benchmarks
 

@@ -20,11 +20,14 @@ counts archive bytes actually consumed, including the first chunk.
 
 ### Restore
 
-On GitHub-hosted Linux with Bun, HTTP byte ranges for HTTPS
-`*.blob.core.windows.net` cache URLs are on by default with four requests.
-`FAST_CACHE_DOWNLOAD_CONCURRENCY=1` disables it and `2` or `8` changes the
-window; other values and hosts use one GET. At 2 or 4 requests, blocks are 4 MiB;
-at 8 requests they are 2 MiB. The window covers at most 16 MiB of archive
+With Bun, HTTP byte ranges for HTTPS `*.blob.core.windows.net` cache URLs
+are on by default on GitHub-hosted runners: a 16-request window on Linux and
+8 requests on macOS and Windows. `FAST_CACHE_DOWNLOAD_CONCURRENCY=1`
+disables ranges and an explicit value from 1 to 32 overrides the window;
+other settings and hosts use one GET. Blocks are 8 MiB for windows of 8 or
+more and 4 MiB for smaller windows; for archives with fewer full blocks than
+the window allows, the remaining bytes are split into smaller ranges so the
+window can still fill. The window byte budget is capped at 256 MiB of archive
 payload, not a limit on process RSS. The first block streams immediately.
 The first `Content-Range` supplies the size without a separate HEAD.
 Later ranges use `If-Match` and are consumed in order. Each must have the
@@ -35,7 +38,7 @@ starts, an inconsistent response fails the restore rather than splicing
 different archives. Metrics include `downloadMode` and the effective
 window `downloadConcurrency`.
 
-For an actual eight-request window on Linux x64 Bun, the decoder uses
+For an explicit eight-request window on Linux x64 Bun, the decoder uses
 512 KiB output chunks, a 512 KiB readable threshold and a 4 MiB writable
 threshold if the archive is framed zstd, its compressed size is 16–64 MiB,
 and the first chunk arrived within 100 ms. This lets the downloader
@@ -53,8 +56,11 @@ For archives written by this version on a large tree, each tar fragment is a
 separate zstd frame preceded by a skippable byte-length header. Bun on Linux
 decodes the concatenated frames in one pass; macOS and Node split at those
 headers and use one decompressor per frame (Node's zstd decoder stops after the
-first concatenated frame, and macOS pipelines better this way). Skippable
-frames are ignored by normal zstd decoders, so the same bytes remain a valid
+first concatenated frame, and macOS pipelines better this way). Single-stream
+zstd archives start with an eight-byte skippable marker instead; restore
+recognizes it as our format, strips it before decompression so Node sees the
+single data frame directly, and enables the fast tar parser. Skippable frames
+are ignored by normal zstd decoders, so the same bytes remain a valid
 `cache.tzst` for GNU tar and upstream `actions/cache`.
 
 We also measured one child process per frame on the 300k-file Linux fixture:
@@ -111,16 +117,19 @@ the stream without scanning a decompressed tar. On Linux the leaf walk fills a
 256 KiB slab: zero padding is shared, a ustar header is encoded in place with
 `encodeHeaderInto`, and small files are read directly into the slab with
 `open`/`readSync` (`O_NOFOLLOW`). Entries that need PAX records use the general
-encoder. On Linux x64 with Bun the directory walk itself is native
-(`walk-native.c`): one descriptor per open level, `getdents64` entries
-resolved with `openat`, metadata taken from the opened descriptor (`fstat`)
-or `fstatat` for links, and packed records handed to JS in 256 KiB
-batches. Children are sorted by JS UTF-16 string order so the archive is
-identical to the JS walk, which remains the fallback on other hosts and when
+encoder. On Linux x64 and arm64 with Bun the directory walk itself is native
+(`walk-native.c`): one descriptor per open level, directory entries resolved
+with `openat`, metadata taken from the opened descriptor (`fstat`) or
+`fstatat` for links, and packed records handed to JS in 256 KiB batches.
+Children are sorted by JS UTF-16 string order so the archive is identical to
+the JS walk, which remains the fallback on other hosts and when
 `FAST_CACHE_NATIVE_WALK=0` is set. The native encoder can also write the
 ustar header and stream the payload straight into the output buffer; entries
 that need PAX records or hardlink identity stay on the JS encoder, and both
-kinds are interleaved in archive order.
+kinds are interleaved in archive order. On macOS and Windows a single root
+without fragment planning uses async read-ahead (`fs/promises` `readFile` on
+macOS, `Bun.file` on Windows by default) instead of synchronous slab reads;
+fragment children follow the same read policy.
 
 Multiply-linked files are not resolved by a pre-walk. Each fragment records
 their paths in a sidecar, and the parent emits one links frame, before the
@@ -128,12 +137,12 @@ tail, that contains every shared inode's data once; the tail carries the
 end-of-archive blocks. The links frame also re-emits affected parent directory
 headers so directory mtimes match GNU tar.
 
-Compression and upload overlap. The v2 reservation starts before fragment
-planning and is awaited only when the first frame is ready, so the upload URL
-and connection can be prepared while children pack. v2 uploads blocks while
-frames are still being generated; v1 uses ranged PATCH requests. The archive
-size is not needed until finalize/commit. For small trees and gzip, a single
-streaming compressor is used instead.
+Compression and upload overlap. The v2 reservation starts before archive
+production and is awaited only when the first compressed chunk is ready, so
+walking, reading and compressor startup overlap the CreateCacheEntry round
+trip. v2 uploads blocks while frames are still being generated; v1 uses
+ranged PATCH requests. The archive size is not needed until finalize/commit.
+For small trees and gzip, a single streaming compressor is used instead.
 
 ## Compatibility
 
@@ -164,10 +173,11 @@ streaming compressor is used instead.
   links until the target appears and applies directory metadata after linking.
 - Files outside `GITHUB_WORKSPACE` are stored as absolute names (upstream
   stores relative `../..` names; both are accepted on restore).
-- Framed archives written by this action use a fast parser: the 512-byte
-  checksum loop and GNU-only `longname`/`globalPax`/sparse branches are
-  skipped, while PAX `path`/`linkpath` and the normal entry types are still
-  handled. Upstream archives use the full parser.
+- Archives written by this action (framed or single-stream, identified by
+  their skippable marker) use a fast parser: the 512-byte checksum loop and
+  GNU-only `longname`/`globalPax`/sparse branches are skipped, while PAX
+  `path`/`linkpath` and the normal entry types are still handled. Upstream
+  archives use the full parser.
 - Sparse tar entries are rejected explicitly rather than silently corrupted.
 
 ### Metadata policy
@@ -200,12 +210,14 @@ are low-risk to skip, but their saving is small compared with open/write/close.
 
 - Save uses a thresholded strategy. If the root has fewer than
   `FAST_CACHE_PARALLEL_MIN_CHILDREN` (default 64) top-level entries, it uses
-  one pass with synchronous small-file reads on Linux and `Bun.file` read-ahead
-  on macOS/Windows. Above the threshold, top-level children are split into
-  contiguous groups; child processes write independently compressed zstd
-  frames and report multiply-linked paths in a sidecar. The parent emits one
-  links frame for those inodes before the tail. `FAST_CACHE_PARALLEL_SAVE=0`
-  disables fragment mode.
+  one pass with synchronous small-file reads on Linux, `fs/promises` `readFile`
+  read-ahead on macOS (`FAST_CACHE_BUN_READ=1` opts into `Bun.file`) and
+  `Bun.file` read-ahead on Windows unless `FAST_CACHE_BUN_READ=0`. Above the
+  threshold, top-level children are split into contiguous groups; child
+  processes write independently compressed zstd frames and report
+  multiply-linked paths in a sidecar. The parent emits one links frame for
+  those inodes before the tail. `FAST_CACHE_PARALLEL_SAVE=0` disables fragment
+  mode.
 - Frame mode keeps only compressed fragments under `TMPDIR` (not the
   uncompressed tar). Trees with very large files usually have few top-level
   children and stay on the single-pass path.
@@ -216,8 +228,8 @@ are low-risk to skip, but their saving is small compared with open/write/close.
 - Streaming extraction: the parser validates entries and keeps 64 async file
   handles in flight. Files up to 256 KiB are eligible for a write pool: on
   Linux x64 under Bun, 4 workers for a known framed archive of at least 4 MiB
-  when at least 4 CPUs are available, otherwise 3; 2 on other Linux, 4 on
-  macOS, 0 on Windows. An explicit `FAST_CACHE_WRITE_WORKERS` wins.
+  when at least 4 CPUs are available, otherwise 2; 4 on macOS and Windows.
+  An explicit `FAST_CACHE_WRITE_WORKERS` wins.
   On Intel Linux x64 under Bun, framed archives with a known compressed size
   of 1 byte through 1 MiB can instead use the same native writer directly
   from the parser. This avoids worker startup and message transfers. The
@@ -269,15 +281,17 @@ are low-risk to skip, but their saving is small compared with open/write/close.
   checks index references to identify live content. For these workloads,
   check whether the cache directory exists before restore and measure
   the install or build itself: a cache hit need not read every entry.
-- zstd uses Bun's libzstd binding (`node:zlib` streaming), with worker threads
-  requested via `ZSTD_c_nbWorkers`.
+- Save uses the `zstd` CLI when available (multi-threaded by default,
+  `FAST_CACHE_ZSTD_LEVEL`/`FAST_CACHE_ZSTD_THREADS` override level and
+  threads), with Bun's `node:zlib` zstd stream as fallback. Restore uses
+  Bun's libzstd streaming decoder.
 - A full GC every 10,000 extracted files keeps RSS bounded on million-file
   trees; set `FAST_CACHE_GC_EVERY=0` to disable.
 - Optional sync paths:
   - `FAST_CACHE_SYNC_READ=1` (default on Linux) uses `readFileSync` for small
     files; Linux syscalls are cheaper than promise allocation.
-  - `FAST_CACHE_NATIVE_WALK=0` disables the native Linux x64 directory walk
-    on save and keeps the JS fallback.
+  - `FAST_CACHE_NATIVE_WALK=0` disables the native Linux x64/arm64 directory
+    walk on save and keeps the JS fallback.
   - `FAST_CACHE_NATIVE_ENCODE=0` keeps JS tar encoding on save even when the
     native walker is available.
   - `FAST_CACHE_NATIVE_READERS=<n>` reads up to `n` small files concurrently in
@@ -285,6 +299,8 @@ are low-risk to skip, but their saving is small compared with open/write/close.
     adopted, see the benchmark notes).
   - `FAST_CACHE_SYNC_EXTRACT_LIMIT=<bytes>` controls the small-file threshold
     for the write pool (256 KiB by default when workers are enabled).
+  - `FAST_CACHE_NATIVE_WRITE=1` opts the macOS write workers into their native
+    batch writer; other values keep the JS worker path.
 - Multi-GB archives are never materialised. Peak RSS is driven by the
   concurrency budgets, not archive size.
 
