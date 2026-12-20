@@ -1,0 +1,16 @@
+name: 'Temp Preconnect Save'
+description: 'Diagnostic action: CJS bootstrap with execve and fetch preconnect'
+inputs:
+  path:
+    description: 'Path'
+    required: true
+  key:
+    description: 'Key'
+    required: true
+  enableCrossOsArchive:
+    description: 'Cross OS'
+    required: false
+    default: 'false'
+runs:
+  using: 'node24'
+  main: 'index.cjs'

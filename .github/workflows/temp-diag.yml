@@ -74,6 +74,7 @@ jobs:
       - name: M2 node direct save
         uses: ./.github/temp-actions/save-node
         env:
+          FAST_CACHE_MODE: save-only
           FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/m-M2.jsonl
           FAST_CACHE_STARTUP_TRACE: '1'
         with:
@@ -84,10 +85,9 @@ jobs:
         run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M2.end"
       - name: Start M3
         run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M3"
-      - name: M3 sync-read env save
-        uses: ./save
+      - name: M3 cjs execve save
+        uses: ./.github/temp-actions/save-cjs
         env:
-          FAST_CACHE_SYNC_READ: '1'
           FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/m-M3.jsonl
           FAST_CACHE_STARTUP_TRACE: '1'
         with:
@@ -98,8 +98,8 @@ jobs:
         run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M3.end"
       - name: Start M4
         run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M4"
-      - name: M4 node direct save
-        uses: ./.github/temp-actions/save-node
+      - name: M4 preconnect save
+        uses: ./.github/temp-actions/save-preconnect
         env:
           FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/m-M4.jsonl
           FAST_CACHE_STARTUP_TRACE: '1'
@@ -111,9 +111,10 @@ jobs:
         run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M4.end"
       - name: Start M5
         run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M5"
-      - name: M5 current save
-        uses: ./save
+      - name: M5 node direct save
+        uses: ./.github/temp-actions/save-node
         env:
+          FAST_CACHE_MODE: save-only
           FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/m-M5.jsonl
           FAST_CACHE_STARTUP_TRACE: '1'
         with:
@@ -122,10 +123,59 @@ jobs:
       - name: Stop M5
         if: always()
         run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M5.end"
+      - name: Start M6
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M6"
+      - name: M6 current save repeat
+        uses: ./save
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/m-M6.jsonl
+          FAST_CACHE_STARTUP_TRACE: '1'
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: diag-mac-${{ github.run_id }}-M6
+      - name: Stop M6
+        if: always()
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M6.end"
+      - name: Start M7
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M7"
+      - name: M7 preconnect save repeat
+        uses: ./.github/temp-actions/save-preconnect
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/m-M7.jsonl
+          FAST_CACHE_STARTUP_TRACE: '1'
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: diag-mac-${{ github.run_id }}-M7
+      - name: Stop M7
+        if: always()
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M7.end"
+      - name: Start M8
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M8"
+      - name: M8 upstream save
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: diag-up-mac-${{ github.run_id }}-M8
+      - name: Stop M8
+        if: always()
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M8.end"
+      - name: Start M9
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M9"
+      - name: M9 current save
+        uses: ./save
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/m-M9.jsonl
+          FAST_CACHE_STARTUP_TRACE: '1'
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: diag-mac-${{ github.run_id }}-M9
+      - name: Stop M9
+        if: always()
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M9.end"
       - name: Summarize macos
         if: always()
         run: |
-          for n in M1 M2 M3 M4 M5; do
+          for n in M1 M2 M3 M4 M5 M6 M7 M8 M9; do
             s=$(cat "$RUNNER_TEMP/diag/t.$n" 2>/dev/null || echo 0)
             e=$(cat "$RUNNER_TEMP/diag/t.$n.end" 2>/dev/null || echo 0)
             echo "$n external_ms=$((e-s))"
@@ -183,7 +233,8 @@ jobs:
           set -euo pipefail
           W="$RUNNER_TEMP"
           mkdir -p "$W/diag"
-          cat > "$W/mock-v2.ts" <<'JS'
+          cat > "$W/run-saves.ts" <<'JS'
+          const [tree, outDir] = process.argv.slice(2);
           let next = 1;
           const server = Bun.serve({
             port: 0,
@@ -205,15 +256,7 @@ jobs:
               return new Response("no", { status: 404 });
             }
           });
-          await Bun.write(process.env.MOCK_PORT_FILE!, String(server.port));
-          await new Promise(() => {});
-          JS
-          MOCK_PORT_FILE="$W/mock.port" bun "$W/mock-v2.ts" > "$W/mock.log" 2>&1 &
-          echo $! > "$W/mock.pid"
-          for i in $(seq 1 100); do [ -f "$W/mock.port" ] && break; done
-          PORT=$(cat "$W/mock.port")
-          cat > "$W/run-saves.ts" <<'JS'
-          const [port, tree, outDir] = process.argv.slice(2);
+          const port = server.port;
           const variants = [
             { name: "default", env: {} },
             { name: "encode-off", env: { FAST_CACHE_NATIVE_ENCODE: "0" } },
@@ -268,9 +311,9 @@ jobs:
             }
           }
           await Bun.write(`${outDir}/local-results.json`, JSON.stringify(results, null, 2));
+          server.stop(true);
           JS
-          bun "$W/run-saves.ts" "$PORT" "$W/modcache" "$W/diag"
-          kill "$(cat "$W/mock.pid")" 2>/dev/null || true
+          bun "$W/run-saves.ts" "$W/modcache" "$W/diag"
       - name: Compiler A/B on etcd tree
         run: |
           set -euo pipefail
