@@ -4,6 +4,7 @@ import {
     createGzip,
     createZstdCompress,
     createZstdDecompress,
+    zstdCompressSync,
     type ZstdOptions
 } from "node:zlib";
 import { Transform } from "node:stream";
@@ -278,21 +279,27 @@ export async function* compressSaveIterable(
             buffered.push(next.value);
             bytes += next.value.byteLength;
         }
-        const levelRaw = process.env["FAST_CACHE_ZSTD_LEVEL"];
-        const parsed = levelRaw !== undefined ? parseInt(levelRaw, 10) : 3;
-        const level = Number.isFinite(parsed) ? Math.max(1, Math.min(22, parsed)) : 3;
-        const factory = exhausted
-            ? (target: CompressionMethod) => createCompressor(target, level)
-            : createSaveCompressor;
+        if (exhausted) {
+            finished = true;
+            const raw = Buffer.concat(buffered);
+            buffered.length = 0;
+            const levelRaw = process.env["FAST_CACHE_ZSTD_LEVEL"];
+            const parsed = levelRaw !== undefined ? parseInt(levelRaw, 10) : 3;
+            const level = Number.isFinite(parsed) ? Math.max(1, Math.min(22, parsed)) : 3;
+            const compressed = zstdCompressSync(raw, {
+                params: { [zlibConstants.ZSTD_c_compressionLevel]: level }
+            });
+            onUncompressed?.(raw.byteLength);
+            if (compressed.byteLength > 0) {
+                yield compressed;
+            }
+            return;
+        }
         async function* replay(): AsyncGenerator<Uint8Array> {
             for (let i = 0; i < buffered.length; i++) {
                 yield buffered[i];
             }
             buffered.length = 0;
-            if (exhausted) {
-                finished = true;
-                return;
-            }
             for (;;) {
                 const next = await iterator.next();
                 if (next.done) {
@@ -302,7 +309,7 @@ export async function* compressSaveIterable(
                 yield next.value;
             }
         }
-        yield* compressIterable(replay(), method, onUncompressed, factory);
+        yield* compressIterable(replay(), method, onUncompressed, createSaveCompressor);
     } finally {
         if (!finished) {
             await iterator.return?.().catch(() => undefined);
