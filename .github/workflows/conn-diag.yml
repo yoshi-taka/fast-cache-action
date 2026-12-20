@@ -1,6 +1,6 @@
 name: Connection diagnostic
 
-# Temporary push-triggered production A/B. Remove after collecting data.
+# Temporary push-triggered save/restore verification. Remove after collecting data.
 on: push
 
 permissions:
@@ -11,13 +11,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  prod-ab:
+  verify:
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 3
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
-        repeat: [1, 2, 3]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -39,9 +38,10 @@ jobs:
               fs.writeFileSync(path.join(root, "f" + String(i).padStart(3, "0") + ".bin"), Buffer.concat(blocks));
             }
           ' "$RUNNER_TEMP/fixture"
-      - name: Run production A/B
+      - name: Verify save with forced preconnect and restore
         uses: ./.github/actions/prod-ab
         with:
           fixture: ${{ runner.temp }}/fixture
-          rounds: "4"
-          key_prefix: prodiag-${{ github.run_id }}-${{ matrix.os }}-${{ matrix.repeat }}
+          rounds: "1"
+          key_prefix: prodverify-${{ github.run_id }}-${{ matrix.os }}
+          active_threshold: "0"

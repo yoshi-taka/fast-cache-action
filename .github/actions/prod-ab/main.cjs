@@ -1,4 +1,5 @@
 const { spawnSync } = require("node:child_process");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -6,6 +7,7 @@ const path = require("node:path");
 const rounds = Number(process.env.INPUT_ROUNDS || "4");
 const fixture = process.env.INPUT_FIXTURE;
 const prefix = process.env.INPUT_KEY_PREFIX;
+const activeThreshold = process.env.INPUT_ACTIVE_THRESHOLD || "40";
 const tmp = process.env.RUNNER_TEMP || os.tmpdir();
 
 function runOne(arm, round) {
@@ -20,7 +22,7 @@ function runOne(arm, round) {
     FAST_CACHE_METRICS_FILE: metricsPath,
     GITHUB_OUTPUT: path.join(work, "output"),
     GITHUB_STATE: path.join(work, "state"),
-    FAST_CACHE_PRECONNECT_THRESHOLD_MS: arm === "control" ? "1000000" : "40"
+    FAST_CACHE_PRECONNECT_THRESHOLD_MS: arm === "control" ? "1000000" : activeThreshold
   };
   const started = performance.now();
   const child = spawnSync(process.execPath, ["dist/save-only/index.js"], {
@@ -71,11 +73,87 @@ function runOne(arm, round) {
   } catch {
     // ignore
   }
+  return { key, result };
 }
 
+function hashTree(root) {
+  const out = new Map();
+  const walk = dir => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      const rel = path.relative(root, full).split(path.sep).join("/");
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile()) out.set(rel, crypto.createHash("sha256").update(fs.readFileSync(full)).digest("hex"));
+    }
+  };
+  walk(root);
+  return out;
+}
+
+function verifyRestore(key) {
+  const restoreDir = fs.mkdtempSync(path.join(tmp, "prodrestore-"));
+  const work = fs.mkdtempSync(path.join(tmp, "prodverify-"));
+  const env = {
+    ...process.env,
+    INPUT_PATH: restoreDir,
+    INPUT_KEY: key,
+    INPUT_ENABLE_CROSS_OS_ARCHIVE: "false",
+    INPUT_FAIL_ON_CACHE_MISS: "true",
+    FAST_CACHE_METRICS_FILE: path.join(work, "restore-metrics.jsonl"),
+    GITHUB_OUTPUT: path.join(work, "output"),
+    GITHUB_STATE: path.join(work, "state"),
+    FAST_CACHE_PRECONNECT_THRESHOLD_MS: activeThreshold
+  };
+  const started = performance.now();
+  const child = spawnSync(process.execPath, ["dist/restore-only/index.js"], {
+    cwd: process.cwd(),
+    env,
+    encoding: "utf8",
+    timeout: 120000,
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  const restoreMs = Math.round((performance.now() - started) * 10) / 10;
+  let match = false;
+  let expectedFiles = 0;
+  let actualFiles = 0;
+  try {
+    const expected = hashTree(fixture);
+    const actual = hashTree(restoreDir);
+    expectedFiles = expected.size;
+    actualFiles = actual.size;
+    match = expected.size === actual.size && [...expected].every(([name, hash]) => actual.get(name) === hash);
+  } catch (error) {
+    console.log(`PROD_VERIFY_ERR ${key} ${String(error)}`);
+  }
+  console.log(
+    `PROD_VERIFY ${JSON.stringify({
+      key,
+      exit: child.status,
+      restoreMs,
+      match,
+      expectedFiles,
+      actualFiles,
+      stderr: child.status === 0 ? undefined : String(child.stderr).slice(-500)
+    })}`
+  );
+  try {
+    fs.rmSync(restoreDir, { recursive: true, force: true });
+    fs.rmSync(work, { recursive: true, force: true });
+  } catch {
+    // ignore
+  }
+}
+
+const lastActive = new Map();
 for (let round = 1; round <= rounds; round++) {
   const order = round % 2 === 1 ? ["control", "active"] : ["active", "control"];
   for (const arm of order) {
-    runOne(arm, round);
+    const saved = runOne(arm, round);
+    if (arm === "active") {
+      lastActive.set(round, saved.key);
+    }
   }
+}
+for (const key of lastActive.values()) {
+  verifyRestore(key);
 }

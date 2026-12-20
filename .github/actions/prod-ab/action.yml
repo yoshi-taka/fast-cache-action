@@ -11,6 +11,10 @@ inputs:
   key_prefix:
     description: Cache key prefix
     required: true
+  active_threshold:
+    description: Probe threshold for the active arm
+    required: false
+    default: "40"
 runs:
   using: node24
   main: main.cjs
