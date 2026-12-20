@@ -2,9 +2,9 @@
  * Save-only entry point. Separate from cli.ts so the Bun/Node bundle used by
  * save actions does not carry the restore parser and download graph.
  */
+import "./runtime/early-preconnect";
 import * as core from "./runtime/core";
 import * as metrics from "./metrics";
-import { preconnectCacheService } from "./runtime/preconnect";
 import { NullStateProvider, saveImpl, StateProvider } from "./runtime/lifecycle";
 
 const trace = process.env["FAST_CACHE_STARTUP_TRACE"] === "1";
@@ -27,7 +27,6 @@ async function main(): Promise<void> {
     process.env["FAST_CACHE_FRAGMENT_SCRIPT"] =
         entry && /\.[cm]?[jt]s$/.test(entry) ? entry : "";
     process.env["FAST_CACHE_FRAGMENT_READY"] = "1";
-    preconnectCacheService();
     const mode = process.argv[2] ?? process.env["FAST_CACHE_MODE"] ?? "save";
     if (mode !== "save" && mode !== "save-only") {
         throw new Error(`Unknown cache action mode: ${mode}`);

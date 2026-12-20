@@ -3,9 +3,9 @@
  * by restore actions does not carry tar encoding, the native walker source or
  * upload code.
  */
+import "./runtime/early-preconnect";
 import * as core from "./runtime/core";
 import * as metrics from "./metrics";
-import { preconnectCacheService } from "./runtime/preconnect";
 import { NullStateProvider, restoreImpl, StateProvider } from "./runtime/lifecycle";
 
 const trace = process.env["FAST_CACHE_STARTUP_TRACE"] === "1";
@@ -19,7 +19,6 @@ async function main(): Promise<void> {
     if (mode !== "restore" && mode !== "restore-only") {
         throw new Error(`Unknown cache action mode: ${mode}`);
     }
-    preconnectCacheService();
     stamp("before runMain");
     metrics.begin();
     let code = 0;
