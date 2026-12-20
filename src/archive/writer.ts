@@ -1515,6 +1515,9 @@ export function planParallelFragments(options: TarCreateOptions): ParallelPlan |
     }
     const children = readdirSync(root).sort();
     const minChildren = Math.max(2, parseInt(process.env["FAST_CACHE_PARALLEL_MIN_CHILDREN"] ?? "64", 10));
+    if (children.length < minChildren) {
+        return null;
+    }
     const requested = parseInt(process.env["FAST_CACHE_PARALLEL_WORKERS"] ?? "0", 10);
     // An explicit frame count is honoured up to the number of children: with
     // the separate concurrency limit, total frames no longer have to fit the
@@ -1525,7 +1528,7 @@ export function planParallelFragments(options: TarCreateOptions): ParallelPlan |
             : Math.min(4, Math.max(1, cpus().length - 1)),
         children.length
     );
-    if (children.length < minChildren || workers < 2) {
+    if (workers < 2) {
         return null;
     }
     const paths = children.map(child => path.join(root, child));
@@ -1562,9 +1565,10 @@ export function planParallelFragments(options: TarCreateOptions): ParallelPlan |
 }
 
 export async function* createParallelTarStream(
-    options: TarCreateOptions
+    options: TarCreateOptions,
+    providedPlan?: ParallelPlan | null
 ): AsyncGenerator<Uint8Array> {
-    const plan = planParallelFragments(options);
+    const plan = providedPlan === undefined ? planParallelFragments(options) : providedPlan;
     if (!plan) {
         yield* createSingleTarStream(options);
         return;
@@ -1664,7 +1668,10 @@ export async function* createParallelTarStream(
 }
 
 /** Public selection point for save: parallel fragments for large Linux trees. */
-export function createArchiveStream(options: TarCreateOptions): AsyncGenerator<Uint8Array> {
+export function createArchiveStream(
+    options: TarCreateOptions,
+    plan?: ParallelPlan | null
+): AsyncGenerator<Uint8Array> {
     // E1 compression happens inside the native encoder. The framed path
     // selects its own fragment streams in framed.ts; this is the single-stream
     // entry point (and the fallback when framing does not apply).
@@ -1676,7 +1683,7 @@ export function createArchiveStream(options: TarCreateOptions): AsyncGenerator<U
         options.roots.length === 1 &&
         process.env["FAST_CACHE_PARALLEL_SAVE"] !== "0"
     ) {
-        return batchChunks(createParallelTarStream(options));
+        return batchChunks(createParallelTarStream(options, plan));
     }
     return createSingleTarStream(options);
 }

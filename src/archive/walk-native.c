@@ -129,7 +129,11 @@ enum {
     KIND_LINK = 2,
     KIND_OTHER = 3,
     KIND_ERROR = 255,
+#if defined(__aarch64__)
+    SYS_GETDENTS64 = 61,
+#else
     SYS_GETDENTS64 = 217,
+#endif
     MAX_RECORDS = 1024,
     MAX_SLOTS = 4,
     MAX_LINK = 65536,
@@ -402,7 +406,10 @@ typedef struct {
     long long ctimeNsec;         // 112
     long long reserved[3];       // 120
 } LinuxStat;
+#endif
 
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
+// linux_dirent64 is the same kernel ABI on x86-64 and arm64.
 typedef struct {
     unsigned long long ino;
     long long off;
@@ -579,7 +586,7 @@ static int collectNames(Walker *walker, int fd, char **outBlob, unsigned *outCou
     unsigned length = 0;
     unsigned capacity = 0;
     unsigned count = 0;
-#if defined(__linux__) && defined(__x86_64__)
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
     char buffer[64 * 1024];
     for (;;) {
         unsigned long long started = timeStart(walker);
@@ -1711,9 +1718,16 @@ static unsigned blockSum(const char *block) {
     unsigned long long high = (unsigned long long)_mm_cvtsi128_si64(_mm_unpackhi_epi64(acc, acc));
     return (unsigned)(low + high);
 #else
-    unsigned sum = 0;
-    for (unsigned i = 0; i < 512; i++) sum += (unsigned char)block[i];
-    return sum;
+    // SWAR byte sum: cheaper under TinyCC on arm64 than a scalar byte loop.
+    unsigned long long total = 0;
+    for (unsigned i = 0; i < 512; i += 8) {
+        unsigned long long word;
+        memcpy(&word, block + i, sizeof(word));
+        word = (word & 0x00ff00ff00ff00ffULL) + ((word >> 8) & 0x00ff00ff00ff00ffULL);
+        word = (word & 0x0000ffff0000ffffULL) + ((word >> 16) & 0x0000ffff0000ffffULL);
+        total += (word & 0xffffffffULL) + (word >> 32);
+    }
+    return (unsigned)total;
 #endif
 }
 

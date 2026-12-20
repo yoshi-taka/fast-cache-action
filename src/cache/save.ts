@@ -7,7 +7,7 @@ import * as core from "../runtime/core";
 import { CacheFileSizeLimit, CompressionMethod } from "../constants";
 import { ValidationError } from "../errors";
 import * as metrics from "../metrics";
-import { createArchiveStream, nativeCompressionEnabled, type TarCreateStats } from "../archive/writer";
+import { createArchiveStream, nativeCompressionEnabled, planParallelFragments, type TarCreateStats } from "../archive/writer";
 import { createFramedArchiveStream, SINGLE_STREAM_MARKER } from "../archive/framed";
 import { resolvePaths, workspacePath } from "../archive/paths";
 import { compressSaveIterable } from "../archive/compression";
@@ -85,7 +85,9 @@ export async function saveCache(
     core.debug(`Cache service version: ${serviceVersion}`);
     const compressionMethod = detectCompressionMethod();
     const workspace = workspacePath();
+    metrics.start("save.resolve");
     const resolved = await resolvePaths(paths, workspace);
+    metrics.end("save.resolve");
     core.debug("Cache Paths:");
     core.debug(JSON.stringify(resolved.names));
     if (resolved.roots.length === 0) {
@@ -209,11 +211,14 @@ async function streamArchive(
     // FAST_CACHE_NATIVE_COMPRESS=1.
     const nativeCompressed =
         method !== CompressionMethod.Gzip && nativeCompressionEnabled(archiveOptions);
-    const framed = createFramedArchiveStream(archiveOptions, method);
+    // Plan once per save: framing and the single-stream fallback share the
+    // same top-level listing / size estimate.
+    const plan = method === CompressionMethod.Gzip ? null : planParallelFragments(archiveOptions);
+    const framed = createFramedArchiveStream(archiveOptions, method, plan);
     const rawSource: AsyncIterable<Uint8Array> = framed ?? (nativeCompressed
-        ? createArchiveStream({ ...archiveOptions, compress: true })
+        ? createArchiveStream({ ...archiveOptions, compress: true }, plan)
         : compressSaveIterable(
-              createArchiveStream(archiveOptions),
+              createArchiveStream(archiveOptions, plan),
               method,
               bytes => metrics.addBytes("archive.uncompressed", bytes)
           ));

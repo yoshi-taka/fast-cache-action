@@ -29,6 +29,23 @@ function sleep(ms: number): Promise<void> {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+/** Start DNS/TCP/TLS for an upload URL while the producer fills a block. */
+function preconnectUpload(url: string): void {
+    if (process.platform === "win32" || process.env["FAST_CACHE_PRECONNECT"] === "0") return;
+    const fetchImpl = (globalThis as {
+        fetch?: typeof fetch & { preconnect?: (value: string | URL) => unknown };
+    }).fetch;
+    if (!fetchImpl || typeof fetchImpl.preconnect !== "function") return;
+    try {
+        const result: unknown = fetchImpl.preconnect(url);
+        if (result && typeof (result as Promise<unknown>).catch === "function") {
+            (result as Promise<unknown>).catch(() => undefined);
+        }
+    } catch {
+        // Preconnect is optional; a failed warm-up must not fail the upload.
+    }
+}
+
 function retryable(status: number): boolean {
     return status === 429 || status === 502 || status === 503 || status === 504 || status >= 500;
 }
@@ -792,6 +809,7 @@ export class AzureBlockSink {
         this.signal = options.signal;
         this.startedAt = options.startedAt;
         this.builder = new UploadBlockBuilder(this.blockSize, this.concurrency);
+        preconnectUpload(this.url);
     }
 
     async write(chunk: Uint8Array, options: { owned?: boolean } = {}): Promise<void> {
@@ -958,6 +976,7 @@ export class ChunkUploadSink {
         this.token = options.token;
         this.signal = options.signal;
         this.builder = new UploadBlockBuilder(this.chunkSize, this.concurrency);
+        preconnectUpload(this.url);
     }
 
     async write(chunk: Uint8Array, options: { owned?: boolean } = {}): Promise<void> {

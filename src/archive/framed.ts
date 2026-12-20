@@ -137,12 +137,13 @@ function encodedEntry(entry: TarEntry): Uint8Array[] {
 
 export function createFramedArchiveStream(
     options: TarCreateOptions,
-    method: CompressionMethod
+    method: CompressionMethod,
+    providedPlan?: ReturnType<typeof planParallelFragments>
 ): AsyncGenerator<Uint8Array> | undefined {
     if (method === CompressionMethod.Gzip) {
         return undefined;
     }
-    const plan = planParallelFragments(options);
+    const plan = providedPlan === undefined ? planParallelFragments(options) : providedPlan;
     if (!plan) {
         return undefined;
     }
