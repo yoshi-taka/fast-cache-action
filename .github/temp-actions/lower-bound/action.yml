@@ -1,0 +1,9 @@
+name: 'Lower-bound probe'
+description: 'Measure mandatory cache service and upload phases'
+inputs:
+  key:
+    description: 'Probe cache key'
+    required: true
+runs:
+  using: 'node24'
+  main: 'index.cjs'
