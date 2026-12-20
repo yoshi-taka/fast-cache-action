@@ -1,0 +1,28 @@
+name: Final performance recheck
+
+# Final same-VM, alternating-order comparison of current fast-cache against
+# actions/cache over all five repositories on Linux x64/arm64, Windows and
+# macOS. Dispatch-only when on the default branch.
+on:
+  workflow_dispatch:
+  push:
+    branches: [walk-ab]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - os: macos-latest
+            repo: spf13/cobra
+          - os: ubuntu-24.04-arm
+            repo: etcd-io/etcd
