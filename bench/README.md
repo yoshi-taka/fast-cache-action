@@ -156,6 +156,26 @@ surfaced a native-walker chunk-ownership bug in framed fragment children,
 fixed by allocating a fresh output buffer per `walkNext` call and covered by a
 framed regression test.
 
+Real-service comparison against old PAX-D1 (`cfe15b0`) used
+[run 50583484783](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50583484783)
+(4 alternating rounds) plus
+[run 50583119916](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50583119916)
+(2 rounds), with `go mod verify` after every restore (all 36 checks passed).
+The 4-round means:
+
+| repo | old save ms | new save ms | old save RSS MiB | new save RSS MiB |
+|---|---:|---:|---:|---:|
+| etcd | 7683 | 6740 | 361.1 | 301.6 |
+| terraform | 5231 | 5413 | 377.3 | 325.3 |
+| prometheus | 5804 | 5879 | 389.4 | 327.4 |
+| all repos | 6239 | 6011 | 375.9 | 318.1 |
+
+Combining both runs (18 samples per variant), mean save time moved 6007 →
+5790 ms (-3.6%) and save RSS 354.6 → 301.7 MiB (-14.9%). The save-time win is
+small and not uniform across repositories/rounds; the consistent improvement
+is the ~15% lower save RSS. Restore code is unchanged between the two
+variants, so restore-time differences are treated as service/disk variance.
+
 ### Upload block size and concurrency on the real service
 
 [Run 50505790389](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50505790389)
