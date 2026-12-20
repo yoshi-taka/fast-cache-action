@@ -345,7 +345,7 @@ export class TarExtractor {
         // old three was slower than both; two leaves CPU for parsing and
         // decompression.
         const defaultWriteWorkers =
-            process.platform === "darwin" ? 4 : process.platform === "linux" ? 2 : 0;
+            process.platform === "win32" ? 4 : process.platform === "darwin" ? 4 : process.platform === "linux" ? 2 : 0;
         const writeWorkersEnv = process.env["FAST_CACHE_WRITE_WORKERS"];
         this.writeWorkersAuto = writeWorkersEnv === undefined || writeWorkersEnv === "auto";
         const writeWorkers = Math.max(
