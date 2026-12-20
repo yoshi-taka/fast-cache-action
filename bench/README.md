@@ -2076,6 +2076,39 @@ bun bench/io-sync.ts --files 300000 --workers 2 --phased --dir /tmp/io-tree
   remaining cost is metadata syscalls plus main-thread parsing, not
   decompression or download.
 
+## Save-side speculative upload preconnect
+
+The cache-service v2 API lives at
+`results-receiver.actions.githubusercontent.com`, while the signed upload URL
+returned by `CreateCacheEntry` points at one of
+`productionresultssa<N>.blob.core.windows.net`. In 186 sampled reservations
+across Linux x64/arm64 and macOS, 23 shard hosts appeared (`0`–`19` and
+`30`–`32`) and the shard changed per entry (5/5 distinct within single jobs).
+The upload host therefore cannot be derived from the API host or the key; it
+is only known after the reservation response.
+
+TLS/curl phase probes ([run 50618839982](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50618839982),
+[run 50618965799](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50618965799))
+showed that on high-latency VMs the upload connection (DNS + TCP + TLS) costs
+hundreds of milliseconds and serializes behind `CreateCacheEntry`. A plain TCP
+connect to the API host separated fast links (<40 ms) from slow ones
+(55–100 ms). The save path therefore probes TCP latency; above 50 ms (or when
+the probe has not completed by then), it opens TLS connections to the known
+shard hosts while the reservation is in flight, keeps the socket named by the
+signed URL, closes the others, and uses it for a single-block Put Blob.
+`FAST_CACHE_PRECONNECT=0` disables it; Windows, Node fallback and explicit
+proxy environments skip it.
+
+Same-VM alternating A/B with the built save action on a 600 KB fixture
+([run 50621399498](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50621399498)):
+on the 30 slow-link saves where the speculative path activated, every active
+save beat its control — mean and median internal save wall −15.2% / −14.6%
+(mean −137 ms, median −134 ms, range −27 to −248 ms). Fast-link rounds stayed
+on the normal path. Forced-preconnect save/restore verification on Linux
+x64/arm64 and macOS ([run 50621662757](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50621662757))
+restored all 220 fixture files byte-identically through both the preconnected
+and fallback race paths.
+
 ## Reproducing on a runner
 
 Use the `Benchmark` workflow (`workflow_dispatch`). Inputs:

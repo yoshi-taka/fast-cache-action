@@ -1,9 +1,0 @@
-name: Connection diagnostic action
-description: Temporary diagnostic wrapper exposing runner cache env to Bun
-inputs:
-  mode:
-    description: Diagnostic mode
-    required: true
-runs:
-  using: node24
-  main: main.cjs
