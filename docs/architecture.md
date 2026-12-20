@@ -132,7 +132,9 @@ that need PAX records or hardlink identity stay on the JS encoder, and both
 kinds are interleaved in archive order. On macOS and Windows a single root
 without fragment planning uses async read-ahead (`fs/promises` `readFile` on
 macOS, `Bun.file` on Windows by default) instead of synchronous slab reads;
-fragment children follow the same read policy.
+macOS trees of at most 1024 entries keep the synchronous slab path after a
+bounded directory scan so promise setup cannot dominate a tiny save. Fragment
+children follow the same read policy.
 
 Multiply-linked files are not resolved by a pre-walk. Each fragment records
 their paths in a sidecar, and the parent emits one links frame, before the
