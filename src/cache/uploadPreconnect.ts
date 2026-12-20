@@ -233,6 +233,7 @@ function startCandidates(hosts: string[]): Map<string, Candidate> {
 export function armUploadPreconnect(): void {
     if (armed || preconnectDisabled()) return;
     if (!process.env["ACTIONS_CACHE_SERVICE_V2"]) return;
+    if (candidateHosts().length === 0) return;
     const raw = process.env["ACTIONS_RESULTS_URL"];
     if (!raw) return;
     let parsed: URL;

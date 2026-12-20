@@ -1,0 +1,16 @@
+name: Temporary real OSS candidate count check
+description: Run built save action over candidate counts on a real repository cache
+inputs:
+  fixture:
+    description: Cache fixture path
+    required: true
+  key_prefix:
+    description: Cache key prefix
+    required: true
+  rounds:
+    description: Rounds
+    required: false
+    default: "3"
+runs:
+  using: node24
+  main: main.cjs
