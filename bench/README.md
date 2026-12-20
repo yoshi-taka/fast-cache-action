@@ -586,6 +586,117 @@ deleted after the measurements.
   shared reserve/upload/finalize round trips set a floor near 20% regardless
   of our startup/archive cost.
 
+### Lower-bound study and independent-VM stability
+
+[Run 50613556589](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50613556589)
+measured the physical/protocol floor of macOS cobra save on three fresh
+macOS VMs and added independent-VM repetitions for the smallest-margin
+conditions. All jobs and checks passed; temporary workflows/actions were
+removed and their caches deleted afterwards.
+
+#### macOS cobra save: where the time can and cannot go
+
+Three probes ran on each VM: a dedicated Bun probe action against the real
+cache service (cold and warm `CreateCacheEntry`, one cold 664 KiB Put Blob
+followed by warm overwrites of 1 B / 64 KiB / 256 KiB / 664 KiB, and
+`FinalizeCacheEntryUpload`), a minimal runtime-spawn benchmark, and local-only
+tar/zstd/mock-save timings on the same prepared cobra cache. Production
+`./save` metrics and two alternating clean save rounds ran alongside them.
+Values are milliseconds; VMs are ordered fast/medium/slow network.
+
+| phase | fast VM | medium VM | slow VM |
+|---|---:|---:|---:|
+| `CreateCacheEntry` cold | 38.0 | 126.5 | 218.9 |
+| `CreateCacheEntry` warm (same process/host) | 19.7 | 50.2 | 82.6 |
+| Put Blob 664 KiB cold | 79.2 | 322.6 | 609.9 |
+| Put Blob warm 664 KiB (two samples mean) | 29.8 | 60.8 | 79.3 |
+| Put Blob warm 1 B (connection reuse floor) | 8.7 | 39.0 | 70.9 |
+| `FinalizeCacheEntryUpload` | 43.1 | 83.6 | 105.9 |
+| **mandatory API sum** | **160.4** | **532.8** | **934.7** |
+| production action internal wall (metrics) | 156.0 | 502.8 | 925.8 |
+| local tar (median) + zstd level 3 (median) | 8.7 + 4.7 | 7.3 + 3.4 | 7.6 + 4.4 |
+| local mock save median (Bun start + archive + local HTTP) | 57.2 | 53.9 | 67.9 |
+| Node `-e` median | 66.5 | 61.5 | 43.7 |
+| Bun `-e` median | 15.3 | 16.0 | 9.3 |
+| Node bootstrap -> Bun save bundle early exit median | 103.0 | 97.1 | 67.2 |
+| Bun save bundle early exit median | 34.1 | 34.4 | 27.1 |
+
+The production internal wall is within 0-30 ms of the sum of just the three
+mandatory API calls on every VM. The 11-13 ms of tar+zstd work is fully hidden
+during `CreateCacheEntry`; the local mock save (including Bun startup) is
+54-68 ms. Upload cold-connection cost (`cold 664 KiB - warm 664 KiB`) was
+49 ms / 262 ms / 531 ms, while warm 664 KiB data transfer over the 1 B
+request was only 21 ms / 22 ms / 8 ms on fast/medium/slow VMs. On the slow VM
+about 87% of the upload is DNS/TCP/TLS establishment, not payload transfer,
+which explains why reducing the archive by 6.7% with zstd level 6 did not
+move wall time. The signed upload URL does not exist until the reserve
+response arrives, so its host cannot be preconnected before then.
+
+The dependency chain is strictly `CreateCacheEntry -> Put Blob ->
+FinalizeCacheEntryUpload`; each call supplies the input for the next, so no
+further overlap is possible in the single-block path. Minimum runtime chain
+is Node start (`node -e`) plus Bun/bundle (`bun-save-bundle`), which matches
+the measured wrapper time (for example 61.5 + 34.1 ~= 95.6 ms vs 97.1 ms on
+the slow VM). A Node-direct bundle could remove the Bun startup (~34 ms) but
+prior measurements showed Node's save internals and HTTP/compression were
+24-74 ms slower, and it still pays the 44-66 ms Node action start. The
+remaining external time in the clean paired rounds includes the runner's
+Start/Stop step transition overhead (about 80-160 ms), shared with upstream.
+
+For comparison, the same-VM clean saves were: medium VM fast 713-779 ms vs
+upstream 927-1002 ms (-16% to -29%); slow VM fast 1149-1158 ms vs upstream
+1394-1440 ms (-17.6% to -20.0%); one fast-VM pair hit 341 ms fast vs
+558-721 ms upstream (one other fast-VM round was a 2.96 s network outlier).
+On the slow VM, the mandatory API sum (935 ms) alone is 66% of upstream's
+~1417 ms total; even with zero action startup it leaves less than the 30%
+gap target once the shared runner step overhead is included. On the medium
+VM the API share is 55% and the same arithmetic leaves no room for a 30%
+gap at real Node/Bun startup costs. The 30% target is only reachable when
+the mandatory API share is low (the fast VM had 25% API share), not by
+further local optimization on API-bound VMs.
+
+#### Independent-VM loss rate and P95 for small-margin conditions
+
+The same run added four independent VMs per condition (four alternating
+rounds each, 16 paired samples per condition/operation, fresh keys, every
+restore checked with `cache-hit` and `go mod verify`). Paired delta is
+`(fast - upstream) / upstream`; paired P95 delta is the 95th percentile of
+the 16 paired deltas (negative is faster); raw P95 is the 95th percentile
+latency of fast vs upstream.
+
+| condition | op | n | losses | mean delta | median delta | paired P95 delta | raw P95 fast / upstream (ratio) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| macOS cobra | save | 16 | 1 (6.2%) | -21.3% | -20.3% | -10.2% | 1160 / 1405 (-17.4%) |
+| macOS cobra | restore | 16 | 1 (6.2%) | -27.1% | -29.0% | -12.5% | 1161 / 1566 (-25.9%) |
+| Linux x64 cobra | save | 16 | 1 (6.2%) | -22.1% | -23.2% | -12.8% | 1214 / 1407 (-13.7%) |
+| Linux x64 cobra | restore | 16 | 0 | -30.4% | -29.8% | -20.5% | 1206 / 1630 (-26.0%) |
+| Linux arm64 cobra | save | 16 | 0 | -27.7% | -24.9% | -19.8% | 1004 / 1231 (-18.4%) |
+| Linux arm64 cobra | restore | 16 | 0 | -36.1% | -35.7% | -24.8% | 930 / 1263 (-26.3%) |
+| Linux arm64 grpc-go | save | 16 | 0 | -47.6% | -48.8% | -32.6% | 1569 / 2531 (-38.0%) |
+| Linux arm64 grpc-go | restore | 16 | 0 | -27.8% | -24.3% | -19.2% | 1487 / 2505 (-40.6%) |
+
+Across all 8 condition/operations there were 3 losses in 128 paired samples
+(2.3%); every raw P95 and paired P95 was still faster, with paired P95
+improvements of -10.2% to -32.6% in this sample. One loss in each of the
+three save/restore rows above (worst +4.2%, +6.2%, +1.8%) is consistent with
+run-to-run host/network noise rather than a regression; no condition went
+below parity on the median or P95.
+
+#### Arm64 grpc-go restore: initial + additional measurements integrated
+
+| measurement set | n pairs | losses | mean delta | median delta | paired P95 delta | raw P95 fast / upstream (ratio) |
+|---|---:|---:|---:|---:|---:|---:|
+| initial final matrix, run 50605740185 | 2 | 1 (50%) | -4.1% | -4.1% | +0.4% | 2002 / 1994 (+0.4%) |
+| focused recheck, run 50608949636 | 4 | 0 | -24.6% | -23.0% | -14.7% | 1406 / 2069 (-32.0%) |
+| independent VMs, run 50613556589 | 16 | 0 | -27.8% | -24.3% | -19.2% | 1487 / 2505 (-40.6%) |
+| **all integrated** | **22** | **1 (4.5%)** | **-25.0%** | **-23.9%** | **-9.2%** | **1652 / 2137 (-22.7%)** |
+| recheck + independent (excluding initial slow-VM pair) | 20 | 0 | -27.1% | -24.1% | -13.4% | 1482 / 2242 (-33.9%) |
+
+The initial matrix pair came from a slow-network VM where both restores were
+1.66-2.02 s (upstream also rose from its usual 1.2-1.6 s to 1.8-2.1 s); the
+focused and independent sets both had zero losses and the integrated 95th
+percentile latency remained 22.7% faster (fast 1652 ms vs upstream 2137 ms).
+
 ### TCC versus gcc -O2
 
 [Run 50313762362](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50313762362)
