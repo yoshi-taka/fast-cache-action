@@ -1,0 +1,5 @@
+name: Release cache performance evaluation
+description: Compare released fast-cache-action entry points against actions/cache on one VM
+runs:
+  using: node24
+  main: runner.cjs

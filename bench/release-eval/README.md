@@ -1,0 +1,70 @@
+# Released v0.2.0 ecosystem performance evaluation
+
+`.github/workflows/release-perf.yml` is a dispatch-only comparison of the
+released `fast-cache-action` v0.2.0 distribution against
+`actions/cache` v6.1.0 across real dependency/build caches and four hosted
+runner platforms. It checks out both action distributions on the runner at
+the exact release commits; it does not build or use the current branch for
+the archive implementation.
+
+Each condition runs on one disposable VM with alternating order over rounds:
+
+- Round 1: fast save, upstream save; upstream restore + build + test, fast
+  restore + build + test.
+- Round 2 (and later): reversed save/restore order.
+
+Timed spans:
+
+- **Save**: direct invocation of each distribution's `dist/save-only` entry
+  point with the runner's cache service credentials.
+- **Restore**: direct invocation of each distribution's
+  `dist/restore-only` entry point from an empty cache directory.
+- **Install + build**: the ecosystem's dependency-install and build commands
+  after restore, with offline/local flags so a broken or incomplete cache is
+  visible. The cache directory is cleared before every restore; unrelated
+  build outputs live outside the cached path.
+- **Test**: the repository-specific smoke/unit test run after each build.
+
+The cached path is always `${{ runner.temp }}/cache`, with only the target
+ecosystem cache inside it. Cache sizes are read from the GitHub Actions cache
+API before the entries for the condition are deleted. The uncompressed file
+count and byte size are measured before saving, so archive/source compression
+ratios are derived from the same content that both actions saved.
+
+## Targets
+
+| Ecosystem | Repository | Cached target |
+| --- | --- | --- |
+| `go` | `grpc/grpc-go` | `GOMODCACHE` |
+| `npm` | `axios/axios` | npm cache (`NPM_CONFIG_CACHE`) |
+| `pnpm` | `vitejs/vite` | pnpm content-addressable store |
+| `rust` | `BurntSushi/ripgrep` | `CARGO_HOME` registry + `CARGO_TARGET_DIR` |
+| `python` | `psf/requests` | uv cache (wheels/metadata) |
+| `java` | `spring-projects/spring-petclinic` | `GRADLE_USER_HOME` |
+| `ruby` | `fastlane/fastlane` | Bundler install path |
+| `c` | `facebook/zstd` | `CCACHE_DIR` |
+| `playwright` | generated Playwright 1.66.1 Chromium smoke project | `PLAYWRIGHT_BROWSERS_PATH` |
+
+Repository commits are pinned in `eval.sh`. The Playwright condition uses a
+minimal generated project because the measured target is the browser cache
+distribution itself, not repository source.
+
+## Dispatch
+
+The workflow is registered on the default branch and can be dispatched on a
+branch containing the harness:
+
+```sh
+gh workflow run release-perf.yml --ref <branch> \
+  -f ecosystems=go,npm,pnpm,rust,python,java,ruby,c,playwright \
+  -f platforms=linux-x64,linux-arm64,macos,windows \
+  -f rounds=2 -f max_parallel=4
+```
+
+Artifacts contain per-condition `result.json` (events, cache API sizes,
+metrics, expected/restored stats, host fingerprint) and a combined
+`report.md` / `summary.json`. Each condition deletes its cache entries after
+collection, and the cleanup job removes any entries left by failed jobs.
+
+The completed v0.2.0 evaluation is recorded in
+[`bench/v0.2.0-release-eval.md`](../v0.2.0-release-eval.md).

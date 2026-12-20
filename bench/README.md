@@ -2323,6 +2323,24 @@ median +37.0%), so the difference is VM/shard noise rather than a preconnect
 regression; it also confirms that default-off retains nearly all of the
 performance margin while eliminating all speculative connections.
 
+### v0.2.0 release multi-ecosystem evaluation
+
+[bench/v0.2.0-release-eval.md](v0.2.0-release-eval.md) records a same-VM
+comparison of the released v0.2.0 distribution against `actions/cache`
+v6.1.0 across Go, npm, pnpm, Rust, Python, Java, Ruby, C/C++ (ccache) and
+Playwright browser caches on Linux x64/arm64, macOS and Windows (36
+conditions, 2 alternating rounds, 72 paired samples per operation; pooled
+P50/P95). Save won 68/72 (94.4%, median −38.9%) and restore won 68/72
+(94.4%, median −35.7%); restore + dependency install/build won 65/72
+(90.3%, median −14.0%) because shared build time dominates. All 144
+post-restore build/test checks passed and restored caches matched pre-save
+stats. Mean archive/source ratio was 45.7% vs 46.2% for upstream.
+
+The reusable evaluation harness and dispatch-only workflow live in
+[`bench/release-eval/`](release-eval/README.md) and
+`.github/workflows/release-perf.yml` (the runner checks out the exact release
+commits; no local clone or development-branch archive code is used).
+
 ## Reproducing on a runner
 
 Local production comparison (no cache service credentials needed):
