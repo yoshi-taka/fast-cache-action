@@ -73,7 +73,7 @@ entry-aligned byte-range experiment was also removed (36.2 s versus 9.8 s).
 Inode prefetch runs by default on GitHub-hosted Linux x64 runners with Bun
 (`FAST_CACHE_INODE_PREFETCH=0` disables it; `1` forces it). It targets
 first-time creation of large trees on the root ext4 filesystem. The helper
-starts only once the archive size is known and is at least 64 MiB (or for a
+starts only once the archive size is known and is at least 16 MiB (or for a
 chunked response of unknown size): tearing it down cost hundreds of
 milliseconds on tiny restores. A lookup-only hit or miss never starts the
 helper. It is independent of `FAST_CACHE_NOATIME`.
@@ -287,10 +287,11 @@ are low-risk to skip, but their saving is small compared with open/write/close.
   checks index references to identify live content. For these workloads,
   check whether the cache directory exists before restore and measure
   the install or build itself: a cache hit need not read every entry.
-- Save uses the `zstd` CLI when available (multi-threaded by default,
-  `FAST_CACHE_ZSTD_LEVEL`/`FAST_CACHE_ZSTD_THREADS` override level and
-  threads), with Bun's `node:zlib` zstd stream as fallback. Restore uses
-  Bun's libzstd streaming decoder.
+- Save uses the `zstd` CLI when available (multi-threaded by default, level
+  3, or level 5 on macOS where saves are source-bound; `FAST_CACHE_ZSTD_LEVEL`/
+  `FAST_CACHE_ZSTD_THREADS` override level and threads), with Bun's
+  `node:zlib` zstd stream as fallback. Restore uses Bun's libzstd streaming
+  decoder.
 - A full GC every 10,000 extracted files keeps RSS bounded on million-file
   trees; set `FAST_CACHE_GC_EVERY=0` to disable.
 - Optional sync paths:
