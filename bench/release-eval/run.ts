@@ -36,17 +36,18 @@ const evalSh = path.join(root, "bench", "release-eval", "eval.sh");
 const workspace = process.env.GITHUB_WORKSPACE || root;
 const runnerTempRaw = process.env.RUNNER_TEMP || process.env.TMPDIR || "/tmp";
 const workRaw = runnerTempRaw;
-const work = workRaw;
-const cachePath = path.join(workRaw, "cache");
-const resultsDir = path.join(workRaw, "results");
-const metricsDir = path.join(workRaw, "metrics");
-const logsDir = path.join(workRaw, "logs");
-const actionTmp = path.join(workRaw, "action-tmp");
+const runRootRaw = process.env.EVAL_RUN_DIR ? path.resolve(process.env.EVAL_RUN_DIR) : workRaw;
+const cachePath = path.join(runRootRaw, "cache");
+const resultsDir = path.join(runRootRaw, "results");
+const metricsDir = path.join(runRootRaw, "metrics");
+const logsDir = path.join(runRootRaw, "logs");
+const actionTmp = path.join(runRootRaw, "action-tmp");
 
 const ecosystem = process.env.ECOSYSTEM!;
 const platform = process.env.PLATFORM!;
 const evalId = process.env.EVAL_ID || `${ecosystem}-${platform}`;
 const rounds = Math.max(1, Math.min(5, Number(process.env.EVAL_ROUNDS || "2")));
+const orderSetting = (process.env.EVAL_ORDER || "").toUpperCase();
 const keepCache = process.env.EVAL_KEEP_CACHE === "1";
 const runId = process.env.GITHUB_RUN_ID || "local";
 const runAttempt = process.env.GITHUB_RUN_ATTEMPT || "1";
@@ -322,6 +323,7 @@ async function collect(failure?: string): Promise<void> {
         arch: process.env.RUNNER_ARCH || process.arch,
         runId,
         runAttempt,
+        order: orderSetting || "default",
         rounds,
         keyPrefix,
         repoSlug: readText("repo.txt"),
@@ -358,9 +360,18 @@ try {
     console.log(`actions: fast=${fastDir} upstream=${upstreamDir}`);
     runHelper(["warm"]);
 
+    function variantOrder(round: number, odd: Variant[], even: Variant[]): Variant[] {
+        if (orderSetting === "ABBA" || orderSetting === "BAAB") {
+            const first: Variant[] =
+                orderSetting === "ABBA" ? ["fast", "upstream"] : ["upstream", "fast"];
+            return round % 2 === 1 ? first : [...first].reverse();
+        }
+        return round % 2 === 1 ? odd : even;
+    }
+
     for (let round = 1; round <= rounds; round++) {
-        const saveOrder: Variant[] = round % 2 === 1 ? ["fast", "upstream"] : ["upstream", "fast"];
-        const restoreOrder: Variant[] = round % 2 === 1 ? ["upstream", "fast"] : ["fast", "upstream"];
+        const saveOrder = variantOrder(round, ["fast", "upstream"], ["upstream", "fast"]);
+        const restoreOrder = variantOrder(round, ["upstream", "fast"], ["fast", "upstream"]);
         for (const variant of saveOrder) {
             const label = `${variant}-r${round}`;
             runHelper(["snapshot", label]);

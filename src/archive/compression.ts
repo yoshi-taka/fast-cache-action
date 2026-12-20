@@ -13,6 +13,7 @@ import { availableParallelism, cpus } from "node:os";
 
 import { CompressionMethod } from "../constants";
 import * as metrics from "../metrics";
+import type { AdaptiveCompressionPlan } from "./adaptive";
 
 export type ArchiveFormat = "zstd" | "gzip" | "tar";
 
@@ -181,11 +182,21 @@ export function zstdProcessAvailable(): boolean {
  * The compressor used by the save path: a zstd process when one is available,
  * otherwise the in-process zlib stream.
  */
+let adaptivePolicy: AdaptiveCompressionPlan | null = null;
+
+export function setAdaptiveCompressionPolicy(policy: AdaptiveCompressionPlan | null): void {
+    adaptivePolicy = policy && policy.enabled ? policy : null;
+}
+
 function saveZstdLevel(): number {
-    const fallback = 3;
     const raw = process.env["FAST_CACHE_ZSTD_LEVEL"];
-    const parsed = raw !== undefined ? parseInt(raw, 10) : fallback;
-    return Number.isFinite(parsed) ? Math.max(1, Math.min(22, parsed)) : fallback;
+    if (raw !== undefined) {
+        const parsed = parseInt(raw, 10);
+        if (Number.isFinite(parsed)) {
+            return Math.max(1, Math.min(22, parsed));
+        }
+    }
+    return adaptivePolicy?.level ?? 3;
 }
 
 function defaultZstdThreads(): string {
@@ -208,7 +219,10 @@ function defaultZstdThreads(): string {
 export function createSaveCompressor(method: CompressionMethod): Transform {
     if (method !== CompressionMethod.Gzip && zstdProcessAvailable()) {
         const level = saveZstdLevel();
-        const threads = process.env["FAST_CACHE_ZSTD_THREADS"] ?? defaultZstdThreads();
+        let threads = process.env["FAST_CACHE_ZSTD_THREADS"];
+        if (threads === undefined) {
+            threads = adaptivePolicy?.threads === "all" ? "0" : defaultZstdThreads();
+        }
         return new ZstdProcessCompressor(["-q", `-${level}`, `-T${threads}`]);
     }
     return createCompressor(

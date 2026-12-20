@@ -162,7 +162,19 @@ jobs:
       fail-fast: false
       max-parallel: 6
       matrix:
-        repeat: [0, 1, 2, 3, 4, 5]
+        include:
+          - repeat: 0
+            order: ABBA
+          - repeat: 1
+            order: BAAB
+          - repeat: 2
+            order: ABBA
+          - repeat: 3
+            order: BAAB
+          - repeat: 4
+            order: ABBA
+          - repeat: 5
+            order: BAAB
     runs-on: macos-latest
     timeout-minutes: 40
     permissions:
@@ -175,6 +187,7 @@ jobs:
       ECOSYSTEM: python
       PLATFORM: macos
       EVAL_ROUNDS: "2"
+      EVAL_ORDER: ${{ matrix.order }}
       EVAL_ID: diag-python-macos-vm${{ matrix.repeat }}
       EVAL_FAST_REF: "yoshi-taka/fast-cache-action@v0.2.0"
       EVAL_UPSTREAM_REF: "actions/cache@v6.1.0"
@@ -293,8 +306,235 @@ jobs:
           path: ${{ runner.temp }}/diag-results
           if-no-files-found: ignore
 
+  cios-pnpm:
+    if: contains(inputs.suites, 'cios')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      ECOSYSTEM: pnpm
+      PLATFORM: linux-x64
+      EVAL_ROUNDS: "2"
+      EVAL_FAST_REF: "yoshi-taka/fast-cache-action@research/v0.3-performance"
+      EVAL_UPSTREAM_REF: "actions/cache@v6.1.0"
+      EVAL_FAST_DIR: ${{ inputs.fast_source == 'branch' && '.' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: inputs.fast_source != 'branch'
+        with:
+          repository: yoshi-taka/fast-cache-action
+          ref: 1cc9a0a35249fea291c6589f10fa2e2d4ddbf926
+          path: .eval-actions/fast
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: actions/cache
+          ref: 55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+          path: .eval-actions/upstream
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install pnpm
+        run: npm install -g pnpm@12.29.0
+      - name: Mount RustFS workspace
+        id: ws
+        uses: yoshi-taka/ci-os@instant-clone-kernel
+        with:
+          mount-point: ${{ runner.temp }}/ws
+          fallback: "false"
+      - name: Check mounted filesystem
+        run: |
+          test "${{ steps.ws.outputs.mounted }}" = "true"
+          findmnt -no FSTYPE -T "${{ runner.temp }}/ws"
+          findmnt -no FSTYPE -T "${{ runner.temp }}"
+      - name: Run ext4 pnpm comparison
+        uses: ./bench/release-eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVAL_RUN_DIR: ${{ runner.temp }}/run-ext4
+          EVAL_ID: cios-pnpm-ext4
+      - name: Run kfs pnpm comparison
+        uses: ./bench/release-eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVAL_RUN_DIR: ${{ runner.temp }}/ws/run-kfs
+          EVAL_ID: cios-pnpm-kfs
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-cios-pnpm-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/run-ext4/results
+            ${{ runner.temp }}/ws/run-kfs/results
+          if-no-files-found: ignore
+
+  cios-rust:
+    if: contains(inputs.suites, 'cios')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      ECOSYSTEM: rust
+      PLATFORM: linux-x64
+      EVAL_ROUNDS: "2"
+      EVAL_FAST_REF: "yoshi-taka/fast-cache-action@research/v0.3-performance"
+      EVAL_UPSTREAM_REF: "actions/cache@v6.1.0"
+      EVAL_FAST_DIR: ${{ inputs.fast_source == 'branch' && '.' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: inputs.fast_source != 'branch'
+        with:
+          repository: yoshi-taka/fast-cache-action
+          ref: 1cc9a0a35249fea291c6589f10fa2e2d4ddbf926
+          path: .eval-actions/fast
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: actions/cache
+          ref: 55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+          path: .eval-actions/upstream
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Mount RustFS workspace
+        id: ws
+        uses: yoshi-taka/ci-os@instant-clone-kernel
+        with:
+          mount-point: ${{ runner.temp }}/ws
+          fallback: "false"
+      - name: Check mounted filesystem
+        run: |
+          test "${{ steps.ws.outputs.mounted }}" = "true"
+          findmnt -no FSTYPE -T "${{ runner.temp }}/ws"
+          findmnt -no FSTYPE -T "${{ runner.temp }}"
+      - name: Run ext4 Rust comparison
+        uses: ./bench/release-eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVAL_RUN_DIR: ${{ runner.temp }}/run-ext4
+          EVAL_ID: cios-rust-ext4
+      - name: Run kfs Rust comparison
+        uses: ./bench/release-eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVAL_RUN_DIR: ${{ runner.temp }}/ws/run-kfs
+          EVAL_ID: cios-rust-kfs
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-cios-rust-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/run-ext4/results
+            ${{ runner.temp }}/ws/run-kfs/results
+          if-no-files-found: ignore
+
+  cios-python:
+    if: contains(inputs.suites, 'cios')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      ECOSYSTEM: python
+      PLATFORM: linux-x64
+      EVAL_ROUNDS: "2"
+      EVAL_FAST_REF: "yoshi-taka/fast-cache-action@research/v0.3-performance"
+      EVAL_UPSTREAM_REF: "actions/cache@v6.1.0"
+      EVAL_FAST_DIR: ${{ inputs.fast_source == 'branch' && '.' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: inputs.fast_source != 'branch'
+        with:
+          repository: yoshi-taka/fast-cache-action
+          ref: 1cc9a0a35249fea291c6589f10fa2e2d4ddbf926
+          path: .eval-actions/fast
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: actions/cache
+          ref: 55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+          path: .eval-actions/upstream
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: python -m pip install --disable-pip-version-check uv
+      - name: Mount RustFS workspace
+        id: ws
+        uses: yoshi-taka/ci-os@instant-clone-kernel
+        with:
+          mount-point: ${{ runner.temp }}/ws
+          fallback: "false"
+      - name: Check mounted filesystem
+        run: |
+          test "${{ steps.ws.outputs.mounted }}" = "true"
+          findmnt -no FSTYPE -T "${{ runner.temp }}/ws"
+          findmnt -no FSTYPE -T "${{ runner.temp }}"
+      - name: Run ext4 Python comparison
+        uses: ./bench/release-eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVAL_RUN_DIR: ${{ runner.temp }}/run-ext4
+          EVAL_ID: cios-python-ext4
+      - name: Run kfs Python comparison
+        uses: ./bench/release-eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVAL_RUN_DIR: ${{ runner.temp }}/ws/run-kfs
+          EVAL_ID: cios-python-kfs
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-cios-python-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/run-ext4/results
+            ${{ runner.temp }}/ws/run-kfs/results
+          if-no-files-found: ignore
+
   cleanup:
-    needs: [playwright-macos, pnpm-linux-arm64, python-macos-restore, hardlink-macos]
+    needs: [playwright-macos, pnpm-linux-arm64, python-macos-restore, hardlink-macos, cios-pnpm, cios-rust, cios-python]
     if: always()
     runs-on: ubuntu-latest
     permissions:

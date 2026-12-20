@@ -276,6 +276,18 @@ function sleep(ms: number): void {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+function waitForCacheVisible(key: string, timeoutMs = 30000): void {
+    const deadline = performance.now() + timeoutMs;
+    while (performance.now() < deadline) {
+        if (cacheQuery(`key=${encodeURIComponent(key)}`).some((item) => item.key === key)) {
+            sleep(1000);
+            return;
+        }
+        sleep(500);
+    }
+    throw new Error(`cache entry did not become visible: ${key}`);
+}
+
 function cacheInfoAndDelete(key: string): { sizeInBytes?: number; id?: number } {
     for (let attempt = 0; attempt < 30; attempt++) {
         const match = cacheQuery(`key=${encodeURIComponent(key)}`).find((item) => item.key === key);
@@ -507,15 +519,16 @@ async function runPlaywright(): Promise<any> {
     const variants: VariantSpec[] = [
         { label: "upstream", action: "upstream" },
         { label: "fast-default", action: "fast" },
-        { label: "fast-level3", action: "fast", env: { FAST_CACHE_ZSTD_LEVEL: "3" } },
-        { label: "fast-level1", action: "fast", env: { FAST_CACHE_ZSTD_LEVEL: "1" } },
-        { label: "fast-level3-t0", action: "fast", env: { FAST_CACHE_ZSTD_LEVEL: "3", FAST_CACHE_ZSTD_THREADS: "0" } },
-        { label: "fast-level1-t0", action: "fast", env: { FAST_CACHE_ZSTD_LEVEL: "1", FAST_CACHE_ZSTD_THREADS: "0" } },
-        { label: "fast-level3-block16", action: "fast", env: { FAST_CACHE_ZSTD_LEVEL: "3", FAST_CACHE_UPLOAD_BLOCK_SIZE: String(16 * 1024 * 1024) } },
-        { label: "fast-level3-block64", action: "fast", env: { FAST_CACHE_ZSTD_LEVEL: "3", FAST_CACHE_UPLOAD_BLOCK_SIZE: String(64 * 1024 * 1024) } },
-        { label: "fast-level3-conc4", action: "fast", env: { FAST_CACHE_ZSTD_LEVEL: "3", CACHE_UPLOAD_CONCURRENCY: "4" } },
-        { label: "fast-level3-conc16", action: "fast", env: { FAST_CACHE_ZSTD_LEVEL: "3", CACHE_UPLOAD_CONCURRENCY: "16" } },
-        { label: "fast-level3-syncread", action: "fast", env: { FAST_CACHE_ZSTD_LEVEL: "3", FAST_CACHE_SYNC_READ: "1" } },
+        { label: "fast-adaptive-off", action: "fast", env: { FAST_CACHE_ADAPTIVE_COMPRESSION: "0" } },
+        { label: "fast-level3", action: "fast", env: { FAST_CACHE_ADAPTIVE_COMPRESSION: "0", FAST_CACHE_ZSTD_LEVEL: "3" } },
+        { label: "fast-level1", action: "fast", env: { FAST_CACHE_ADAPTIVE_COMPRESSION: "0", FAST_CACHE_ZSTD_LEVEL: "1" } },
+        { label: "fast-level3-t0", action: "fast", env: { FAST_CACHE_ADAPTIVE_COMPRESSION: "0", FAST_CACHE_ZSTD_LEVEL: "3", FAST_CACHE_ZSTD_THREADS: "0" } },
+        { label: "fast-level1-t0", action: "fast", env: { FAST_CACHE_ADAPTIVE_COMPRESSION: "0", FAST_CACHE_ZSTD_LEVEL: "1", FAST_CACHE_ZSTD_THREADS: "0" } },
+        { label: "fast-level3-block16", action: "fast", env: { FAST_CACHE_ADAPTIVE_COMPRESSION: "0", FAST_CACHE_ZSTD_LEVEL: "3", FAST_CACHE_UPLOAD_BLOCK_SIZE: String(16 * 1024 * 1024) } },
+        { label: "fast-level3-block64", action: "fast", env: { FAST_CACHE_ADAPTIVE_COMPRESSION: "0", FAST_CACHE_ZSTD_LEVEL: "3", FAST_CACHE_UPLOAD_BLOCK_SIZE: String(64 * 1024 * 1024) } },
+        { label: "fast-level3-conc4", action: "fast", env: { FAST_CACHE_ADAPTIVE_COMPRESSION: "0", FAST_CACHE_ZSTD_LEVEL: "3", CACHE_UPLOAD_CONCURRENCY: "4" } },
+        { label: "fast-level3-conc16", action: "fast", env: { FAST_CACHE_ADAPTIVE_COMPRESSION: "0", FAST_CACHE_ZSTD_LEVEL: "3", CACHE_UPLOAD_CONCURRENCY: "16" } },
+        { label: "fast-level3-syncread", action: "fast", env: { FAST_CACHE_ADAPTIVE_COMPRESSION: "0", FAST_CACHE_ZSTD_LEVEL: "3", FAST_CACHE_SYNC_READ: "1" } },
         { label: "fast-default-block64", action: "fast", env: { FAST_CACHE_UPLOAD_BLOCK_SIZE: String(64 * 1024 * 1024) } }
     ];
     const saves: any[] = [];
@@ -575,6 +588,7 @@ async function runHardlink(): Promise<any> {
     runHelper(["warm"]);
     const saved = invokeSave({ label: "cache", action: "fast" }, 0, true);
     const key = saved.key;
+    waitForCacheVisible(key);
     const variants: Array<{ label: string; action: Variant; env: Record<string, string> }> = [
         { label: "upstream", action: "upstream", env: {} },
         { label: "fast-seq", action: "fast", env: { FAST_CACHE_HARDLINK_CONCURRENCY: "1" } },

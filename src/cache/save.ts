@@ -9,8 +9,9 @@ import { ValidationError } from "../errors";
 import * as metrics from "../metrics";
 import { createArchiveStream, estimateArchiveWithinLimit, planParallelFragments, type TarCreateStats } from "../archive/writer";
 import { createFramedArchiveStream, SINGLE_STREAM_MARKER } from "../archive/framed";
+import { recordAdaptiveMetrics, sampleAdaptiveCompression, type AdaptiveCompressionPlan } from "../archive/adaptive";
 import { resolvePaths, workspacePath } from "../archive/paths";
-import { compressSaveIterable } from "../archive/compression";
+import { compressSaveIterable, setAdaptiveCompressionPolicy } from "../archive/compression";
 import {
     getCacheMode,
     getCacheServiceVersion,
@@ -232,6 +233,17 @@ async function streamArchive(
         onFileBytes: (bytes: number) => metrics.addBytes("archive.read", bytes),
         onStats
     };
+    let adaptivePlan: AdaptiveCompressionPlan | null = null;
+    if (method === CompressionMethod.Gzip) {
+        setAdaptiveCompressionPolicy(null);
+        recordAdaptiveMetrics(null, method);
+    } else {
+        metrics.start("save.adaptiveSample");
+        adaptivePlan = sampleAdaptiveCompression(roots);
+        metrics.end("save.adaptiveSample");
+        recordAdaptiveMetrics(adaptivePlan, method);
+        setAdaptiveCompressionPolicy(adaptivePlan);
+    }
     // Start producing archive bytes before the reservation settles: walking,
     // reading and compression overlap the CreateCacheEntry round trip instead
     // of serializing behind it. On reservation failure for-await closes the

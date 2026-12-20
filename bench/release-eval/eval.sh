@@ -16,14 +16,15 @@ else
   WORK="$RUNNER_TEMP_RAW"
 fi
 
-CACHE="$WORK/cache"
-BUILD="$WORK/build"
+RUN_ROOT="${EVAL_RUN_DIR:-$WORK}"
+CACHE="$RUN_ROOT/cache"
+BUILD="$RUN_ROOT/build"
 SETUP="$WORK/setup"
 REPO="$WORK/work/repo"
-RES="$WORK/results"
-METRICS_DIR="$WORK/metrics"
-LOGS="$WORK/logs"
-mkdir -p "$RES" "$METRICS_DIR" "$LOGS" "$WORK/work"
+RES="$RUN_ROOT/results"
+METRICS_DIR="$RUN_ROOT/metrics"
+LOGS="$RUN_ROOT/logs"
+mkdir -p "$RES" "$METRICS_DIR" "$LOGS" "$WORK/work" "$RUN_ROOT"
 
 native() {
   if command -v cygpath >/dev/null 2>&1; then
