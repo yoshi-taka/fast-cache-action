@@ -2185,6 +2185,77 @@ P5 −5.7%, P95 +36.6%, raw P95 4720/6056 ms; first restore only was 7/8 wins,
 mean +25.7%. The repeated-restore tail on macOS remains an open restore/disk
 investigation, not a preconnect issue.
 
+### macOS grpc-go restore: extraction modes, APFS writeback and queues
+
+[Run 50637226043](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50637226043)
+ran 4 macOS VMs × 3 rounds × 10 variants (120 balanced-order trials) on one
+47.1 MB compressed / 176.0 MB tar grpc-go module cache (9,118 files, 2,515
+directories, 11,633 entries). Every trial extracted the same downloaded
+archive offline except `online-w4`, which ran the production restore action.
+Each trial started from a flushed filesystem; cumulative APFS disk writes and
+transfers came from `iostat -Id`, the writeback drain from a following timed
+`sync`, and worker/queue counters from `FAST_CACHE_WRITE_DIAG=1`. All 120
+trials succeeded. Medians over 12 samples:
+
+| Variant | wall ms | P95 | max | disk MB | xfers | sync ms | sync MB | parser wait ms | queue max | batch max ms | create ms* | meta ms* |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| fresh-w1 | 1467 | 1771 | 1771 | 197 | 10141 | 28.4 | 3.8 | 930 | 248 | 32.3 | 539 | 174 |
+| fresh-w2 | 1259 | 1453 | 1453 | 195 | 9972 | 44.7 | 4.2 | 552 | 231 | 25.2 | 835 | 301 |
+| fresh-w4 | 1201 | 1419 | 1419 | 194 | 9861 | 38.6 | 4.1 | 303 | 161 | 39.0 | 1270 | 562 |
+| delete-w1 | 1607 | 2333 | 2333 | 195 | 9802 | 41.6 | 4.3 | 1000 | 248 | 20.0 | 583 | 176 |
+| delete-w2 | 1254 | 1429 | 1429 | 195 | 9717 | 40.4 | 4.0 | 536 | 218 | 19.7 | 808 | 283 |
+| delete-w4 | 1183 | 1392 | 1392 | 195 | 9748 | 40.0 | 4.1 | 267 | 166 | 39.5 | 1274 | 559 |
+| overwrite-w1 | 2174 | 2736 | 2736 | 197 | 10125 | 40.2 | 3.6 | 1766 | 248 | 38.8 | 1212 | 168 |
+| overwrite-w2 | 1658 | 2314 | 2314 | 195 | 9985 | 38.5 | 3.0 | 1129 | 231 | 42.0 | 1805 | 266 |
+| overwrite-w4 | 1584 | 2625 | 2625 | 195 | 9975 | 37.1 | 3.5 | 542 | 167 | 67.7 | 2677 | 474 |
+| online-w4 | 1949 | 3543 | 3543 | 201 | 10824 | 31.2 | 2.1 | — | — | — | — | — |
+
+* create/meta/batch times are summed across all worker batches, not wall
+time. The parser waits for pool capacity when the 256-job queue is full.
+All 9,036 small files went through the JS worker pool (82 larger files used
+the main-thread path): 9,036 `futimens` calls, no `chmod` calls, and 0 native
+writer files on macOS. Each worker job on fresh targets did one exclusive
+create; on overwrite targets all 9,036 hit EEXIST and were unlinked and
+recreated (9,036 lstat+unlink cycles), which explains the larger create time
+and ~0.4–0.9 s wall penalty rather than extra APFS bytes. Existing Go module
+cache trees are read-only, so the harness granted owner write to the
+overwrite target before each overwrite trial; a raw read-only tree would
+fail instead of overwriting.
+
+Findings:
+
+- Four workers remain the right macOS default: 1→4 workers cut fresh/delete
+  median from 1467/1607 to 1201/1183 ms and parser capacity wait from
+  930/1000 to 303/267 ms; 2 workers are within 5–6% of 4.
+- Overwrite costs 1584–2174 ms versus 1183–1467 ms fresh/delete and doubles
+  worker create time; writing bytes/metadata does not add APFS write volume.
+- APFS writes are steady ~194–197 MB (9.7–10.1k transfers) during every
+  1.2–2.2 s extraction; the post-extraction `sync` drains only 2–4 MB in
+  30–45 ms. A no-sync repeat sequence ([run 50637891289](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50637891289),
+  4 VMs: 8 offline fresh-w4 + 6 online-w4 extractions back to back) had
+  offline median 1312 ms / max 1998 ms, online median 1626 ms / P95 3072 ms /
+  max 3212 ms, and a final sync of 52–68 ms (5–15 MB); it did **not**
+  reproduce the 8.5–8.8 s stalls.
+- A traced production loop ([run 50638109367](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50638109367),
+  4 fresh VMs × 4 rounds = 16 grpc-go restore pairs, all verified) won 16/16,
+  mean +28.2%, median +24.5% (min +6.9%); median spans were lookup 70 ms,
+  connect 116 ms, extract 2,030 ms (download 1,920 ms, decompress 1,096 ms,
+  extractor 827 ms, body wait 435 ms, finish-after-body 133 ms), max fast
+  restore 4,599 ms. No extraction outlier appeared.
+- The earlier 32-pair independent-VM restore run had 4 macOS losses: three
+  late-round fast stalls of 8.5–8.8 s and one first-round −5.7% pair. Neither
+  the isolated extraction modes/workers, the no-sync backlog loop, nor the 16
+  traced production pairs reproduced them. The tail is therefore not an
+  extraction-mode, worker-count or APFS-writeback artifact in these tests;
+  remaining likely sources are runner disk pauses during the broader
+  wipe/verify/upstream sequence or occasional network stalls. This remains
+  open until an outlier is captured with the per-span trace.
+- macOS grpc-go save loss reproducibility check ([same run 50637226043](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50637226043),
+  4 fresh VMs × 4 alternating rounds = 16 save pairs): 16/16 wins, mean
+  +40.0%, median +41.4%, min +29.4%, max +52.0%. The isolated −4.1% loss in
+  the default-off final matrix was not reproduced; treat it as a single-VM or
+  shard outlier rather than a systematic save regression.
+
 ### Final 20-condition comparison against actions/cache (default opt-out)
 
 [Run 50630513287](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50630513287)
