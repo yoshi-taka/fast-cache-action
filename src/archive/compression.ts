@@ -192,9 +192,10 @@ function defaultZstdThreads(): string {
     const count = typeof availableParallelism === "function"
         ? availableParallelism()
         : cpus().length;
-    // Leave a core for the tar producer and upload loop. TinyC/JS handles
-    // every entry while zstd compresses, so using every core for zstd was
-    // slower on the 4-vCPU arm64 runner (about 7-10% in local mock saves).
+    // Leave a core for the tar producer and upload loop. The JS or native
+    // encoder handles every entry while zstd compresses, so using every core
+    // for zstd was slower on the 4-vCPU arm64 runner (about 7-10% in local
+    // mock saves). FAST_CACHE_ZSTD_THREADS overrides the count.
     return count >= 3 ? String(count - 1) : "0";
 }
 
