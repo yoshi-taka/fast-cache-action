@@ -4,6 +4,7 @@ coverage/
 *.tsbuildinfo
 *.log
 *.jsonl
+.eval-actions/
 .env
 .env.*
 .DS_Store
