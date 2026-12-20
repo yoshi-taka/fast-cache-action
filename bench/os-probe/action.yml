@@ -1,0 +1,24 @@
+name: 'OS variant probe'
+description: 'Run save or restore variants against the real cache service on one VM'
+inputs:
+  mode:
+    description: 'save, seed or restore'
+    required: true
+  tree:
+    description: 'Cache root path'
+    required: true
+  prefix:
+    description: 'Key prefix unique to this job'
+    required: true
+  variants:
+    description: 'JSON array of {name, env} variant descriptors'
+    required: true
+  rounds:
+    description: 'Number of alternating rounds'
+    default: '1'
+  tag:
+    description: 'Result file tag'
+    default: 'probe'
+runs:
+  using: 'node24'
+  main: 'variant-probe.cjs'
