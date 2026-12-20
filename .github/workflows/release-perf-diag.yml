@@ -224,8 +224,77 @@ jobs:
           path: ${{ runner.temp }}/results
           if-no-files-found: ignore
 
+  hardlink-macos:
+    if: contains(inputs.suites, 'hardlink')
+    strategy:
+      fail-fast: false
+      matrix:
+        repeat: [0, 1]
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      ECOSYSTEM: python
+      PLATFORM: macos
+      DIAG_SUITE: hardlink
+      EVAL_SCRIPT: diag.ts
+      DIAG_ROUNDS: "2"
+      EVAL_ID: diag-hardlink-macos-${{ matrix.repeat }}
+      EVAL_FAST_REF: "yoshi-taka/fast-cache-action@v0.2.0"
+      EVAL_UPSTREAM_REF: "actions/cache@v6.1.0"
+      EVAL_FAST_DIR: ${{ inputs.fast_source == 'branch' && '.' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: inputs.fast_source != 'branch'
+        with:
+          repository: yoshi-taka/fast-cache-action
+          ref: 1cc9a0a35249fea291c6589f10fa2e2d4ddbf926
+          path: .eval-actions/fast
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: actions/cache
+          ref: 55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+          path: .eval-actions/upstream
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: python -m pip install --disable-pip-version-check uv
+      - name: Verify release distribution revisions
+        if: inputs.fast_source != 'branch'
+        run: |
+          test "$(git -C .eval-actions/fast rev-parse HEAD)" = "1cc9a0a35249fea291c6589f10fa2e2d4ddbf926"
+          test "$(git -C .eval-actions/upstream rev-parse HEAD)" = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
+      - name: Run hardlink restore diagnostics
+        uses: ./bench/release-eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-hardlink-macos-${{ matrix.repeat }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diag-results
+          if-no-files-found: ignore
+
   cleanup:
-    needs: [playwright-macos, pnpm-linux-arm64, python-macos-restore]
+    needs: [playwright-macos, pnpm-linux-arm64, python-macos-restore, hardlink-macos]
     if: always()
     runs-on: ubuntu-latest
     permissions:

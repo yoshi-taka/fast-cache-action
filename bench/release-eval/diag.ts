@@ -114,7 +114,7 @@ function trimMetrics(metrics: any[] | null): any[] | null {
     });
 }
 
-function invokeSave(spec: VariantSpec, round: number): any {
+function invokeSave(spec: VariantSpec, round: number, keepCacheEntry = false): any {
     const key = `${keyPrefix}-${spec.label}-r${round}`;
     const entrypoint = path.join(actions[spec.action], "dist", "save-only", "index.js");
     const output = path.join(diagTmp, `${spec.label}-r${round}-output.txt`);
@@ -148,7 +148,7 @@ function invokeSave(spec: VariantSpec, round: number): any {
         throw new Error(`${spec.label} save failed (${result.status}):\n${(result.stderr || "").slice(-2000)}`);
     }
     const metrics = spec.action === "fast" ? trimMetrics(readJsonl(metricsFile)) : null;
-    const cache = cacheInfoAndDelete(key);
+    const cache = keepCacheEntry ? {} : cacheInfoAndDelete(key);
     return {
         label: spec.label,
         action: spec.action,
@@ -170,6 +170,47 @@ function invokeSave(spec: VariantSpec, round: number): any {
                   }))[0] ?? null
             : null
     };
+}
+
+function invokeRestore(label: string, round: number, key: string, extraEnv: Record<string, string> = {}, action = "fast"): any {
+    const entrypoint = path.join(actions[action as Variant], "dist", "restore-only", "index.js");
+    const output = path.join(diagTmp, `${label}-r${round}-output.txt`);
+    const state = path.join(diagTmp, `${label}-r${round}-state.txt`);
+    const metricsFile = path.join(diagDir, `restore-${label}-r${round}.jsonl`);
+    writeFileSync(output, "");
+    writeFileSync(state, "");
+    const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        ...extraEnv,
+        INPUT_PATH: cachePath,
+        INPUT_KEY: key,
+        INPUT_ENABLECROSSOSARCHIVE: "false",
+        "INPUT_FAIL-ON-CACHE-MISS": "true",
+        GITHUB_OUTPUT: output,
+        GITHUB_STATE: state
+    };
+    if (action === "fast") env.FAST_CACHE_METRICS_FILE = metricsFile;
+    else delete env.FAST_CACHE_METRICS_FILE;
+    console.log(`diag restore ${label} r${round} key=${key}`);
+    const started = performance.now();
+    const result = spawnSync(nodeBin, [entrypoint], {
+        cwd: workspace,
+        env,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        maxBuffer: 32 * 1024 * 1024
+    });
+    const ms = Math.round(performance.now() - started);
+    if (result.error) throw result.error;
+    if (result.status !== 0) {
+        throw new Error(`${label} restore failed (${result.status}):\n${(result.stderr || "").slice(-2000)}`);
+    }
+    const outputText = readFileSync(output, "utf8");
+    if (!/^cache-hit=(?:true|<<[^\n]+\ntrue)/m.test(outputText)) {
+        throw new Error(`${label} restore did not report cache-hit=true`);
+    }
+    const metrics = action === "fast" ? trimMetrics(readJsonl(metricsFile)) : null;
+    return { label, action, round, key, ms, metrics };
 }
 
 function cacheQuery(query: string): any[] {
@@ -530,11 +571,48 @@ async function runPnpm(): Promise<any> {
     return { suite: "pnpm", tools, originalStats, copyStats, saves };
 }
 
+async function runHardlink(): Promise<any> {
+    runHelper(["warm"]);
+    const saved = invokeSave({ label: "cache", action: "fast" }, 0, true);
+    const key = saved.key;
+    const variants: Array<{ label: string; action: Variant; env: Record<string, string> }> = [
+        { label: "upstream", action: "upstream", env: {} },
+        { label: "fast-seq", action: "fast", env: { FAST_CACHE_HARDLINK_CONCURRENCY: "1" } },
+        { label: "fast-c8", action: "fast", env: { FAST_CACHE_HARDLINK_CONCURRENCY: "8" } },
+        { label: "fast-default", action: "fast", env: {} },
+        { label: "fast-c64", action: "fast", env: { FAST_CACHE_HARDLINK_CONCURRENCY: "64" } }
+    ];
+    const restores: any[] = [];
+    for (let round = 1; round <= rounds; round++) {
+        const ordered = round % 2 === 1 ? variants : [...variants].reverse();
+        for (const variant of ordered) {
+            runHelper(["reset"]);
+            const result = invokeRestore(
+                variant.label,
+                round,
+                key,
+                variant.env,
+                variant.action
+            );
+            runHelper(["stats-check", `hardlink-${variant.label}-r${round}`]);
+            restores.push(result);
+        }
+    }
+    // Verify the restored cache still builds and tests after the parallel path.
+    runHelper(["reset"]);
+    const verifyRestore = invokeRestore("fast-verify", 1, key, {}, "fast");
+    runHelper(["stats-check", "hardlink-fast-verify"]);
+    runHelper(["measure", "hardlink-verify"]);
+    runHelper(["test", "hardlink-verify"]);
+    return { suite: "hardlink", saved, restores, verifyRestore };
+}
+
 let failure: string | undefined;
 let payload: any;
 try {
     if (suite === "playwright") payload = await runPlaywright();
     else if (suite === "pnpm") payload = await runPnpm();
+    else if (suite === "hardlink") payload = await runHardlink();
     else throw new Error(`unknown DIAG_SUITE ${suite}`);
 } catch (error) {
     failure = String((error as Error)?.stack || error);

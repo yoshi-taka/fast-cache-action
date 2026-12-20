@@ -52,8 +52,12 @@ const runId = process.env.GITHUB_RUN_ID || "local";
 const runAttempt = process.env.GITHUB_RUN_ATTEMPT || "1";
 const keyPrefix = `relperf-${runId}-${runAttempt}-${evalId}`;
 
-const fastDir = path.join(workspace, ".eval-actions", "fast");
-const upstreamDir = path.join(workspace, ".eval-actions", "upstream");
+const fastDir = process.env.EVAL_FAST_DIR
+    ? path.resolve(workspace, process.env.EVAL_FAST_DIR)
+    : path.join(workspace, ".eval-actions", "fast");
+const upstreamDir = process.env.EVAL_UPSTREAM_DIR
+    ? path.resolve(workspace, process.env.EVAL_UPSTREAM_DIR)
+    : path.join(workspace, ".eval-actions", "upstream");
 const actions: Record<Variant, string> = { fast: fastDir, upstream: upstreamDir };
 
 for (const dir of [resultsDir, metricsDir, logsDir, actionTmp]) {

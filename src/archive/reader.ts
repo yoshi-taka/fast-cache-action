@@ -41,6 +41,7 @@ import { availableParallelism, cpus } from "node:os";
 import * as path from "node:path";
 
 import { ArchiveError } from "../errors";
+import * as metrics from "../metrics";
 
 /**
  * FileHandle audit. Every asynchronous handle is recorded by fd together with
@@ -324,6 +325,14 @@ export class TarExtractor {
     private smallFiles = 0;
     private writePool?: WritePool;
     private readonly pendingHardlinks: PendingHardlink[] = [];
+    private readonly hardlinkConcurrency: number;
+    private hardlinkSourceMs = 0;
+    private hardlinkSafetyMs = 0;
+    private hardlinkTargetPrepMs = 0;
+    private hardlinkLinkMs = 0;
+    private finishWriterWaitMs = 0;
+    private finishHardlinkMs = 0;
+    private finishDirMetaMs = 0;
     private openHandles = 0;
     private readonly dirMeta = new Map<string, DirMeta>();
     private inlineJobs: WriteJob[] = [];
@@ -368,6 +377,10 @@ export class TarExtractor {
         );
         this.fastTar = options.fastTar === true;
         this.onDeferredHardlink = options.onDeferredHardlink;
+        const hardlinkEnv = parseInt(process.env["FAST_CACHE_HARDLINK_CONCURRENCY"] ?? "", 10);
+        this.hardlinkConcurrency = Number.isFinite(hardlinkEnv) && hardlinkEnv > 0
+            ? Math.min(64, Math.floor(hardlinkEnv))
+            : Math.min(32, this.concurrency);
         const noatimeRoots = options.noatimeRoots;
         this.noatimeRoots =
             noatimeRoots && noatimeRoots.length > 0
@@ -1752,9 +1765,26 @@ export class TarExtractor {
             }
             throw new ArchiveError(`Truncated tar metadata (${this.meta?.remaining ?? 0} bytes missing)`);
         }
+        const writerWaitStart = performance.now();
         await this.closeCurrentAndWait();
+        this.finishWriterWaitMs = performance.now() - writerWaitStart;
+        const hardlinkStart = performance.now();
         await this.resolveHardlinks();
+        this.finishHardlinkMs = performance.now() - hardlinkStart;
+        const dirMetaStart = performance.now();
         this.applyDirectoryMetadata();
+        this.finishDirMetaMs = performance.now() - dirMetaStart;
+        if (metrics.metricsEnabled()) {
+            metrics.setMeta("finishWriterWaitMs", this.finishWriterWaitMs);
+            metrics.setMeta("finishHardlinkMs", this.finishHardlinkMs);
+            metrics.setMeta("finishDirMetaMs", this.finishDirMetaMs);
+            metrics.setMeta("hardlinkSourceMs", this.hardlinkSourceMs);
+            metrics.setMeta("hardlinkSafetyMs", this.hardlinkSafetyMs);
+            metrics.setMeta("hardlinkTargetPrepMs", this.hardlinkTargetPrepMs);
+            metrics.setMeta("hardlinkLinkMs", this.hardlinkLinkMs);
+            metrics.setMeta("hardlinkCount", this.pendingHardlinks.length);
+            metrics.setMeta("hardlinkConcurrency", this.hardlinkConcurrency);
+        }
         if (this.firstError) {
             throw this.firstError;
         }
@@ -1772,6 +1802,7 @@ export class TarExtractor {
     private async checkHardlinkSource(
         linkTarget: string
     ): Promise<{ status: "missing" } | { status: "ok"; dev: bigint; ino: bigint }> {
+        const safetyStart = performance.now();
         for (const blocked of [...this.blockedSymlinks, ...this.symlinkParents]) {
             if (isUnderNormalized(linkTarget, blocked)) {
                 throw new ArchiveError(`Hardlink target is below an archive symlink: ${linkTarget}`);
@@ -1782,6 +1813,7 @@ export class TarExtractor {
             real = await realpath(linkTarget);
         } catch (err) {
             if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+                this.hardlinkSafetyMs += performance.now() - safetyStart;
                 return { status: "missing" };
             }
             throw err;
@@ -1790,11 +1822,14 @@ export class TarExtractor {
         if (!canonical.some(root => isUnderNormalized(real, root))) {
             throw new ArchiveError(`Hardlink target escapes allowed roots: ${linkTarget}`);
         }
+        this.hardlinkSafetyMs += performance.now() - safetyStart;
+        const sourceStart = performance.now();
         let source;
         try {
             source = await lstat(linkTarget, { bigint: true });
         } catch (err) {
             if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+                this.hardlinkSourceMs += performance.now() - sourceStart;
                 return { status: "missing" };
             }
             throw err;
@@ -1802,7 +1837,80 @@ export class TarExtractor {
         if (source.isSymbolicLink() || !source.isFile()) {
             throw new ArchiveError(`Hardlink source is not a regular file: ${linkTarget}`);
         }
+        this.hardlinkSourceMs += performance.now() - sourceStart;
         return { status: "ok", dev: source.dev, ino: source.ino };
+    }
+
+    /** Paths that can interact: equal or one is an ancestor of the other. */
+    private hardlinkPathsConflict(left: string, right: string): boolean {
+        return (
+            left === right ||
+            isUnderNormalized(left, right) ||
+            isUnderNormalized(right, left)
+        );
+    }
+
+    private hardlinksConflict(left: PendingHardlink, right: PendingHardlink): boolean {
+        // Same-source links are safe concurrently. Only a target that can
+        // replace/remove another path, or a duplicate target whose archive
+        // order determines the winner, needs serialization.
+        return (
+            this.hardlinkPathsConflict(left.target, right.target) ||
+            this.hardlinkPathsConflict(left.target, right.linkTarget) ||
+            this.hardlinkPathsConflict(right.target, left.linkTarget)
+        );
+    }
+
+    private async resolveOneHardlink(
+        item: PendingHardlink
+    ): Promise<{ status: "linked" | "missing" } | { status: "error"; error: Error }> {
+        try {
+            const source = await this.checkHardlinkSource(item.linkTarget);
+            if (source.status === "missing") {
+                return { status: "missing" };
+            }
+            const targetPrepStart = performance.now();
+            await this.ensureDir(path.dirname(item.target));
+            try {
+                const existing = await lstat(item.target);
+                if (existing.isDirectory() && !existing.isSymbolicLink()) {
+                    throw new ArchiveError(`Cannot replace directory with hardlink: ${item.target}`);
+                }
+                await unlink(item.target);
+                this.invalidateDirectoryState(item.target);
+            } catch (err) {
+                if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+                    throw err;
+                }
+            }
+            this.hardlinkTargetPrepMs += performance.now() - targetPrepStart;
+            const linkStart = performance.now();
+            await link(item.linkTarget, item.target);
+            let linked;
+            try {
+                linked = await lstat(item.target, { bigint: true });
+            } catch (err) {
+                await unlink(item.target).catch(() => undefined);
+                throw err;
+            }
+            if (
+                linked.isSymbolicLink() ||
+                !linked.isFile() ||
+                linked.dev !== source.dev ||
+                linked.ino !== source.ino
+            ) {
+                await unlink(item.target).catch(() => undefined);
+                throw new ArchiveError(`Hardlink source changed while linking: ${item.linkTarget}`);
+            }
+            this.hardlinkLinkMs += performance.now() - linkStart;
+            return { status: "linked" };
+        } catch (err) {
+            const code = (err as NodeJS.ErrnoException).code;
+            if (code === "ENOENT") {
+                return { status: "missing" };
+            }
+            return { status: "error", error: err as Error };
+        }
     }
 
     private async resolveHardlinks(): Promise<void> {
@@ -1810,52 +1918,64 @@ export class TarExtractor {
         let progress = true;
         while (pending.length > 0 && progress) {
             progress = false;
-            const next: PendingHardlink[] = [];
-            for (const item of pending) {
-                try {
-                    const source = await this.checkHardlinkSource(item.linkTarget);
-                    if (source.status === "missing") {
-                        next.push(item);
-                        continue;
-                    }
-                    await this.ensureDir(path.dirname(item.target));
-                    try {
-                        const existing = await lstat(item.target);
-                        if (existing.isDirectory() && !existing.isSymbolicLink()) {
-                            throw new ArchiveError(`Cannot replace directory with hardlink: ${item.target}`);
-                        }
-                        await unlink(item.target);
-                        this.invalidateDirectoryState(item.target);
-                    } catch (err) {
-                        if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-                            throw err;
+            const results = new Array<{ status: "linked" | "missing" } | { status: "error"; error: Error } | undefined>(
+                pending.length
+            );
+            const inflight: Array<{ index: number; item: PendingHardlink; promise: Promise<void> }> = [];
+            let nextIndex = 0;
+            let firstErrorIndex = -1;
+            let firstError: Error | undefined;
+            const launch = (index: number, item: PendingHardlink): void => {
+                const entry = { index, item, promise: Promise.resolve() };
+                entry.promise = this.resolveOneHardlink(item).then(result => {
+                    results[index] = result;
+                    if (result.status === "error") {
+                        if (firstErrorIndex < 0 || index < firstErrorIndex) {
+                            firstErrorIndex = index;
+                            firstError = result.error;
                         }
                     }
-                    await link(item.linkTarget, item.target);
-                    let linked;
-                    try {
-                        linked = await lstat(item.target, { bigint: true });
-                    } catch (err) {
-                        await unlink(item.target).catch(() => undefined);
-                        throw err;
+                    const position = inflight.indexOf(entry);
+                    if (position >= 0) {
+                        inflight.splice(position, 1);
                     }
-                    if (
-                        linked.isSymbolicLink() ||
-                        !linked.isFile() ||
-                        linked.dev !== source.dev ||
-                        linked.ino !== source.ino
+                });
+                inflight.push(entry);
+            };
+            try {
+                while (nextIndex < pending.length || inflight.length > 0) {
+                    while (
+                        nextIndex < pending.length &&
+                        inflight.length < this.hardlinkConcurrency &&
+                        firstErrorIndex < 0
                     ) {
-                        await unlink(item.target).catch(() => undefined);
-                        throw new ArchiveError(`Hardlink source changed while linking: ${item.linkTarget}`);
+                        const item = pending[nextIndex];
+                        if (inflight.some(entry => this.hardlinksConflict(entry.item, item))) {
+                            break;
+                        }
+                        launch(nextIndex, item);
+                        nextIndex++;
                     }
+                    if (inflight.length === 0) {
+                        break;
+                    }
+                    await Promise.race(inflight.map(entry => entry.promise));
+                }
+            } finally {
+                if (inflight.length > 0) {
+                    await Promise.all(inflight.map(entry => entry.promise));
+                }
+            }
+            if (firstError) {
+                throw firstError;
+            }
+            const next: PendingHardlink[] = [];
+            for (let i = 0; i < pending.length; i++) {
+                const result = results[i];
+                if (!result || result.status === "missing") {
+                    next.push(pending[i]);
+                } else if (result.status === "linked") {
                     progress = true;
-                } catch (err) {
-                    const code = (err as NodeJS.ErrnoException).code;
-                    if (code === "ENOENT") {
-                        next.push(item);
-                    } else {
-                        throw err;
-                    }
                 }
             }
             pending = next;
