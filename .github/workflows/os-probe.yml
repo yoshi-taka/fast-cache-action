@@ -20,20 +20,41 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - tag: mac-save-terraform-warm
+          - tag: x64-save-etcd-level
+            os: ubuntu-latest
+            repo: etcd-io/etcd
+            mode: save
+            rounds: "2"
+            warmup: "true"
+            variants: '[{"name":"level3","env":{}},{"name":"level4","env":{"FAST_CACHE_ZSTD_LEVEL":"4"}},{"name":"level5","env":{"FAST_CACHE_ZSTD_LEVEL":"5"}},{"name":"level6","env":{"FAST_CACHE_ZSTD_LEVEL":"6"}}]'
+          - tag: x64-save-cobra-level
+            os: ubuntu-latest
+            repo: spf13/cobra
+            mode: save
+            rounds: "2"
+            warmup: "true"
+            variants: '[{"name":"level3","env":{}},{"name":"level5","env":{"FAST_CACHE_ZSTD_LEVEL":"5"}},{"name":"level6","env":{"FAST_CACHE_ZSTD_LEVEL":"6"}}]'
+          - tag: arm64-save-prometheus-level
+            os: ubuntu-24.04-arm
+            repo: prometheus/prometheus
+            mode: save
+            rounds: "2"
+            warmup: "true"
+            variants: '[{"name":"level3","env":{}},{"name":"level5","env":{"FAST_CACHE_ZSTD_LEVEL":"5"}},{"name":"level6","env":{"FAST_CACHE_ZSTD_LEVEL":"6"}}]'
+          - tag: win-save-prometheus-level
+            os: windows-latest
+            repo: prometheus/prometheus
+            mode: save
+            rounds: "1"
+            warmup: "true"
+            variants: '[{"name":"level3","env":{}},{"name":"level5","env":{"FAST_CACHE_ZSTD_LEVEL":"5"}},{"name":"level6","env":{"FAST_CACHE_ZSTD_LEVEL":"6"}}]'
+          - tag: mac-save-terraform-level
             os: macos-latest
             repo: hashicorp/terraform
             mode: save
-            rounds: "2"
+            rounds: "1"
             warmup: "true"
-            variants: '[{"name":"default","env":{}},{"name":"prefetch512","env":{"FAST_CACHE_PREFETCH":"512"}},{"name":"bunfile","env":{"FAST_CACHE_BUN_READ":"1"}},{"name":"bunfile512","env":{"FAST_CACHE_BUN_READ":"1","FAST_CACHE_PREFETCH":"512"}}]'
-          - tag: mac-save-grpc-warm
-            os: macos-latest
-            repo: grpc/grpc-go
-            mode: save
-            rounds: "2"
-            warmup: "true"
-            variants: '[{"name":"default","env":{}},{"name":"prefetch512","env":{"FAST_CACHE_PREFETCH":"512"}},{"name":"bunfile","env":{"FAST_CACHE_BUN_READ":"1"}},{"name":"bunfile512","env":{"FAST_CACHE_BUN_READ":"1","FAST_CACHE_PREFETCH":"512"}}]'
+            variants: '[{"name":"level3","env":{}},{"name":"level5","env":{"FAST_CACHE_ZSTD_LEVEL":"5"}},{"name":"level6","env":{"FAST_CACHE_ZSTD_LEVEL":"6"}}]'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
