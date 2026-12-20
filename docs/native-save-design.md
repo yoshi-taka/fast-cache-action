@@ -29,7 +29,7 @@ compressed queue and no child process sit in the data path.
 
 | Buffer | Owner | Lifetime | Contents |
 |---|---|---|---|
-| `out` (walkNext argument) | JS (`writer.ts`) | one `walkNext` call | segment-framed compressed bytes or fallback records; reused in non-compress mode, fresh per call in compress mode |
+| `out` (walkNext argument) | JS (`writer.ts`) | one `walkNext` call | segment-framed compressed bytes or fallback records; fresh per call so slices survive asynchronous compression/upload |
 | `tarBuf` | native walker | whole walk | uncompressed tar stage between encoder and zstd |
 | `zstdCtx` (CStream) | native walker | whole walk | zstd internal state, including a bounded window |
 | JS slab | JS writer | whole save | headers and payloads for fallback entries |

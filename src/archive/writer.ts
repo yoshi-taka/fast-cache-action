@@ -641,12 +641,10 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
         if (compress) {
             metrics.setMeta("nativeCompress", true);
         }
-        // Non-compress native encoding hands its segment views to the
-        // compressor, which drains a 1 MiB buffer before the next call. In
-        // compress mode the emitted slices go to the sink, so each call gets
-        // a fresh buffer whose slices can be handed over without a copy.
-        const sharedBuffer = compress ? undefined : Buffer.allocUnsafe(1024 * 1024);
-        const allocateOutput = (): Buffer => (compress ? Buffer.allocUnsafe(1024 * 1024) : sharedBuffer!);
+        // Each call gets a fresh output buffer. The yielded slices can pass
+        // through an asynchronous compressor or directly to the upload sink
+        // without a copy, and the next native call cannot overwrite them.
+        const allocateOutput = (): Buffer => Buffer.allocUnsafe(1024 * 1024);
         const fallbackCount: Record<number, number> = {};
         const fallbackBytes: Record<number, number> = {};
         const fallbackMs: Record<number, number> = {};
@@ -667,9 +665,7 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
             }
             native.symbols.walkWorkspace(handle, workspace);
             // Each call writes into a buffer that is not reused afterwards, so
-            // the yielded slices are owned by the consumer. The non-compress
-            // path still reuses one 1 MiB buffer because the compressor drains
-            // it before the next call.
+            // the yielded slices are owned by the consumer.
             const deliver = function* (chunk: Uint8Array): Generator<Uint8Array> {
                 if (!compress) {
                     yield chunk;
