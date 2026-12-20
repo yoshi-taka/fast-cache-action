@@ -313,6 +313,30 @@ test("v2 gzip archives work", async () => {
     }
 });
 
+test("v2 save switches to streaming compression above the small archive threshold", async () => {
+    process.env["ACTIONS_CACHE_SERVICE_V2"] = "1";
+    const saveRoot = await tempDir();
+    await makeSampleTree(saveRoot);
+    const data = Buffer.alloc(4 * 1024 * 1024 + 17);
+    for (let i = 0; i < data.length; i++) data[i] = (i * 37 + (i >> 9)) & 0xff;
+    await writeFile(path.join(saveRoot, "tree", "large.bin"), data);
+    process.env["GITHUB_WORKSPACE"] = saveRoot;
+    expect(await saveCache(["tree"], "large-stream-key")).toBe(42);
+    const archive = entries.get("large-stream-key")!.data;
+    expect(Array.from(archive.subarray(0, 4))).toEqual(Array.from(SINGLE_STREAM_MARKER.subarray(0, 4)));
+
+    const restoreRoot = await tempDir();
+    process.env["GITHUB_WORKSPACE"] = restoreRoot;
+    expect(await restoreCache(["tree"], "large-stream-key")).toBe("large-stream-key");
+    const restored = await readFile(path.join(restoreRoot, "tree", "large.bin"));
+    expect(restored.equals(data)).toBe(true);
+    expect(await treeManifest(path.join(restoreRoot, "tree"))).toEqual(
+        await treeManifest(path.join(saveRoot, "tree"))
+    );
+    await cleanup(saveRoot);
+    await cleanup(restoreRoot);
+});
+
 test("v1 save and restore round-trip", async () => {
     delete process.env["ACTIONS_CACHE_SERVICE_V2"];
     const saveRoot = await workspaceWithTree();

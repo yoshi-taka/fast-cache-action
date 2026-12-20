@@ -246,6 +246,70 @@ export interface CompressedArchiveStats {
  * Compress an async iterable of buffers, yielding compressed chunks. This
  * keeps a single chunk in flight and avoids materialising multi-GB archives.
  */
+/**
+ * Save-side compression selector. Buffering the first few MiB lets small
+ * archives compress in-process without spawning a zstd child (which costs
+ * about the same as had been saved by the reservation overlap); larger
+ * archives hand the buffered bytes to the streaming process compressor.
+ */
+const SMALL_SAVE_BYTES = 3 * 1024 * 1024;
+
+export async function* compressSaveIterable(
+    source: AsyncIterable<Uint8Array>,
+    method: CompressionMethod,
+    onUncompressed?: (bytes: number) => void
+): AsyncGenerator<Uint8Array> {
+    if (method === CompressionMethod.Gzip) {
+        yield* compressIterable(source, method, onUncompressed, createSaveCompressor);
+        return;
+    }
+    const iterator = source[Symbol.asyncIterator]();
+    const buffered: Uint8Array[] = [];
+    let bytes = 0;
+    let exhausted = false;
+    let finished = false;
+    try {
+        while (bytes < SMALL_SAVE_BYTES) {
+            const next = await iterator.next();
+            if (next.done) {
+                exhausted = true;
+                break;
+            }
+            buffered.push(next.value);
+            bytes += next.value.byteLength;
+        }
+        const levelRaw = process.env["FAST_CACHE_ZSTD_LEVEL"];
+        const parsed = levelRaw !== undefined ? parseInt(levelRaw, 10) : 3;
+        const level = Number.isFinite(parsed) ? Math.max(1, Math.min(22, parsed)) : 3;
+        const factory = exhausted
+            ? (target: CompressionMethod) => createCompressor(target, level)
+            : createSaveCompressor;
+        async function* replay(): AsyncGenerator<Uint8Array> {
+            for (let i = 0; i < buffered.length; i++) {
+                yield buffered[i];
+            }
+            buffered.length = 0;
+            if (exhausted) {
+                finished = true;
+                return;
+            }
+            for (;;) {
+                const next = await iterator.next();
+                if (next.done) {
+                    finished = true;
+                    return;
+                }
+                yield next.value;
+            }
+        }
+        yield* compressIterable(replay(), method, onUncompressed, factory);
+    } finally {
+        if (!finished) {
+            await iterator.return?.().catch(() => undefined);
+        }
+    }
+}
+
 export async function* compressIterable(
     source: AsyncIterable<Uint8Array>,
     method: CompressionMethod,

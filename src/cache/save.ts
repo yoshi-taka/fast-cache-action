@@ -10,7 +10,7 @@ import * as metrics from "../metrics";
 import { createArchiveStream, nativeCompressionEnabled, type TarCreateStats } from "../archive/writer";
 import { createFramedArchiveStream, SINGLE_STREAM_MARKER } from "../archive/framed";
 import { resolvePaths, workspacePath } from "../archive/paths";
-import { compressIterable, createSaveCompressor } from "../archive/compression";
+import { compressSaveIterable } from "../archive/compression";
 import {
     getCacheMode,
     getCacheServiceVersion,
@@ -212,11 +212,10 @@ async function streamArchive(
     const framed = createFramedArchiveStream(archiveOptions, method);
     const rawSource: AsyncIterable<Uint8Array> = framed ?? (nativeCompressed
         ? createArchiveStream({ ...archiveOptions, compress: true })
-        : compressIterable(
+        : compressSaveIterable(
               createArchiveStream(archiveOptions),
               method,
-              bytes => metrics.addBytes("archive.uncompressed", bytes),
-              createSaveCompressor
+              bytes => metrics.addBytes("archive.uncompressed", bytes)
           ));
     const source: AsyncIterable<Uint8Array> =
         framed || method === CompressionMethod.Gzip

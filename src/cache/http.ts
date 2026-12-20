@@ -867,24 +867,24 @@ export class AzureBlockSink {
                 this.firstUploadAt = performance.now();
             }
             const requestStart = performance.now();
-            const bodyState: BodyStreamState = { settled: true };
-            let uploaded = false;
+            // A single Put Blob is at most one block. Sending one contiguous
+            // body avoids the streaming-body wrapper on tiny caches and lets
+            // every borrowed buffer be released as soon as the request ends.
+            const body = Buffer.concat(parts);
             try {
                 await putWithRetry(
                     this.url,
-                    parts,
+                    body,
                     {
                         "x-ms-blob-type": "BlockBlob",
                         "x-ms-version": "2023-11-03",
                         "Content-Type": "application/octet-stream"
                     },
-                    { signal: this.signal },
-                    bodyState
+                    { signal: this.signal }
                 );
-                uploaded = true;
             } finally {
                 if (block) {
-                    this.builder.release(block, uploaded && bodyState.settled);
+                    this.builder.release(block, true);
                 }
             }
             this.uploadRequestMs += performance.now() - requestStart;
