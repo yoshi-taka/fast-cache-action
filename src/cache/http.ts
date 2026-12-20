@@ -20,6 +20,7 @@ import { addBytes, setMeta } from "../metrics";
 import {
     claimUploadPreconnect,
     putWithPreconnectedSocket,
+    uploadPreconnectWaitMs,
     type UploadPreconnectHandle
 } from "./uploadPreconnect";
 
@@ -713,10 +714,38 @@ function recordSocketUpload(result: { status: number; body: string }): void {
     }
 }
 
+function waitForPreconnectedSocket(
+    handle: UploadPreconnectHandle,
+    waitMs: number,
+    signal?: AbortSignal
+): Promise<boolean> {
+    if (handle.isReady()) return Promise.resolve(handle.isUsable());
+    if (!handle.isUsable() || waitMs <= 0 || signal?.aborted) return Promise.resolve(false);
+    return new Promise<boolean>(resolve => {
+        let done = false;
+        const finish = (ready: boolean) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            signal?.removeEventListener("abort", onAbort);
+            resolve(ready);
+        };
+        const onAbort = () => finish(false);
+        const timer = setTimeout(() => finish(false), waitMs);
+        (timer as { unref?: () => void }).unref?.();
+        signal?.addEventListener("abort", onAbort, { once: true });
+        handle.ready.then(
+            () => finish(handle.isUsable()),
+            () => finish(false)
+        );
+    });
+}
+
 /**
- * Single Put Blob upload that uses the speculative TLS socket when one is
- * available. If the socket is still connecting, race it against the normal
- * fetch path so a stalled preconnect can never make the save slower.
+ * Single Put Blob upload that uses the speculative TLS socket when it is
+ * ready within a short bound. The normal fetch path is only entered after
+ * the speculative socket is abandoned, so a blob is never PUT twice
+ * concurrently.
  */
 async function putSingleBlockPreconnected(
     url: string,
@@ -729,21 +758,6 @@ async function putSingleBlockPreconnected(
         addBytes("upload", body.byteLength);
         options.onUploaded?.(body.byteLength);
     };
-    if (handle.isReady()) {
-        try {
-            const result = await putWithPreconnectedSocket(url, body, headers, handle, options.signal);
-            recordSocketUpload(result);
-            setMeta("uploadPreconnectUsed", "ready");
-            complete();
-            return;
-        } catch (error) {
-            setMeta("uploadPreconnectUsed", "ready-failed");
-            handle.release();
-            if (options.signal?.aborted) throw error;
-        }
-        await putWithRetry(url, body, headers, options);
-        return;
-    }
     if (!handle.isUsable()) {
         setMeta("uploadPreconnectUsed", "unusable");
         handle.release();
@@ -755,87 +769,28 @@ async function putSingleBlockPreconnected(
         await putWithRetry(url, body, headers, options);
         return;
     }
-
-    const controller = new AbortController();
-    const raceStarted = performance.now();
-    let settled = false;
-    let failures = 0;
-    let resolveOutcome!: () => void;
-    let rejectOutcome!: (error: unknown) => void;
-    const outcome = new Promise<void>((resolve, reject) => {
-        resolveOutcome = resolve;
-        rejectOutcome = reject;
-    });
-    const cleanup = () => {
-        options.signal?.removeEventListener("abort", onOuterAbort);
+    const initiallyReady = handle.isReady();
+    const waitStarted = performance.now();
+    const ready = await waitForPreconnectedSocket(handle, uploadPreconnectWaitMs(), options.signal);
+    setMeta("uploadPreconnectWaitMs", Math.round((performance.now() - waitStarted) * 10) / 10);
+    if (!ready) {
+        setMeta("uploadPreconnectUsed", "timeout");
         handle.release();
-        controller.abort();
-    };
-    const onOuterAbort = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        rejectOutcome(new Error("upload aborted"));
-    };
-    options.signal?.addEventListener("abort", onOuterAbort, { once: true });
-    const succeed = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolveOutcome();
-    };
-    const fail = (error: unknown) => {
-        if (settled) return;
-        failures++;
-        if (failures >= 2) {
-            settled = true;
-            cleanup();
-            rejectOutcome(error);
-        }
-    };
-
-    putWithRetry(url, body, headers, { ...options, signal: controller.signal }).then(
-        () => {
-            setMeta("uploadPreconnectUsed", "race-cold");
-            setMeta("uploadPreconnectRaceWaitMs", Math.round((performance.now() - raceStarted) * 10) / 10);
-            succeed();
-        },
-        error => {
-            if (!settled) fail(error);
-        }
-    );
-    handle.ready.then(
-        async () => {
-            if (settled || controller.signal.aborted) return;
-            setMeta("uploadPreconnectRaceWaitMs", Math.round((performance.now() - raceStarted) * 10) / 10);
-            try {
-                const result = await putWithPreconnectedSocket(
-                    url,
-                    body,
-                    headers,
-                    handle,
-                    controller.signal
-                );
-                recordSocketUpload(result);
-                setMeta("uploadPreconnectUsed", "race-preconnected");
-                complete();
-                succeed();
-            } catch (error) {
-                if (!settled) fail(error);
-            }
-        },
-        error => {
-            if (!settled) fail(error);
-        }
-    );
-
-    try {
-        await outcome;
-    } catch (error) {
-        setMeta("uploadPreconnectUsed", "race-failed");
-        if (options.signal?.aborted) throw error;
         await putWithRetry(url, body, headers, options);
+        return;
     }
+    try {
+        const result = await putWithPreconnectedSocket(url, body, headers, handle, options.signal);
+        recordSocketUpload(result);
+        setMeta("uploadPreconnectUsed", initiallyReady ? "ready" : "waited");
+        complete();
+        return;
+    } catch (error) {
+        setMeta("uploadPreconnectUsed", "failed");
+        handle.release();
+        if (options.signal?.aborted) throw error;
+    }
+    await putWithRetry(url, body, headers, options);
 }
 
 async function putWithRetry(

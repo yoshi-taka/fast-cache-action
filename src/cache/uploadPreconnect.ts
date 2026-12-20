@@ -17,16 +17,31 @@ import * as tls from "node:tls";
 
 import { setMeta } from "../metrics";
 
-/** Current production result-storage shards observed in cache URLs. */
-const ShardHosts = [
-    ...Array.from({ length: 20 }, (_, index) => `productionresultssa${index}.blob.core.windows.net`),
-    "productionresultssa30.blob.core.windows.net",
-    "productionresultssa31.blob.core.windows.net",
-    "productionresultssa32.blob.core.windows.net"
-];
+/**
+ * Current production result-storage shards observed in cache URLs, ordered
+ * by frequency in connection diagnostics. When fewer candidate connections
+ * are configured, the most frequently observed shards are tried first.
+ */
+const ShardHostOrder = [19, 8, 6, 11, 0, 3, 5, 31, 10, 7, 14, 2, 13, 4, 12, 32, 15, 18, 1, 30, 9, 16, 17];
+const ShardHosts = ShardHostOrder.map(index => `productionresultssa${index}.blob.core.windows.net`);
 
 const DefaultProbeThresholdMs = 50;
+const DefaultWaitMs = 120;
 const CandidateConnectTimeoutMs = 3_000;
+const DefaultUploadTimeoutMs = 30_000;
+
+function candidateHosts(): string[] {
+    const raw = process.env["FAST_CACHE_PRECONNECT_COUNT"];
+    if (raw === undefined) return ShardHosts;
+    const value = Number(raw);
+    if (!Number.isFinite(value)) return ShardHosts;
+    return ShardHosts.slice(0, Math.max(0, Math.min(ShardHosts.length, Math.floor(value))));
+}
+
+export function uploadPreconnectWaitMs(): number {
+    const value = Number(process.env["FAST_CACHE_PRECONNECT_WAIT_MS"]);
+    return Number.isFinite(value) && value >= 0 ? value : DefaultWaitMs;
+}
 
 interface Candidate {
     host: string;
@@ -130,11 +145,12 @@ function destroyCandidate(candidate: Candidate): void {
 function startCandidates(): Map<string, Candidate> {
     const map = new Map<string, Candidate>();
     const started = performance.now();
-    for (const host of ShardHosts) {
+    for (const host of candidateHosts()) {
         const socket = tls.connect({
             host,
             port: 443,
             servername: host,
+            rejectUnauthorized: true,
             ALPNProtocols: ["http/1.1"]
         });
         const candidate: Candidate = {
@@ -199,8 +215,14 @@ export function armUploadPreconnect(): void {
     const startOnce = () => {
         if (candidatesStarted) return;
         candidatesStarted = true;
-        candidates = startCandidates();
+        const hosts = candidateHosts();
         setMeta("uploadPreconnectCandidateDelayMs", Math.round((performance.now() - armedAt) * 10) / 10);
+        if (hosts.length === 0) {
+            setMeta("uploadPreconnectCandidates", 0);
+            armed = false;
+            return;
+        }
+        candidates = startCandidates();
         setMeta("uploadPreconnectCandidates", candidates.size);
     };
     let deferredTimerCheck = false;
@@ -357,6 +379,8 @@ export function putWithPreconnectedSocket(
     if (parsed.protocol !== "https:") {
         return Promise.reject(new Error("preconnected upload requires https"));
     }
+    const timeoutValue = Number(process.env["FAST_CACHE_SOCKET_TIMEOUT_MS"]);
+    const timeoutMs = Number.isFinite(timeoutValue) && timeoutValue > 0 ? timeoutValue : DefaultUploadTimeoutMs;
     const agent = new PreconnectedAgent(handle.socket);
     const payload = Buffer.isBuffer(body) ? body : Buffer.from(body.buffer, body.byteOffset, body.byteLength);
     return new Promise<SocketUploadResult>((resolve, reject) => {
@@ -396,7 +420,12 @@ export function putWithPreconnectedSocket(
                     kept += take;
                 });
                 response.on("error", error => finish(error));
+                response.on("aborted", () => finish(new Error("upload response aborted")));
                 response.on("end", () => {
+                    if (response.complete === false) {
+                        finish(new Error("upload response incomplete"));
+                        return;
+                    }
                     finish(null, {
                         status: response.statusCode ?? 0,
                         statusText: response.statusMessage ?? "",
@@ -413,9 +442,13 @@ export function putWithPreconnectedSocket(
         } else {
             signal?.addEventListener("abort", onAbort, { once: true });
         }
+        request.setTimeout(timeoutMs, () => {
+            request.destroy(new Error("upload timed out"));
+        });
         request.on("error", error => finish(error));
         request.end(payload);
     }).finally(() => {
         agent.destroy();
+        handle.release();
     });
 }
