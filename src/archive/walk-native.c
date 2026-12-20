@@ -21,7 +21,11 @@
 // kind: 0 directory, 1 regular file, 2 symlink, 3 other, 255 error.
 // An error record stores the errno in the mode field and the path in name.
 
-#if defined(__linux__)
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#if defined(__linux__) && defined(__x86_64__)
 // x86-64 Linux ABI constants and libc entry points, declared locally because
 // the runtime image may have no development headers.
 extern void *malloc(unsigned long);
@@ -94,7 +98,7 @@ extern void *dlsym(void *, const char *);
 
 // Thread primitives hide the ABI difference between the raw Linux
 // declarations and the system headers.
-#if defined(__linux__)
+#if defined(__linux__) && defined(__x86_64__)
 typedef unsigned long WalkThread;
 typedef struct { long words[8]; } WalkMutex;
 typedef struct { long words[8]; } WalkCond;
@@ -303,7 +307,7 @@ typedef struct {
 static ZstdApi zstdApi;
 
 static void *openLibrary(const char *name) {
-#if defined(__linux__)
+#if defined(__linux__) && defined(__x86_64__)
     return dlopen(name, 2); // RTLD_NOW
 #else
     return dlopen(name, RTLD_NOW | RTLD_LOCAL);
@@ -375,7 +379,7 @@ static unsigned long zstdFinish(void *stream, ZstdOut *out) {
     return zstdApi.end(stream, out);
 }
 
-#if defined(__linux__)
+#if defined(__linux__) && defined(__x86_64__)
 // x86-64 Linux stat layout written by fstatat. Field offsets are part of the
 // kernel ABI; only the fields used by the save path are named.
 typedef struct {
@@ -417,7 +421,7 @@ static unsigned strLen(const char *text) {
 // Nanosecond clock for the optional walk breakdown. Timing is off unless the
 // caller asks for it, so production walks pay no clock calls.
 static unsigned long long nowNs(void) {
-#if defined(__linux__)
+#if defined(__linux__) && defined(__x86_64__)
     struct {
         long seconds;
         long nanoseconds;
@@ -452,7 +456,7 @@ static int skipError(int error) {
 }
 
 static int statEntry(int dirfd, const char *name, EntryStat *out) {
-#if defined(__linux__)
+#if defined(__linux__) && defined(__x86_64__)
     LinuxStat info;
     if (fstatat(dirfd, name, &info, AT_SYMLINK_NOFOLLOW)) return -lastError();
     out->mode = info.mode;
@@ -575,7 +579,7 @@ static int collectNames(Walker *walker, int fd, char **outBlob, unsigned *outCou
     unsigned length = 0;
     unsigned capacity = 0;
     unsigned count = 0;
-#if defined(__linux__)
+#if defined(__linux__) && defined(__x86_64__)
     char buffer[64 * 1024];
     for (;;) {
         unsigned long long started = timeStart(walker);
@@ -1398,7 +1402,7 @@ static int emitFront(Walker *walker, char *out, int capacity) {
 
 static int fstatEntry(Walker *walker, int fd, EntryStat *out) {
     unsigned long long started = timeStart(walker);
-#if defined(__linux__)
+#if defined(__linux__) && defined(__x86_64__)
     LinuxStat info;
     int status = fstat(fd, &info);
     int error = status < 0 ? lastError() : 0;

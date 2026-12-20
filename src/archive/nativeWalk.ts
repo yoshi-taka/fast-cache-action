@@ -1,9 +1,9 @@
 /**
  * Native directory walker for the save path.
  *
- * Linux x64 on Bun compiles walk-native.c in memory (Bun's bundled TCC) and
- * uses it by default; other hosts keep the JS walk. Records are decoded here
- * and the C layout lives next to the source.
+ * Linux x64 and arm64 on Bun compile walk-native.c in memory and use it by
+ * default; other hosts keep the JS walk unless explicitly opted in. Records
+ * are decoded here and the C layout lives next to the source.
  */
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -119,7 +119,7 @@ interface RawWalker {
 }
 
 /**
- * Production uses the walker only on Linux x64 Bun. FAST_CACHE_NATIVE_WALK=1
+ * Production uses the walker on Linux x64 and arm64 Bun. FAST_CACHE_NATIVE_WALK=1
  * forces the portable branch for tests and local benchmarks; 0 disables it.
  */
 export function nativeWalkHost(): boolean {
@@ -129,7 +129,7 @@ export function nativeWalkHost(): boolean {
     if (process.env["FAST_CACHE_NATIVE_WALK"] === "0") {
         return false;
     }
-    if (process.platform === "linux" && process.arch === "x64") {
+    if (process.platform === "linux" && (process.arch === "x64" || process.arch === "arm64")) {
         return true;
     }
     return process.env["FAST_CACHE_NATIVE_WALK"] === "1";
