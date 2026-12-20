@@ -2101,7 +2101,7 @@ the normal Bun fetch path runs; the two paths never PUT concurrently.
 `FAST_CACHE_PRECONNECT=0` disables it; Windows, Node fallback and explicit
 proxy environments skip it.
 
-### Candidate count and connection cost
+### Candidate count, gating and connection cost
 
 Two alternating sweeps ([run 50623649326](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50623649326),
 [run 50623850115](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50623850115))
@@ -2116,46 +2116,93 @@ counts. Combined host frequencies put the most common 4/8/16 shards at about
 opening 7 fewer sockets than 23. The default is therefore 16
 (`FAST_CACHE_PRECONNECT_COUNT` accepts `0`–`23`; 23 uses every known shard).
 
+Preconnect is now armed only after a bounded metadata estimate predicts a
+single-block archive (`estimateArchiveWithinLimit`: tar estimate at most 90%
+of the effective upload block size, counting 1 KiB per entry). Large and
+multi-block saves therefore open no probe and no speculative sockets. On an
+armed slow link, candidates launch in staggered batches of 4 every 10 ms;
+unlaunched candidates are dropped if the reservation resolves first. A
+gating check on six VMs ([run 50625826107](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50625826107))
+found:
+
+| Fixture | Default saves | Eligible | TCP probes | TLS launched | Used | Unused TLS |
+|---|---:|---:|---:|---:|---:|---:|
+| small, slow link | 20 | 20 | 20 | 320 (16 each) | 13 | 307 (15 per hit, 16 per miss) |
+| small, fast link | 4 | 4 | 4 | 0 | 0 | 0 |
+| large (4.2 MiB, multi-block) | 24 | 0 | 0 | 0 | 0 | 0 |
+
+The slow activation saves (including candidate misses) averaged −83.8 ms /
+median −97.2 ms internal wall versus the preconnect-off arm; the large-fixture
+wall difference was −39.2 ms mean noise. On activated saves the maximum wait
+for the chosen socket was 91.6 ms (no timeout at the 120 ms bound); 13/20
+chosen hosts were in the candidate set and used the preconnected Put Blob.
+The wait bound is the only added conservative path: if the chosen TLS
+handshake exceeds 120 ms from upload start (stalled candidate, or a borderline
+link whose cold connection would be shorter), the socket is destroyed and the
+normal path starts, adding up to 120 ms before that connection. No timeout
+was observed in the sweeps or the final matrix; monitoring
+`uploadPreconnectUsed === "timeout"` and setting
+`FAST_CACHE_PRECONNECT_WAIT_MS` lower are the available controls.
+
 ### Safety
 
 `test/uploadPreconnect.test.ts` covers TLS certificate/hostname rejection,
 HTTPS Put Blob framing, non-2xx response bodies, idle timeout and socket
-destruction, non-HTTPS rejection, and state cleanup. The adapter checks
-`response.complete`, aborts incomplete responses, uses
+destruction, non-HTTPS rejection, single-block size gating and state cleanup.
+The adapter checks `response.complete`, aborts incomplete responses, uses
 `FAST_CACHE_SOCKET_TIMEOUT_MS` (default 30 s), verifies hostnames and
 certificates, and destroys the chosen socket after the single request.
 Unknown hosts or a missed candidate set fall back to the normal upload path
-without opening an extra request. Same-VM alternating saves with the built
-action ([run 50624843920](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50624843920))
-measured the probe-only cost on 42 fast-link pairs at +0.49% mean / −2.78%
-median wall (noise) and +3.6 ms median CPU user time; slow-link pairs saved a
-mean 192.6 ms / median 159.9 ms wall.
+without opening an extra request. Fast-link probe overhead was measured on 42
+paired saves ([run 50624843920](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50624843920)):
++0.49% mean / −2.78% median wall (noise) and +3.6 ms median CPU user time.
 
-### Final comparison against actions/cache
+### Final 20-condition comparison against actions/cache
 
-[Run 50624403091](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50624403091)
-compared the built save/restore actions against actions/cache v6.1.0 on
-spf13/cobra (2 MiB, small) and grpc/grpc-go (168 MiB, multi-block), Linux
-x64/arm64 and macOS, two independent VMs per OS/repository, four alternating
-rounds each (48 save pairs and 48 restore pairs; every restore checked with
-cache-hit and `go mod verify`):
+[Run 50626390467](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50626390467)
+at commit `253832c` ran the full 20-condition matrix (4 OS × 5 Go
+repositories, two alternating rounds each, 80 operated pairs total; every
+restore checked cache-hit and `go mod verify`). Positive = fast-cache faster:
 
-| Slice | Save wins | Save reduction mean / median | Save reduction P5 / P95 | Restore wins | Restore reduction mean |
-|---|---:|---:|---:|---:|---:|
-| All 48 pairs | 47/48 (97.9%) | +34.1% / +34.2% | +9.0% / +53.7% | 46/48 (95.8%) | +26.2% |
-| spf13/cobra | 24/24 | +31.4% / +32.9% | +14.2% / +42.1% | 23/24 | +35.0% |
-| grpc/grpc-go | 23/24 | +36.8% / +39.5% | +5.1% / +53.9% | 23/24 | +17.4% |
-| ubuntu-latest | 16/16 | +37.5% / +38.9% | +19.1% / +53.9% | 14/16 | +13.5% |
-| ubuntu-24.04-arm | 16/16 | +40.0% / +39.5% | +9.0% / +69.8% | 16/16 | +32.3% |
-| macos-latest | 15/16 | +24.9% / +27.3% | −18.4% / +47.6% | 16/16 | +33.0% |
-| Preconnect used (13 slow-link saves) | 13/13 | +31.3% / +33.1% | +9.0% / +42.1% | 12/13 | +32.2% |
+| Operation | Pairs | Wins | Mean | Median | P5 | P95 | Raw P50 fast/up | Raw P95 fast/up |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Save | 40 | 40/40 | +40.9% | +37.6% | +20.6% | +63.1% | 5306/7956 ms | 27949/66237 ms |
+| Restore | 40 | 40/40 | +35.9% | +34.1% | +13.1% | +50.7% | 5533/9921 ms | 36245/60179 ms |
+| All | 80 | 80/80 | +38.4% | +37.0% | +19.2% | +62.1% | | |
 
-Positive reduction means fast-cache was faster than upstream. The single save
-loss was a large grpc-go save on macOS (+18.4% slower, where speculative
-preconnect was not used for the multi-block upload); the two restore losses
-were noise/disk outliers (+33.8% cobra, +144.4% grpc-go, both outside the P5
-tail), while all restores passed `go mod verify`. Preconnect waits on paired
-hits had median 25.8 ms and maximum 36.4 ms.
+Per-condition averages (two rounds each):
+
+| OS | Repository | MiB | Save avg | Restore avg | Combined |
+|---|---|---:|---:|---:|---:|
+| macOS | etcd | 1949 | +37.9% | +30.1% | +34.0% |
+| macOS | grpc-go | 168 | +41.6% | +15.6% | +28.6% |
+| macOS | terraform | 1757 | +50.7% | +45.2% | +48.0% |
+| macOS | prometheus | 2405 | +47.5% | +30.4% | +38.9% |
+| macOS | cobra | 2 | +20.8% | +31.3% | +26.0% |
+| Linux arm64 | etcd | 1949 | +25.3% | +48.3% | +36.8% |
+| Linux arm64 | grpc-go | 168 | +27.1% | +23.5% | +25.3% |
+| Linux arm64 | terraform | 1757 | +36.1% | +33.1% | +34.6% |
+| Linux arm64 | prometheus | 2405 | +35.6% | +43.8% | +39.7% |
+| Linux arm64 | cobra | 2 | +32.1% | +65.4% | +48.8% |
+| Linux x64 | etcd | 1949 | +28.2% | +47.4% | +37.8% |
+| Linux x64 | grpc-go | 168 | +60.4% | +32.6% | +46.5% |
+| Linux x64 | terraform | 1757 | +45.8% | +42.3% | +44.1% |
+| Linux x64 | prometheus | 2405 | +30.5% | +50.1% | +40.3% |
+| Linux x64 | cobra | 2 | +36.6% | +36.2% | +36.4% |
+| Windows | etcd | 1949 | +58.6% | +36.3% | +47.4% |
+| Windows | grpc-go | 168 | +59.4% | +20.0% | +39.7% |
+| Windows | terraform | 1757 | +60.5% | +32.5% | +46.5% |
+| Windows | prometheus | 2405 | +59.2% | +20.7% | +40.0% |
+| Windows | cobra | 2 | +24.4% | +33.9% | +29.2% |
+
+Criteria from this run: overall median +37.0% (target ≥30%), all 80
+observations won (defeat rate 0%, target ≤5%), raw P95 and every
+condition/operation max latency were below upstream, and all restores passed
+cache-hit and `go mod verify`. Every condition's combined save+restore average
+exceeded 20% (minimum +25.3%); every save average exceeded 20% (minimum
++20.8%). Two restore-only averages were below 20%: macOS grpc-go +15.6% and
+Windows grpc-go +20.0% (existing low-margin restore conditions, not changed
+by this preconnect work).
 
 ## Reproducing on a runner
 
