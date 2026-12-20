@@ -16,8 +16,35 @@ inputs:
     default: 'false'
     required: false
 runs:
-  using: 'node24'
-  main: '../dist/save-only/index.js'
-branding:
-  icon: 'archive'
-  color: 'gray-dark'
+  using: 'composite'
+  steps:
+    - id: cache
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_KEY: ${{ inputs.key }}
+        INPUT_UPLOAD_CHUNK_SIZE: ${{ inputs.upload-chunk-size }}
+        INPUT_ENABLECROSSOSARCHIVE: ${{ inputs.enableCrossOsArchive }}
+      run: |
+        action="$GITHUB_ACTION_PATH"
+        bin=""
+        case "${RUNNER_OS:-}:${RUNNER_ARCH:-}" in
+          Linux:X64) bin=linux-x64 ;;
+          Linux:ARM64) bin=linux-arm64 ;;
+          macOS:X64) bin=darwin-x64 ;;
+          macOS:ARM64) bin=darwin-arm64 ;;
+          Windows:X64) bin=win32-x64 ;;
+        esac
+        if [ -n "$bin" ]; then
+          native="$action/../bin/$bin/fast-cache"
+          if [ "$RUNNER_OS" = "Windows" ]; then native="$native.exe"; fi
+          if [ -x "$native" ]; then exec "$native" save-only; fi
+        fi
+        if command -v bun >/dev/null 2>&1; then
+          exec bun "$action/../dist/bun/index.js" save-only
+        fi
+        if command -v node >/dev/null 2>&1; then
+          exec node "$action/../dist/node/index.js" save-only
+        fi
+        echo "fast-cache-action needs bun or node on PATH" >&2
+        exit 1

@@ -12,7 +12,7 @@ inputs:
     description: 'Ordered multiline list of prefix keys to try when no entry matches `key`. A partial match sets `cache-hit` to false.'
     required: false
   enableCrossOsArchive:
-    description: 'When true, allow an archive written on another operating system to be restored'
+    description: 'When true, allow an archive written on another operating system to be restored on this operating system'
     default: 'false'
     required: false
   fail-on-cache-miss:
@@ -26,13 +26,45 @@ inputs:
 outputs:
   cache-hit:
     description: 'Boolean string that reports whether the primary key matched exactly'
+    value: ${{ steps.cache.outputs.cache-hit }}
   cache-primary-key:
     description: 'Resolved primary key that was used for the lookup'
+    value: ${{ steps.cache.outputs.cache-primary-key }}
   cache-matched-key:
     description: 'Key of the entry that was restored, which may be the primary key or a restore-key match'
+    value: ${{ steps.cache.outputs.cache-matched-key }}
 runs:
-  using: 'node24'
-  main: '../dist/restore-only/index.js'
-branding:
-  icon: 'archive'
-  color: 'gray-dark'
+  using: 'composite'
+  steps:
+    - id: cache
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_KEY: ${{ inputs.key }}
+        INPUT_RESTORE_KEYS: ${{ inputs.restore-keys }}
+        INPUT_ENABLECROSSOSARCHIVE: ${{ inputs.enableCrossOsArchive }}
+        INPUT_FAIL_ON_CACHE_MISS: ${{ inputs.fail-on-cache-miss }}
+        INPUT_LOOKUP_ONLY: ${{ inputs.lookup-only }}
+      run: |
+        action="$GITHUB_ACTION_PATH"
+        bin=""
+        case "${RUNNER_OS:-}:${RUNNER_ARCH:-}" in
+          Linux:X64) bin=linux-x64 ;;
+          Linux:ARM64) bin=linux-arm64 ;;
+          macOS:X64) bin=darwin-x64 ;;
+          macOS:ARM64) bin=darwin-arm64 ;;
+          Windows:X64) bin=win32-x64 ;;
+        esac
+        if [ -n "$bin" ]; then
+          native="$action/../bin/$bin/fast-cache"
+          if [ "$RUNNER_OS" = "Windows" ]; then native="$native.exe"; fi
+          if [ -x "$native" ]; then exec "$native" restore-only; fi
+        fi
+        if command -v bun >/dev/null 2>&1; then
+          exec bun "$action/../dist/bun/index.js" restore-only
+        fi
+        if command -v node >/dev/null 2>&1; then
+          exec node "$action/../dist/node/index.js" restore-only
+        fi
+        echo "fast-cache-action needs bun or node on PATH" >&2
+        exit 1
