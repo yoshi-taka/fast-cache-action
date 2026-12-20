@@ -164,3 +164,108 @@ test("AzureBlockSink copies borrowed chunks before the writer reuses them", asyn
     await sink.finish();
     expect(blobs.get("borrowed")).toEqual(expected);
 });
+
+test("AzureBlockSink copies small owned slices that would pin a large buffer", async () => {
+    const large = Buffer.alloc(1024 * 1024, 0x11);
+    const slice = large.subarray(4096, 4096 + 256);
+    const expected = Buffer.from(slice);
+    const sink = new AzureBlockSink(`http://127.0.0.1:${server.port}/blob/compacted`, {
+        blockSize: 4 * 1024 * 1024
+    });
+    await sink.write(slice, { owned: true });
+    large.fill(0x22);
+    await sink.finish();
+    expect(blobs.get("compacted")).toEqual(expected);
+});
+
+test("early HTTP responses do not recycle borrowed block buffers", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(null, { status: 201 })) as typeof fetch;
+    try {
+        const data = Buffer.alloc(64 * 1024, 7);
+        const sink = new ChunkUploadSink("http://127.0.0.1:1/early", {
+            uploadChunkSize: 64 * 1024,
+            concurrency: 1
+        });
+        await sink.write(data);
+        await sink.write(data);
+        await sink.finish();
+        const stats = (
+            sink as unknown as { builder: { stats(): Record<string, number> } }
+        ).builder.stats();
+        expect(stats.uploadBufferPoolCapacity).toBe(2);
+        expect(stats.uploadBufferPoolAllocated).toBe(2);
+        expect(stats.uploadBufferPoolQuarantined).toBe(2);
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+test("slow uploads keep at most concurrency blocks in flight and recycle the pool", async () => {
+    const originalFetch = globalThis.fetch;
+    let active = 0;
+    let maxActive = 0;
+    globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        const reader = (init!.body as ReadableStream<Uint8Array>).getReader();
+        return (async () => {
+            while (!(await reader.read()).done) {
+                // Drain the streamed body slowly.
+            }
+            await Bun.sleep(15);
+            active--;
+            return new Response(null, { status: 204 });
+        })();
+    }) as typeof fetch;
+    try {
+        const sink = new ChunkUploadSink("http://127.0.0.1:1/slow", {
+            uploadChunkSize: 64 * 1024,
+            concurrency: 2
+        });
+        for (let i = 0; i < 8; i++) {
+            await sink.write(Buffer.alloc(64 * 1024, i + 1));
+        }
+        await sink.finish();
+        const stats = (
+            sink as unknown as { builder: { stats(): Record<string, number> } }
+        ).builder.stats();
+        expect(maxActive).toBeLessThanOrEqual(2);
+        expect(stats.uploadBufferPoolAllocated).toBeLessThanOrEqual(3);
+        expect(stats.uploadBufferPoolQuarantined).toBe(0);
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
+test("aborting an upload rejects and quarantines its in-flight block", async () => {
+    const originalFetch = globalThis.fetch;
+    const controller = new AbortController();
+    globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+        return new Promise<Response>((_, reject) => {
+            const fail = () => reject(new DOMException("aborted", "AbortError"));
+            if (init?.signal?.aborted) {
+                fail();
+                return;
+            }
+            init?.signal?.addEventListener("abort", fail, { once: true });
+        });
+    }) as typeof fetch;
+    try {
+        const sink = new ChunkUploadSink("http://127.0.0.1:1/abort", {
+            uploadChunkSize: 64 * 1024,
+            concurrency: 1,
+            signal: controller.signal
+        });
+        const writing = sink.write(Buffer.alloc(64 * 1024, 3));
+        controller.abort();
+        await expect(writing).rejects.toThrow();
+        const stats = (
+            sink as unknown as { builder: { stats(): Record<string, number> } }
+        ).builder.stats();
+        expect(stats.uploadBufferPoolAllocated).toBe(1);
+        expect(stats.uploadBufferPoolQuarantined).toBe(1);
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});

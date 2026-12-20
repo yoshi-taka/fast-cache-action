@@ -489,7 +489,14 @@ function uploadPartsLength(parts: Uint8Array[]): number {
  * keeps ownership of the parts until the request settles. Retries build a new
  * stream over the same unmodified parts.
  */
-function uploadStreamBody(parts: Uint8Array[]): ReadableStream<Uint8Array> {
+interface BodyStreamState {
+    settled: boolean;
+}
+
+function uploadStreamBody(
+    parts: Uint8Array[],
+    state?: BodyStreamState
+): ReadableStream<Uint8Array> {
     // Snapshot the list so a sink can drop its own reference after the request
     // settles without mutating the stream's still-pending pull closure.
     const source = parts.slice();
@@ -503,19 +510,30 @@ function uploadStreamBody(parts: Uint8Array[]): ReadableStream<Uint8Array> {
                     return;
                 }
             }
+            if (state) {
+                state.settled = true;
+            }
             controller.close();
+        },
+        cancel() {
+            if (state) {
+                state.settled = true;
+            }
         }
     });
 }
 
-function streamBodyInit(parts: Uint8Array[], length: number): {
+function streamBodyInit(parts: Uint8Array[], length: number, state?: BodyStreamState): {
     body: BodyInit;
     duplex?: "half";
 } {
     if (length === 0) {
+        if (state) {
+            state.settled = true;
+        }
         return { body: new Uint8Array(0) as unknown as BodyInit };
     }
-    return { body: uploadStreamBody(parts) as unknown as BodyInit, duplex: "half" };
+    return { body: uploadStreamBody(parts, state) as unknown as BodyInit, duplex: "half" };
 }
 
 /** Fixed-capacity pool of block buffers; buffers return only after HTTP settles. */
@@ -574,6 +592,8 @@ class UploadBlockBuilder {
     private readonly pool: UploadBufferPool;
     private copiedBytes = 0;
     private ownedBytes = 0;
+    private compactedBytes = 0;
+    private quarantined = 0;
 
     constructor(
         readonly blockSize: number,
@@ -590,17 +610,24 @@ class UploadBlockBuilder {
         if (this.used === 0 && this.mode === undefined) {
             this.mode = owned ? "owned" : "pooled";
         }
-        const part = chunk.subarray(offset, offset + take);
+        let part = chunk.subarray(offset, offset + take);
         if (this.mode === "owned") {
             if (owned) {
-                this.parts.push(part);
-                this.ownedBytes += take;
+                // Do not let a small slice pin a much larger backing buffer.
+                const backingBytes = (chunk.buffer as ArrayBuffer).byteLength;
+                if (backingBytes > take * 2) {
+                    part = Buffer.from(part);
+                    this.compactedBytes += take;
+                } else {
+                    this.ownedBytes += take;
+                }
             } else {
                 // A borrowed chunk in an owned stream must survive the
                 // producer's next call, so copy it.
-                this.parts.push(Buffer.from(part));
+                part = Buffer.from(part);
                 this.copiedBytes += take;
             }
+            this.parts.push(part);
         } else {
             let buffer = this.pooled;
             if (!buffer) {
@@ -631,10 +658,14 @@ class UploadBlockBuilder {
         return block;
     }
 
-    release(block: UploadBlock): void {
+    release(block: UploadBlock, recyclePooled = true): void {
         block.parts.length = 0;
         if (block.pooled) {
-            this.pool.release(block.pooled);
+            if (recyclePooled) {
+                this.pool.release(block.pooled);
+            } else {
+                this.quarantined++;
+            }
             block.pooled = undefined;
         }
     }
@@ -644,8 +675,10 @@ class UploadBlockBuilder {
         return {
             uploadBufferPoolCapacity: pool.capacity,
             uploadBufferPoolAllocated: pool.allocated,
+            uploadBufferPoolQuarantined: this.quarantined,
             uploadSinkCopiedBytes: this.copiedBytes,
-            uploadSinkOwnedBytes: this.ownedBytes
+            uploadSinkOwnedBytes: this.ownedBytes,
+            uploadSinkCompactedBytes: this.compactedBytes
         };
     }
 }
@@ -654,13 +687,15 @@ async function putWithRetry(
     url: string,
     body: Uint8Array | Uint8Array[],
     headers: Record<string, string>,
-    options: BlobUploadOptions
+    options: BlobUploadOptions,
+    bodyState?: BodyStreamState
 ): Promise<void> {
     const parts = Array.isArray(body) ? body : undefined;
     const length = parts ? uploadPartsLength(parts) : (body as Uint8Array).byteLength;
     const attempts = 4;
     let last: unknown;
     for (let attempt = 1; attempt <= attempts; attempt++) {
+        const streamState = parts && length > 0 ? { settled: false } : undefined;
         try {
             const init: RequestInit & { duplex?: "half" } = {
                 method: "PUT",
@@ -671,7 +706,7 @@ async function putWithRetry(
                 signal: options.signal
             };
             if (parts) {
-                const streamed = streamBodyInit(parts, length);
+                const streamed = streamBodyInit(parts, length, streamState);
                 init.body = streamed.body;
                 if (streamed.duplex) {
                     init.duplex = streamed.duplex;
@@ -679,7 +714,14 @@ async function putWithRetry(
             } else {
                 init.body = body as unknown as BodyInit;
             }
-            const response = await fetch(url, init);
+            let response: Response;
+            try {
+                response = await fetch(url, init);
+            } finally {
+                if (streamState && !streamState.settled && bodyState) {
+                    bodyState.settled = false;
+                }
+            }
             noteResponse(response.status, !response.ok && attempt < attempts && retryable(response.status));
             if (response.ok) {
                 addBytes("upload", length);
@@ -697,6 +739,9 @@ async function putWithRetry(
             throw new HttpError(text || `Upload failed with ${response.status}`, response.status);
         } catch (err) {
             last = err;
+            if (options.signal?.aborted) {
+                throw err;
+            }
             if (attempt < attempts) {
                 await sleep(250 * attempt);
                 continue;
@@ -777,6 +822,7 @@ export class AzureBlockSink {
             this.firstUploadAt = performance.now();
         }
         const requestStart = performance.now();
+        const bodyState: BodyStreamState = { settled: true };
         let promise!: Promise<void>;
         promise = putWithRetry(
             url,
@@ -786,15 +832,19 @@ export class AzureBlockSink {
                 "x-ms-version": "2023-11-03",
                 "Content-Type": "application/octet-stream"
             },
-            { signal: this.signal }
+            { signal: this.signal },
+            bodyState
         )
-            .then(() => {
-                this.builder.release(block);
-            })
-            .catch(error => {
-                this.failure ??= error;
-                throw error;
-            })
+            .then(
+                () => {
+                    this.builder.release(block, bodyState.settled);
+                },
+                error => {
+                    this.builder.release(block, false);
+                    this.failure ??= error;
+                    throw error;
+                }
+            )
             .finally(() => {
                 this.uploadRequestMs += performance.now() - requestStart;
                 this.inflight.delete(promise);
@@ -817,20 +867,27 @@ export class AzureBlockSink {
                 this.firstUploadAt = performance.now();
             }
             const requestStart = performance.now();
-            await putWithRetry(
-                this.url,
-                parts,
-                {
-                    "x-ms-blob-type": "BlockBlob",
-                    "x-ms-version": "2023-11-03",
-                    "Content-Type": "application/octet-stream"
-                },
-                { signal: this.signal }
-            );
-            this.uploadRequestMs += performance.now() - requestStart;
-            if (block) {
-                this.builder.release(block);
+            const bodyState: BodyStreamState = { settled: true };
+            let uploaded = false;
+            try {
+                await putWithRetry(
+                    this.url,
+                    parts,
+                    {
+                        "x-ms-blob-type": "BlockBlob",
+                        "x-ms-version": "2023-11-03",
+                        "Content-Type": "application/octet-stream"
+                    },
+                    { signal: this.signal },
+                    bodyState
+                );
+                uploaded = true;
+            } finally {
+                if (block) {
+                    this.builder.release(block, uploaded && bodyState.settled);
+                }
             }
+            this.uploadRequestMs += performance.now() - requestStart;
         } else {
             await this.flushBlock();
             while (this.inflight.size > 0) {
@@ -934,13 +991,14 @@ export class ChunkUploadSink {
         if (this.token) {
             headers["Authorization"] = `Bearer ${this.token}`;
         }
+        const bodyState: BodyStreamState = { settled: true };
         let promise!: Promise<void>;
         promise = (async () => {
             const requestStart = performance.now();
             let lastError: unknown;
             for (let attempt = 1; attempt <= 3; attempt++) {
-                let response: Response;
-                const streamed = streamBodyInit(block.parts, length);
+                const streamState: BodyStreamState = { settled: false };
+                const streamed = streamBodyInit(block.parts, length, streamState);
                 const init: RequestInit & { duplex?: "half" } = {
                     method: "PATCH",
                     headers: { ...headers, "User-Agent": USER_AGENT },
@@ -950,15 +1008,25 @@ export class ChunkUploadSink {
                 if (streamed.duplex) {
                     init.duplex = streamed.duplex;
                 }
+                let response: Response;
                 try {
                     response = await fetch(this.url, init);
                 } catch (err) {
+                    if (!streamState.settled) {
+                        bodyState.settled = false;
+                    }
                     lastError = err;
+                    if (this.signal?.aborted) {
+                        throw err;
+                    }
                     if (attempt === 3) {
                         throw err;
                     }
                     await sleep(250 * attempt);
                     continue;
+                }
+                if (!streamState.settled) {
+                    bodyState.settled = false;
                 }
                 if (response.ok) {
                     addBytes("upload", length);
@@ -971,6 +1039,9 @@ export class ChunkUploadSink {
                     text || `Cache service responded with ${response.status} during upload chunk`,
                     response.status
                 );
+                if (this.signal?.aborted) {
+                    throw lastError;
+                }
                 if (!retryable(response.status) || attempt === 3) {
                     throw lastError;
                 }
@@ -978,13 +1049,16 @@ export class ChunkUploadSink {
             }
             throw lastError instanceof Error ? lastError : new Error(String(lastError));
         })()
-            .then(() => {
-                this.builder.release(block);
-            })
-            .catch(error => {
-                this.failure ??= error;
-                throw error;
-            })
+            .then(
+                () => {
+                    this.builder.release(block, bodyState.settled);
+                },
+                error => {
+                    this.builder.release(block, false);
+                    this.failure ??= error;
+                    throw error;
+                }
+            )
             .finally(() => {
                 this.inflight.delete(promise);
             });

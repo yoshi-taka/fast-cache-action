@@ -64,13 +64,16 @@ disabled when `encode` is set. There is no cross-thread sharing.
    owned chunks to the sink; `AzureBlockSink` and `ChunkUploadSink` keep the
    slices in a block and stream them as the request body, releasing them only
    after the HTTP request settles. Retries create a new stream over the same
-   unmodified slices. A borrowed caller's chunk is copied synchronously into
-   a fixed-capacity pool block before `write()` resolves; those buffers return
-   to the pool only after a successful request settles.
+   unmodified slices. An owned slice whose backing buffer is more than twice
+   its length is compacted into its own exact-size buffer so a small slice
+   cannot pin a large backing buffer. A borrowed caller's chunk is copied
+   synchronously into a fixed-capacity pool block before `write()` resolves;
+   those buffers return to the pool only after a successful request settles.
 8. **Abnormal termination quarantines.** On error, abort or cancel, buffers
-   with a live reference are dropped, never returned to a pool. Only buffers
-   whose request has settled successfully are recycled; failed requests
-   quarantine their pooled buffers.
+   with a live reference are dropped, never returned to a pool. A request is
+   released only when its body stream has closed or been cancelled; if the
+   server answers early and the runtime leaves the body stream unsettled, or
+   if the request fails, the pooled block is quarantined rather than recycled.
 9. **Failure:** if zstd reports an error, the walker is marked failed; JS
    aborts the save. No partially compressed frame is uploaded as a complete
    one.

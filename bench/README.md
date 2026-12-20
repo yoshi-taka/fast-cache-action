@@ -118,10 +118,16 @@ Retries build a new stream over the same unmodified slices. Callers that pass
 borrowed chunks (the default one-argument `write(chunk)` used by tests and
 fallback paths) are still copied synchronously into a fixed-capacity pool of
 `concurrency + 1` block buffers, released only after the HTTP request settles;
-failed requests drop their buffers instead of recycling them. Metrics expose
-`uploadSinkOwnedBytes`, `uploadSinkCopiedBytes`, `uploadBufferPoolCapacity`,
-and `uploadBufferPoolAllocated`. On the production save path the owned bytes
-equal the uploaded bytes and copied bytes are zero.
+failed requests and early responses whose body stream did not close or cancel
+quarantine their buffers instead of recycling them. An owned slice whose
+backing buffer is more than twice the slice length is compacted into an exact
+size buffer, so a tiny slice cannot pin a large backing buffer. Metrics expose
+`uploadSinkOwnedBytes`, `uploadSinkCopiedBytes`, `uploadSinkCompactedBytes`,
+`uploadBufferPoolCapacity`, `uploadBufferPoolAllocated`, and
+`uploadBufferPoolQuarantined`. On the production save path the owned bytes
+equal the uploaded bytes and copied bytes are zero. Unit tests cover borrowed
+mutation safety, owned retries, compaction of small slices, slow uploads
+bounded to `concurrency` blocks, early responses, and abort quarantine.
 
 HTTP client checks: Bun's `fetch` copies a `Uint8Array` body synchronously at
 call time (mutating the source immediately after `fetch()` did not change the
