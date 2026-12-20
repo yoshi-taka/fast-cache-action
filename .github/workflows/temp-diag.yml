@@ -179,7 +179,9 @@ jobs:
           find "$W/modcache" -type f | wc -l
           du -sb "$W/modcache"
       - name: Init
-        run: mkdir -p "$RUNNER_TEMP/diag" && : > "$RUNNER_TEMP/diag/timings.tsv"
+        run: |
+          mkdir -p "$RUNNER_TEMP/diag"
+          : > "$RUNNER_TEMP/diag/timings.tsv"
       - name: A1 default
         uses: ./save
         env:
