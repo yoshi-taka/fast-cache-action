@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as https from "node:https";
 import type { AddressInfo } from "node:net";
+import * as os from "node:os";
+import * as path from "node:path";
 import * as tls from "node:tls";
 
+import { estimateArchiveWithinLimit } from "../src/archive/writer";
 import {
     claimUploadPreconnect,
     putWithPreconnectedSocket,
@@ -168,4 +171,18 @@ test("claiming without candidates is a no-op and release is idempotent", () => {
     expect(claimUploadPreconnect("productionresultssa0.blob.core.windows.net")).toBeUndefined();
     releaseUploadPreconnect();
     releaseUploadPreconnect();
+});
+
+test("archive size estimate stops once the single-block limit is exceeded", () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "fast-cache-estimate-"));
+    try {
+        mkdirSync(path.join(root, "nested"));
+        writeFileSync(path.join(root, "nested", "small.bin"), Buffer.alloc(2048, 1));
+        expect(estimateArchiveWithinLimit([root], 16 * 1024)).toBe(true);
+        writeFileSync(path.join(root, "nested", "large.bin"), Buffer.alloc(32 * 1024, 2));
+        expect(estimateArchiveWithinLimit([root], 16 * 1024)).toBe(false);
+        expect(estimateArchiveWithinLimit([root], 64 * 1024)).toBe(true);
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
 });

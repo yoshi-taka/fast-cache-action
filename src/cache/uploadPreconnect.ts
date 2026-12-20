@@ -213,7 +213,7 @@ function startCandidates(hosts: string[]): Map<string, Candidate> {
     const batchValue = Number(process.env["FAST_CACHE_PRECONNECT_BATCH"]);
     const batchSize = Number.isFinite(batchValue) && batchValue >= 1 ? Math.floor(batchValue) : 4;
     const staggerValue = Number(process.env["FAST_CACHE_PRECONNECT_STAGGER_MS"]);
-    const staggerMs = Number.isFinite(staggerValue) && staggerValue >= 0 ? Math.floor(staggerValue) : 20;
+    const staggerMs = Number.isFinite(staggerValue) && staggerValue >= 0 ? Math.floor(staggerValue) : 10;
     const launchBatch = () => {
         launchTimer = undefined;
         const batch = launchQueue.splice(0, batchSize);
