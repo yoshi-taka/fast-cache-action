@@ -163,6 +163,11 @@ export function zstdProcessAvailable(): boolean {
     if (process.env["FAST_CACHE_ZSTD_PROCESS"] === "0") {
         return false;
     }
+    // Bun can resolve PATH in-process; spawning `zstd --version` adds a
+    // measurable fixed cost to small saves.
+    if (typeof Bun !== "undefined" && typeof Bun.which === "function") {
+        return Bun.which("zstd") !== null;
+    }
     try {
         return spawnSync("zstd", ["--version"], { stdio: "ignore", timeout: 5000 }).status === 0;
     } catch {

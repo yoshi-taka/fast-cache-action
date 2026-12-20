@@ -251,6 +251,18 @@ export async function* createTarStream(options: TarCreateOptions): AsyncGenerato
     yield* batchChunks(createRawTarStream(options));
 }
 
+/**
+ * Single-root archive stream that respects the platform read policy: async
+ * read-ahead on macOS/Windows (or FAST_CACHE_SYNC_READ=0), slab reads on
+ * Linux. Native E1 compression only exists on the iterative path.
+ */
+export function createSingleTarStream(options: TarCreateOptions): AsyncGenerator<Uint8Array> {
+    if (options.compress === true || options.linkedFilesOnly || options.reemitParentDirs) {
+        return createIterativeTarStream(options);
+    }
+    return createTarStream(options);
+}
+
 function encodeEligible(options: TarCreateOptions): boolean {
     return (
         process.env["FAST_CACHE_NATIVE_ENCODE"] !== "0" &&
@@ -987,6 +999,14 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
                 throw err;
             }
 
+            if (options.linkedFilesOnly && !stat.isFile()) {
+                throw new Error(`Hardlinked file changed type during save: ${key}`);
+            }
+            if (options.deferLinkedPath && stat.nlink > 1 && stat.isFile()) {
+                options.deferLinkedPath(key);
+                return;
+            }
+
             const name = toArchiveName(key, workspace);
             if (visitedNames.has(name)) {
                 return;
@@ -1488,7 +1508,7 @@ export async function* createParallelTarStream(
 ): AsyncGenerator<Uint8Array> {
     const plan = planParallelFragments(options);
     if (!plan) {
-        yield* createIterativeTarStream(options);
+        yield* createSingleTarStream(options);
         return;
     }
     const { root, rootStat: stat, groups } = plan;
@@ -1600,7 +1620,7 @@ export function createArchiveStream(options: TarCreateOptions): AsyncGenerator<U
     ) {
         return batchChunks(createParallelTarStream(options));
     }
-    return createTarStream(options);
+    return createSingleTarStream(options);
 }
 
 export function tarStats(stats: TarCreateStats): TarCreateStats {

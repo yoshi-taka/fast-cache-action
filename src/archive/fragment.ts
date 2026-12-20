@@ -8,7 +8,7 @@
 import { createWriteStream, writeFileSync } from "node:fs";
 
 import {
-    createIterativeTarStream,
+    createSingleTarStream,
     nativeCompressionEnabled,
     type TarCreateOptions,
     type TarCreateStats
@@ -47,7 +47,7 @@ export async function writeFragment(
     // to the JS compressor when native compression is not usable here.
     const nativeCompress =
         compression === "native" && nativeCompressionEnabled(options);
-    const source = createIterativeTarStream({ ...options, compress: nativeCompress });
+    const source = createSingleTarStream({ ...options, compress: nativeCompress });
     const outputChunks = nativeCompress
         ? source
         : compression === "zstd" || compression === "gzip"
