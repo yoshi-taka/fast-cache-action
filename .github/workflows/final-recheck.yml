@@ -1,0 +1,393 @@
+name: Final performance recheck
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [walk-ab]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - os: macos-latest
+            repo: spf13/cobra
+          - os: ubuntu-24.04-arm
+            repo: spf13/cobra
+          - os: ubuntu-24.04-arm
+            repo: grpc/grpc-go
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Normalize the temp path
+        run: |
+          WORK="$RUNNER_TEMP"
+          if command -v cygpath >/dev/null 2>&1; then
+            WORK=$(cygpath -u "$RUNNER_TEMP")
+          fi
+          echo "WORK=$WORK" >> "$GITHUB_ENV"
+      - name: Populate the repository cache
+        run: |
+          set -euo pipefail
+          git clone --depth 1 "https://github.com/${{ matrix.repo }}.git" "$RUNNER_TEMP/repo"
+          cd "$WORK/repo"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go mod download
+          bun -e '
+            const fs = require("node:fs"), path = require("node:path");
+            const root = process.argv[1], out = process.argv[2];
+            let files = 0, bytes = 0;
+            const walk = dir => {
+              for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, item.name);
+                if (item.isDirectory()) walk(full);
+                else if (item.isFile()) { files++; bytes += fs.statSync(full).size; }
+              }
+            };
+            walk(root);
+            fs.writeFileSync(path.join(out, "size.txt"), String(Math.ceil(bytes / 1048576)));
+            fs.writeFileSync(path.join(out, "files.txt"), String(files));
+            console.log("cache", Math.ceil(bytes / 1048576), "MiB", files, "files");
+          ' "$RUNNER_TEMP/modcache" "$RUNNER_TEMP"
+      - name: Initialize timings
+        run: |
+          : > "$WORK/timings.tsv"
+      # ---- round 1 ----
+      - name: Start FAST_SAVE_R1
+        run: |
+          bun -e 'console.log(Date.now())' > "$WORK/timer.FAST_SAVE_R1"
+          echo FAST_SAVE_R1 > "$WORK/phase"
+      - name: Save with fast-cache (FAST_SAVE_R1)
+        uses: ./save
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: recheck-${{ matrix.os }}-${{ matrix.repo }}-r1-fast-${{ github.run_id }}
+      - name: Stop FAST_SAVE_R1
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.FAST_SAVE_R1") ))
+          printf 'FAST_SAVE_R1\t%s\n' "$ms" >> "$WORK/timings.tsv"
+      - name: Start UP_SAVE_R1
+        run: |
+          bun -e 'console.log(Date.now())' > "$WORK/timer.UP_SAVE_R1"
+          echo UP_SAVE_R1 > "$WORK/phase"
+      - name: Save with actions/cache (UP_SAVE_R1)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: recheck-${{ matrix.os }}-${{ matrix.repo }}-r1-up-${{ github.run_id }}
+      - name: Stop UP_SAVE_R1
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.UP_SAVE_R1") ))
+          printf 'UP_SAVE_R1\t%s\n' "$ms" >> "$WORK/timings.tsv"
+      - name: Wipe before restore R1
+        run: |
+          GOMODCACHE="$RUNNER_TEMP/modcache" go clean -modcache || true
+          rm -rf "$WORK/modcache"
+      - name: Start UP_RESTORE_R1
+        run: bun -e 'console.log(Date.now())' > "$WORK/timer.UP_RESTORE_R1"
+      - name: Restore with actions/cache (UP_RESTORE_R1)
+        id: up_restore_r1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: recheck-${{ matrix.os }}-${{ matrix.repo }}-r1-fast-${{ github.run_id }}
+      - name: Stop UP_RESTORE_R1
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.UP_RESTORE_R1") ))
+          printf 'UP_RESTORE_R1\t%s\n' "$ms" >> "$WORK/timings.tsv"
+      - name: Verify fast restore R1 with up
+        if: success()
+        run: |
+          test "${{ steps.up_restore_r1.outputs.cache-hit }}" = "true"
+          cd "$RUNNER_TEMP/repo"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go mod verify
+      - name: Wipe before fast restore R1
+        run: |
+          GOMODCACHE="$RUNNER_TEMP/modcache" go clean -modcache || true
+          rm -rf "$WORK/modcache"
+      - name: Start FAST_RESTORE_R1
+        run: bun -e 'console.log(Date.now())' > "$WORK/timer.FAST_RESTORE_R1"
+      - name: Restore with fast-cache (FAST_RESTORE_R1)
+        id: fast_restore_r1
+        uses: ./restore
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: recheck-${{ matrix.os }}-${{ matrix.repo }}-r1-fast-${{ github.run_id }}
+      - name: Stop FAST_RESTORE_R1
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.FAST_RESTORE_R1") ))
+          printf 'FAST_RESTORE_R1\t%s\n' "$ms" >> "$WORK/timings.tsv"
+      - name: Verify fast restore R1 with fast
+        if: success()
+        run: |
+          test "${{ steps.fast_restore_r1.outputs.cache-hit }}" = "true"
+          cd "$RUNNER_TEMP/repo"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go mod verify
+      # ---- round 2 ----
+      - name: Start UP_SAVE_R2
+        run: |
+          bun -e 'console.log(Date.now())' > "$WORK/timer.UP_SAVE_R2"
+          echo UP_SAVE_R2 > "$WORK/phase"
+      - name: Save with actions/cache (UP_SAVE_R2)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: recheck-${{ matrix.os }}-${{ matrix.repo }}-r2-up-${{ github.run_id }}
+      - name: Stop UP_SAVE_R2
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.UP_SAVE_R2") ))
+          printf 'UP_SAVE_R2\t%s\n' "$ms" >> "$WORK/timings.tsv"
+      - name: Start FAST_SAVE_R2
+        run: |
+          bun -e 'console.log(Date.now())' > "$WORK/timer.FAST_SAVE_R2"
+          echo FAST_SAVE_R2 > "$WORK/phase"
+      - name: Save with fast-cache (FAST_SAVE_R2)
+        uses: ./save
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: recheck-${{ matrix.os }}-${{ matrix.repo }}-r2-fast-${{ github.run_id }}
+      - name: Stop FAST_SAVE_R2
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.FAST_SAVE_R2") ))
+          printf 'FAST_SAVE_R2\t%s\n' "$ms" >> "$WORK/timings.tsv"
+      - name: Wipe before restore R2
+        run: |
+          GOMODCACHE="$RUNNER_TEMP/modcache" go clean -modcache || true
+          rm -rf "$WORK/modcache"
+      - name: Start FAST_RESTORE_R2
+        run: bun -e 'console.log(Date.now())' > "$WORK/timer.FAST_RESTORE_R2"
+      - name: Restore with fast-cache (FAST_RESTORE_R2)
+        id: fast_restore_r2
+        uses: ./restore
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: recheck-${{ matrix.os }}-${{ matrix.repo }}-r2-fast-${{ github.run_id }}
+      - name: Stop FAST_RESTORE_R2
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.FAST_RESTORE_R2") ))
+          printf 'FAST_RESTORE_R2\t%s\n' "$ms" >> "$WORK/timings.tsv"
+      - name: Verify fast restore R2 with fast
+        if: success()
+        run: |
+          test "${{ steps.fast_restore_r2.outputs.cache-hit }}" = "true"
+          cd "$RUNNER_TEMP/repo"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go mod verify
+      - name: Wipe before up restore R2
+        run: |
+          GOMODCACHE="$RUNNER_TEMP/modcache" go clean -modcache || true
+          rm -rf "$WORK/modcache"
+      - name: Start UP_RESTORE_R2
+        run: bun -e 'console.log(Date.now())' > "$WORK/timer.UP_RESTORE_R2"
+      - name: Restore with actions/cache (UP_RESTORE_R2)
+        id: up_restore_r2
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: recheck-${{ matrix.os }}-${{ matrix.repo }}-r2-fast-${{ github.run_id }}
+      - name: Stop UP_RESTORE_R2
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.UP_RESTORE_R2") ))
+          printf 'UP_RESTORE_R2\t%s\n' "$ms" >> "$WORK/timings.tsv"
+      - name: Verify fast restore R2 with up
+        if: success()
+        run: |
+          test "${{ steps.up_restore_r2.outputs.cache-hit }}" = "true"
+          cd "$RUNNER_TEMP/repo"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go mod verify
+      # ---- round 3 ----
+      - name: Start FAST_SAVE_R3
+        run: |
+          bun -e 'console.log(Date.now())' > "$WORK/timer.FAST_SAVE_R3"
+          echo FAST_SAVE_R3 > "$WORK/phase"
+      - name: Save with fast-cache (FAST_SAVE_R3)
+        uses: ./save
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: recheck-${{ matrix.os }}-${{ matrix.repo }}-r3-fast-${{ github.run_id }}
+      - name: Stop FAST_SAVE_R3
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.FAST_SAVE_R3") ))
+          printf 'FAST_SAVE_R3\t%s\n' "$ms" >> "$WORK/timings.tsv"
+      - name: Start UP_SAVE_R3
+        run: |
+          bun -e 'console.log(Date.now())' > "$WORK/timer.UP_SAVE_R3"
+          echo UP_SAVE_R3 > "$WORK/phase"
+      - name: Save with actions/cache (UP_SAVE_R3)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: recheck-${{ matrix.os }}-${{ matrix.repo }}-r3-up-${{ github.run_id }}
+      - name: Stop UP_SAVE_R3
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.UP_SAVE_R3") ))
+          printf 'UP_SAVE_R3\t%s\n' "$ms" >> "$WORK/timings.tsv"
+      - name: Wipe before restore R3
+        run: |
+          GOMODCACHE="$RUNNER_TEMP/modcache" go clean -modcache || true
+          rm -rf "$WORK/modcache"
+      - name: Start UP_RESTORE_R3
+        run: bun -e 'console.log(Date.now())' > "$WORK/timer.UP_RESTORE_R3"
+      - name: Restore with actions/cache (UP_RESTORE_R3)
+        id: up_restore_r3
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: recheck-${{ matrix.os }}-${{ matrix.repo }}-r3-fast-${{ github.run_id }}
+      - name: Stop UP_RESTORE_R3
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.UP_RESTORE_R3") ))
+          printf 'UP_RESTORE_R3\t%s\n' "$ms" >> "$WORK/timings.tsv"
+      - name: Verify fast restore R3 with up
+        if: success()
+        run: |
+          test "${{ steps.up_restore_r3.outputs.cache-hit }}" = "true"
+          cd "$RUNNER_TEMP/repo"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go mod verify
+      - name: Wipe before fast restore R3
+        run: |
+          GOMODCACHE="$RUNNER_TEMP/modcache" go clean -modcache || true
+          rm -rf "$WORK/modcache"
+      - name: Start FAST_RESTORE_R3
+        run: bun -e 'console.log(Date.now())' > "$WORK/timer.FAST_RESTORE_R3"
+      - name: Restore with fast-cache (FAST_RESTORE_R3)
+        id: fast_restore_r3
+        uses: ./restore
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: recheck-${{ matrix.os }}-${{ matrix.repo }}-r3-fast-${{ github.run_id }}
+      - name: Stop FAST_RESTORE_R3
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.FAST_RESTORE_R3") ))
+          printf 'FAST_RESTORE_R3\t%s\n' "$ms" >> "$WORK/timings.tsv"
+      - name: Verify fast restore R3 with fast
+        if: success()
+        run: |
+          test "${{ steps.fast_restore_r3.outputs.cache-hit }}" = "true"
+          cd "$RUNNER_TEMP/repo"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go mod verify
+      # ---- round 4 ----
+      - name: Start UP_SAVE_R4
+        run: |
+          bun -e 'console.log(Date.now())' > "$WORK/timer.UP_SAVE_R4"
+          echo UP_SAVE_R4 > "$WORK/phase"
+      - name: Save with actions/cache (UP_SAVE_R4)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: recheck-${{ matrix.os }}-${{ matrix.repo }}-r4-up-${{ github.run_id }}
+      - name: Stop UP_SAVE_R4
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.UP_SAVE_R4") ))
+          printf 'UP_SAVE_R4\t%s\n' "$ms" >> "$WORK/timings.tsv"
+      - name: Start FAST_SAVE_R4
+        run: |
+          bun -e 'console.log(Date.now())' > "$WORK/timer.FAST_SAVE_R4"
+          echo FAST_SAVE_R4 > "$WORK/phase"
+      - name: Save with fast-cache (FAST_SAVE_R4)
+        uses: ./save
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: recheck-${{ matrix.os }}-${{ matrix.repo }}-r4-fast-${{ github.run_id }}
+      - name: Stop FAST_SAVE_R4
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.FAST_SAVE_R4") ))
+          printf 'FAST_SAVE_R4\t%s\n' "$ms" >> "$WORK/timings.tsv"
+      - name: Wipe before restore R4
+        run: |
+          GOMODCACHE="$RUNNER_TEMP/modcache" go clean -modcache || true
+          rm -rf "$WORK/modcache"
+      - name: Start FAST_RESTORE_R4
+        run: bun -e 'console.log(Date.now())' > "$WORK/timer.FAST_RESTORE_R4"
+      - name: Restore with fast-cache (FAST_RESTORE_R4)
+        id: fast_restore_r4
+        uses: ./restore
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: recheck-${{ matrix.os }}-${{ matrix.repo }}-r4-fast-${{ github.run_id }}
+      - name: Stop FAST_RESTORE_R4
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.FAST_RESTORE_R4") ))
+          printf 'FAST_RESTORE_R4\t%s\n' "$ms" >> "$WORK/timings.tsv"
+      - name: Verify fast restore R4 with fast
+        if: success()
+        run: |
+          test "${{ steps.fast_restore_r4.outputs.cache-hit }}" = "true"
+          cd "$RUNNER_TEMP/repo"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go mod verify
+      - name: Wipe before up restore R4
+        run: |
+          GOMODCACHE="$RUNNER_TEMP/modcache" go clean -modcache || true
+          rm -rf "$WORK/modcache"
+      - name: Start UP_RESTORE_R4
+        run: bun -e 'console.log(Date.now())' > "$WORK/timer.UP_RESTORE_R4"
+      - name: Restore with actions/cache (UP_RESTORE_R4)
+        id: up_restore_r4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: recheck-${{ matrix.os }}-${{ matrix.repo }}-r4-fast-${{ github.run_id }}
+      - name: Stop UP_RESTORE_R4
+        if: always()
+        run: |
+          ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$WORK/timer.UP_RESTORE_R4") ))
+          printf 'UP_RESTORE_R4\t%s\n' "$ms" >> "$WORK/timings.tsv"
+      - name: Verify fast restore R4 with up
+        if: success()
+        run: |
+          test "${{ steps.up_restore_r4.outputs.cache-hit }}" = "true"
+          cd "$RUNNER_TEMP/repo"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go mod verify
+      - name: Write results
+        if: always()
+        env:
+          OS_NAME: ${{ matrix.os }}
+          REPO: ${{ matrix.repo }}
+        run: |
+          : > "$WORK/results.jsonl"
+          while IFS=$'\t' read -r label ms; do
+            [ -z "$label" ] && continue
+            printf '{"os":"%s","repo":"%s","label":"%s","ms":%s}\n' "$OS_NAME" "$REPO" "$label" "$ms" >> "$WORK/results.jsonl"
+          done < "$WORK/timings.tsv"
+          cat "$WORK/results.jsonl"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: final-recheck-${{ strategy.job-index }}
+          path: |
+            ${{ runner.temp }}/results.jsonl
+            ${{ runner.temp }}/timings.tsv
