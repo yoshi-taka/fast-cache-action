@@ -625,7 +625,7 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
     }
 
     const start = performance.now();
-    const native = createNativeWalker();
+    const native = createNativeWalker(roots);
     const nativeReaders = Math.max(
         0,
         parseInt(process.env["FAST_CACHE_NATIVE_READERS"] ?? "0", 10) || 0

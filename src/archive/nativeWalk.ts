@@ -5,7 +5,7 @@
  * default; other hosts keep the JS walk unless explicitly opted in. Records
  * are decoded here and the C layout lives next to the source.
  */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, opendirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -136,10 +136,64 @@ export function nativeWalkHost(): boolean {
 }
 
 let cached: NativeWalker | null | undefined;
+const SMALL_NATIVE_WALK_ENTRIES = 2048;
+
+/**
+ * Compiling the native walker costs more than walking a tiny tree in JS.
+ * When the host is not explicitly forced, stop counting after the threshold
+ * and only compile for larger roots. The bounded scan never follows symlinks
+ * and mirrors the walker's directory traversal.
+ */
+function nativeWalkWorthwhile(roots: string[]): boolean {
+    if (process.env["FAST_CACHE_NATIVE_WALK"] === "1") {
+        return true;
+    }
+    if (process.env["FAST_CACHE_NATIVE_COMPRESS"] === "1") {
+        return true;
+    }
+    let entries = 0;
+    const stack = [...roots];
+    while (stack.length > 0) {
+        const dir = stack.pop()!;
+        let handle;
+        try {
+            handle = opendirSync(dir);
+        } catch {
+            continue;
+        }
+        try {
+            for (;;) {
+                const item = handle.readSync();
+                if (!item) {
+                    break;
+                }
+                entries++;
+                if (entries > SMALL_NATIVE_WALK_ENTRIES) {
+                    return true;
+                }
+                if (item.isDirectory()) {
+                    stack.push(join(dir, item.name));
+                }
+            }
+        } catch {
+            // Treat unreadable subtrees like the JS walk does.
+        } finally {
+            try {
+                handle.closeSync();
+            } catch {
+                // already closed
+            }
+        }
+    }
+    return entries > SMALL_NATIVE_WALK_ENTRIES;
+}
 
 /** Compile the walker once per process. Returns undefined when unsupported. */
-export function createNativeWalker(): NativeWalker | undefined {
+export function createNativeWalker(roots?: string[]): NativeWalker | undefined {
     if (!nativeWalkHost()) {
+        return undefined;
+    }
+    if (roots && roots.length > 0 && !nativeWalkWorthwhile(roots)) {
         return undefined;
     }
     if (cached !== undefined) {
