@@ -142,7 +142,13 @@ discards the body. Five alternating rounds, medians:
 
 The wall reduction is localhost-specific, but it isolates the two removed
 copies (producer to block buffer, and block buffer to fetch body); the peer
-server and chunk allocation are identical in both arms.
+server and chunk allocation are identical in both arms. Real-service
+verification: [run 50582296881](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50582296881)
+passed the cache compatibility e2e job (cross-OS save/restore, root action,
+large blocks, packaged Linux round-trip and native restore). The run also
+surfaced a native-walker chunk-ownership bug in framed fragment children,
+fixed by allocating a fresh output buffer per `walkNext` call and covered by a
+framed regression test.
 
 ### Upload block size and concurrency on the real service
 
