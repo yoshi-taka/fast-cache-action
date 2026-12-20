@@ -22,9 +22,10 @@ import { setMeta } from "../metrics";
  * by frequency in connection diagnostics. When fewer candidate connections
  * are configured, the most frequently observed shards are tried first.
  */
-const ShardHostOrder = [19, 8, 6, 11, 0, 3, 5, 31, 10, 7, 14, 2, 13, 4, 12, 32, 15, 18, 1, 30, 9, 16, 17];
+const ShardHostOrder = [8, 0, 3, 6, 19, 31, 12, 4, 11, 14, 5, 32, 2, 10, 7, 13, 15, 30, 1, 18, 9, 16, 17];
 const ShardHosts = ShardHostOrder.map(index => `productionresultssa${index}.blob.core.windows.net`);
 
+const DefaultCandidateCount = 16;
 const DefaultProbeThresholdMs = 50;
 const DefaultWaitMs = 120;
 const CandidateConnectTimeoutMs = 3_000;
@@ -32,10 +33,9 @@ const DefaultUploadTimeoutMs = 30_000;
 
 function candidateHosts(): string[] {
     const raw = process.env["FAST_CACHE_PRECONNECT_COUNT"];
-    if (raw === undefined) return ShardHosts;
-    const value = Number(raw);
-    if (!Number.isFinite(value)) return ShardHosts;
-    return ShardHosts.slice(0, Math.max(0, Math.min(ShardHosts.length, Math.floor(value))));
+    const requested = raw === undefined ? DefaultCandidateCount : Number(raw);
+    if (!Number.isFinite(requested)) return ShardHosts.slice(0, DefaultCandidateCount);
+    return ShardHosts.slice(0, Math.max(0, Math.min(ShardHosts.length, Math.floor(requested))));
 }
 
 export function uploadPreconnectWaitMs(): number {
