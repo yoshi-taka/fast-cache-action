@@ -21,6 +21,7 @@ const archive = path.resolve(process.env["INPUT_ARCHIVE"] || "/tmp/archive.zst")
 const out = path.resolve(process.env["INPUT_OUT"] || "/tmp/extract-diag");
 const rounds = Math.max(1, parseInt(process.env["INPUT_ROUNDS"] || "3", 10));
 const vm = String(process.env["INPUT_VM"] || "1");
+const phase = process.env["INPUT_PHASE"] || "matrix";
 const workspace = path.resolve(process.env["GITHUB_WORKSPACE"] || process.cwd());
 const modcacheAbs = path.resolve(workspace, modcacheRel);
 const tmp = process.env["RUNNER_TEMP"] || os.tmpdir();
@@ -224,6 +225,54 @@ emit("DIAG_OVERWRITE_SEED", {
     wallMs: overwriteSeed.data?.wallMs
 });
 syncQuiet();
+
+if (phase === "nosync") {
+    const freshDest = path.join(out, "nosync-fresh");
+    for (let iteration = 1; iteration <= 8; iteration++) {
+        removeTree(freshDest);
+        mkdirSync(freshDest, { recursive: true });
+        const before = iostat();
+        const started = performance.now();
+        const run = runOfflineTrial(freshDest, 4);
+        const measureMs = performance.now() - started;
+        const after = iostat();
+        emit("NOSYNC", {
+            vm: Number(vm),
+            phase: "offline-fresh-w4",
+            iteration,
+            ok: run.exit === 0,
+            error: run.error,
+            measureMs,
+            diskWriteMb: after.mb - before.mb,
+            diskXfers: after.xfers - before.xfers,
+            result: run.data
+        });
+    }
+    for (let iteration = 1; iteration <= 6; iteration++) {
+        removeTree(modcacheAbs);
+        const before = iostat();
+        const started = performance.now();
+        const run = runOnlineTrial();
+        const measureMs = performance.now() - started;
+        const after = iostat();
+        emit("NOSYNC", {
+            vm: Number(vm),
+            phase: "online-w4",
+            iteration,
+            ok: run.exit === 0,
+            error: run.error,
+            measureMs,
+            diskWriteMb: after.mb - before.mb,
+            diskXfers: after.xfers - before.xfers,
+            result: run.data
+        });
+    }
+    const finalSync = syncTimed();
+    emit("NOSYNC_FINAL_SYNC", { vm: Number(vm), ...finalSync });
+    removeTree(freshDest);
+    removeTree(modcacheAbs);
+    process.exit(0);
+}
 
 let sequence = 0;
 for (let round = 1; round <= rounds; round++) {

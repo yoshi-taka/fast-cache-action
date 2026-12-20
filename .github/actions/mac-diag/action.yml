@@ -21,6 +21,10 @@ inputs:
     description: VM index
     required: false
     default: "1"
+  phase:
+    description: matrix or nosync
+    required: false
+    default: "matrix"
 runs:
   using: node24
   main: main.cjs

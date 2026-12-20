@@ -1,0 +1,55 @@
+name: macOS writeback follow-up
+
+# Temporary push-triggered no-sync extraction sequence. Remove after use.
+on: push
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  nosync:
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        vm: [1, 2, 3, 4]
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Populate grpc-go cache in workspace
+        run: |
+          set -euo pipefail
+          git clone --depth 1 "https://github.com/grpc/grpc-go.git" "$RUNNER_TEMP/repo"
+          cd "$RUNNER_TEMP/repo"
+          GOMODCACHE="$GITHUB_WORKSPACE/diag-fixture/modcache" go mod download
+      - name: Save grpc-go cache with fast-cache
+        uses: ./save
+        with:
+          path: diag-fixture/modcache
+          key: macnosync-${{ github.run_id }}-${{ matrix.vm }}
+      - name: Run no-sync extraction sequence
+        uses: ./.github/actions/mac-diag
+        with:
+          modcache: diag-fixture/modcache
+          key: macnosync-${{ github.run_id }}-${{ matrix.vm }}
+          archive: ${{ runner.temp }}/grpc-archive.zst
+          out: ${{ runner.temp }}/extract-out
+          rounds: "1"
+          vm: ${{ matrix.vm }}
+          phase: nosync
