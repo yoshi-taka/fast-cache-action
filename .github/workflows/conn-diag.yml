@@ -14,9 +14,10 @@ jobs:
   spec:
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 6
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        repeat: [1, 2, 3]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -24,7 +25,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
-      - name: Run speculative preconnect A/B
+      - name: Run gated preconnect A/B
         uses: ./.github/actions/conn-diag
         with:
-          mode: https-ab
+          mode: gated-ab

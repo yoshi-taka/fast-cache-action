@@ -363,6 +363,13 @@ async function singleMode(speculative: boolean): Promise<void> {
     const started = performance.now();
     const key = `diag-conn-single-${process.env["GITHUB_RUN_ID"] ?? "local"}-${process.env["GITHUB_RUN_ATTEMPT"] ?? "0"}-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const preconnectLog = new Map<string, { settledMs?: number; error?: string }>();
+    let apiTcpMs: number | undefined;
+    startTcpProbe(base.hostname).then(
+        ms => {
+            apiTcpMs = round(ms);
+        },
+        () => undefined
+    );
     startPreconnect("api", api, started, preconnectLog);
     if (speculative) {
         const count = Number(process.env["DIAG_CANDIDATE_COUNT"] ?? "33");
@@ -396,6 +403,7 @@ async function singleMode(speculative: boolean): Promise<void> {
         .filter((value): value is number => value !== undefined);
     const result = {
         speculative,
+        apiTcpMs: apiTcpMs === undefined ? undefined : round(apiTcpMs),
         totalMs: round(totalMs),
         reserveMs: round(reservedAt - started),
         uploadMs: round(uploadMs),
@@ -469,6 +477,52 @@ async function specAbMode(): Promise<void> {
     }
     const wins = results.filter(item => Number(item.deltaPct) < 0).length;
     emit("spec_ab_summary", { pairs: results.length, wins, results });
+}
+
+function startTcpProbe(host: string): Promise<number> {
+    const started = performance.now();
+    return new Promise((resolve, reject) => {
+        if (typeof Bun === "undefined") {
+            reject(new Error("Bun unavailable"));
+            return;
+        }
+        let settled = false;
+        const timeout = setTimeout(() => {
+            if (!settled) {
+                settled = true;
+                reject(new Error("tcp probe timeout"));
+            }
+        }, 5000);
+        (Bun as unknown as {
+            connect: (options: Record<string, unknown>) => Promise<unknown>;
+        }).connect({
+            hostname: host,
+            port: 443,
+            socket: {
+                open(socket: { end?: () => void }) {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(timeout);
+                    const ms = performance.now() - started;
+                    try {
+                        socket.end?.();
+                    } catch {
+                        // ignore
+                    }
+                    resolve(ms);
+                },
+                data() {},
+                close() {},
+                error() {}
+            }
+        }).catch(error => {
+            if (!settled) {
+                settled = true;
+                clearTimeout(timeout);
+                reject(error);
+            }
+        });
+    });
 }
 
 interface CandidateSocket {
@@ -580,22 +634,52 @@ function putWithHttps(url: string, bytes: Uint8Array, agent: https.Agent): Promi
     });
 }
 
-async function httpsSingleMode(mode: "https-spec" | "https-cold"): Promise<void> {
-    const speculative = mode === "https-spec";
+async function httpsSingleMode(mode: "https-spec" | "https-cold" | "https-gated"): Promise<void> {
+    const speculative = mode === "https-spec" || mode === "https-gated";
     const started = performance.now();
     const key = `diag-conn-https-${process.env["GITHUB_RUN_ID"] ?? "local"}-${process.env["GITHUB_RUN_ATTEMPT"] ?? "0"}-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const preconnectLog = new Map<string, { settledMs?: number; error?: string }>();
     startPreconnect("api", api, started, preconnectLog);
+    const thresholdMs = Number(process.env["DIAG_TCP_THRESHOLD_MS"] ?? "40");
+    let apiTcpMs: number | undefined;
+    let probeError: string | undefined;
+    let gatedSlow: boolean | undefined;
+    const probePromise = startTcpProbe(base.hostname).then(
+        ms => {
+            apiTcpMs = round(ms);
+            if (mode === "https-gated") {
+                gatedSlow = ms > thresholdMs;
+            }
+        },
+        error => {
+            probeError = String(error);
+            if (mode === "https-gated") {
+                gatedSlow = false;
+            }
+        }
+    );
     const reservationPromise = reserve(key);
     let candidates: Map<string, CandidateSocket> | undefined;
     let candidateStartMs = 0;
-    if (speculative) {
+    const startCandidates = () => {
+        if (candidates) return;
         const t = performance.now();
         candidates = startCandidateSockets(candidateIndices());
         candidateStartMs = performance.now() - t;
+    };
+    if (mode === "https-spec") {
+        startCandidates();
+    } else if (mode === "https-gated") {
+        probePromise.then(() => {
+            if (gatedSlow) startCandidates();
+        });
     }
     const reserved = await reservationPromise;
     const reservedAt = performance.now();
+    if (mode === "https-gated" && gatedSlow === undefined) {
+        await probePromise;
+        if (gatedSlow) startCandidates();
+    }
     const summary = reserveSummary(reserved);
     const blobHost = typeof summary.blobHost === "string" ? summary.blobHost : "";
     let chosenEntry: CandidateSocket | undefined;
@@ -632,7 +716,11 @@ async function httpsSingleMode(mode: "https-spec" | "https-cold"): Promise<void>
         const payload = new Uint8Array(1024);
         payload.fill(13);
         try {
-            if (speculative && chosenEntry && !chosenEntry.error) {
+            const usePreconnected =
+                (mode === "https-spec" || mode === "https-gated") &&
+                chosenEntry !== undefined &&
+                !chosenEntry.error;
+            if (usePreconnected && chosenEntry) {
                 const agent = new PreconnectedAgent(chosenEntry.socket);
                 uploadMs = await putWithHttps(reserved.url, payload, agent);
                 agent.destroy();
@@ -641,10 +729,12 @@ async function httpsSingleMode(mode: "https-spec" | "https-cold"): Promise<void>
                 } catch {
                     // ignore
                 }
-            } else {
+            } else if (mode === "https-cold") {
                 const agent = new https.Agent({ keepAlive: false, maxSockets: 1 });
                 uploadMs = await putWithHttps(reserved.url, payload, agent);
                 agent.destroy();
+            } else {
+                uploadMs = await putBlob(reserved.url, payload);
             }
         } catch (error) {
             uploadError = String(error);
@@ -657,6 +747,10 @@ async function httpsSingleMode(mode: "https-spec" | "https-cold"): Promise<void>
         : [];
     const result = {
         arm: mode,
+        apiTcpMs: apiTcpMs === undefined ? undefined : round(apiTcpMs),
+        thresholdMs,
+        gatedSlow,
+        probeError,
         totalMs: round(totalMs),
         reserveMs: round(reservedAt - started),
         waitChosenMs: round(waitChosenMs),
@@ -754,6 +848,72 @@ async function httpsAbMode(): Promise<void> {
     });
 }
 
+async function gatedAbMode(): Promise<void> {
+    const rounds = Number(process.env["DIAG_ROUNDS"] ?? "4");
+    const rowResults: Array<Record<string, unknown>> = [];
+    for (let roundIndex = 1; roundIndex <= rounds; roundIndex++) {
+        const order = roundIndex % 2 === 1 ? ["single", "https-gated"] : ["https-gated", "single"];
+        const arms: Record<string, Record<string, unknown>> = {};
+        for (const mode of order) {
+            const child = Bun.spawnSync(["bun", "bench/conn-diag.ts", mode], {
+                stdout: "pipe",
+                stderr: "inherit",
+                env: { ...process.env, DIAG_CHILD: "1" }
+            });
+            const text = new TextDecoder().decode(child.stdout);
+            const line = text
+                .split("\n")
+                .reverse()
+                .find(item => item.startsWith("DIAG single_result "));
+            if (!line) {
+                emit("gated_ab_child_failed", { round: roundIndex, mode, exit: child.exitCode });
+                continue;
+            }
+            arms[mode] = JSON.parse(line.slice("DIAG single_result ".length)) as Record<string, unknown>;
+        }
+        const base = arms["single"];
+        const spec = arms["https-gated"];
+        if (base && spec) {
+            const baseTotal = Number(base.totalMs);
+            const row = {
+                round: roundIndex,
+                order,
+                baseTotalMs: base.totalMs,
+                specTotalMs: spec.totalMs,
+                deltaPct: round(((Number(spec.totalMs) - baseTotal) / baseTotal) * 100),
+                baseReserveMs: base.reserveMs,
+                specReserveMs: spec.reserveMs,
+                baseUploadMs: base.uploadMs,
+                specUploadMs: spec.uploadMs,
+                baseFinalizeMs: base.finalizeMs,
+                specFinalizeMs: spec.finalizeMs,
+                baseApiTcpMs: base.apiTcpMs,
+                specApiTcpMs: spec.apiTcpMs,
+                gatedSlow: spec.gatedSlow,
+                candidateCount: spec.candidateCount,
+                candidateStartMs: spec.candidateStartMs,
+                waitChosenMs: spec.waitChosenMs,
+                chosenReadyBeforeReserve: spec.chosenReadyBeforeReserve,
+                chosenReadyAtMs: spec.chosenReadyAtMs,
+                candidatesReadyAtReserve: spec.candidatesReadyAtReserve,
+                candidatesMaxReadyMs: spec.candidatesMaxReadyMs,
+                blobIndex: spec.blobIndex,
+                uploadError: spec.uploadError
+            };
+            emit("gated_ab_round", row);
+            rowResults.push(row);
+        }
+    }
+    const deltas = rowResults.map(row => Number(row.deltaPct)).filter(Number.isFinite);
+    emit("gated_ab_summary", {
+        rounds: rowResults.length,
+        wins: deltas.filter(value => value < 0).length,
+        meanDeltaPct: deltas.length ? round(deltas.reduce((a, b) => a + b, 0) / deltas.length) : 0,
+        baseTotals: rowResults.map(row => row.baseTotalMs),
+        specTotals: rowResults.map(row => row.specTotalMs)
+    });
+}
+
 async function main(): Promise<void> {
     emit("start", {
         mode,
@@ -783,6 +943,10 @@ async function main(): Promise<void> {
         await httpsSingleMode("https-cold");
     } else if (mode === "spec-ab") {
         await specAbMode();
+    } else if (mode === "https-gated") {
+        await httpsSingleMode("https-gated");
+    } else if (mode === "gated-ab") {
+        await gatedAbMode();
     } else if (mode === "https-ab") {
         await httpsAbMode();
     } else {
