@@ -1,0 +1,117 @@
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import * as https from "node:https";
+import type { AddressInfo } from "node:net";
+import * as tls from "node:tls";
+
+import {
+    claimUploadPreconnect,
+    putWithPreconnectedSocket,
+    releaseUploadPreconnect,
+    type UploadPreconnectHandle
+} from "../src/cache/uploadPreconnect";
+
+const key = readFileSync(new URL("./fixtures/localhost.key.pem", import.meta.url));
+const cert = readFileSync(new URL("./fixtures/localhost.cert.pem", import.meta.url));
+
+async function connectToServer(port: number): Promise<tls.TLSSocket> {
+    const socket = tls.connect({
+        host: "127.0.0.1",
+        port,
+        servername: "localhost",
+        ca: cert,
+        ALPNProtocols: ["http/1.1"]
+    });
+    await new Promise<void>((resolve, reject) => {
+        socket.once("secureConnect", () => resolve());
+        socket.once("error", reject);
+    });
+    return socket;
+}
+
+function makeHandle(socket: tls.TLSSocket): UploadPreconnectHandle {
+    return {
+        host: "localhost",
+        socket,
+        ready: Promise.resolve(),
+        isReady: () => true,
+        isUsable: () => !socket.destroyed,
+        release: () => socket.destroy()
+    };
+}
+
+test("preconnected upload sends a Put Blob over the existing TLS socket", async () => {
+    let received: Buffer | undefined;
+    let headers: Record<string, string | string[] | undefined> = {};
+    const server = https.createServer({ key, cert }, (request, response) => {
+        const chunks: Buffer[] = [];
+        request.on("data", chunk => chunks.push(Buffer.from(chunk)));
+        request.on("end", () => {
+            received = Buffer.concat(chunks);
+            headers = request.headers;
+            response.writeHead(201);
+            response.end();
+        });
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    const socket = await connectToServer(port);
+    const handle = makeHandle(socket);
+    try {
+        const body = Buffer.from("preconnected payload");
+        const result = await putWithPreconnectedSocket(
+            `https://localhost:${port}/blob?comp=block`,
+            body,
+            { "x-ms-blob-type": "BlockBlob", "Content-Type": "application/octet-stream" },
+            handle
+        );
+        expect(result.status).toBe(201);
+        expect(received).toEqual(body);
+        expect(headers["content-length"]).toBe(String(body.byteLength));
+        expect(headers["x-ms-blob-type"]).toBe("BlockBlob");
+    } finally {
+        handle.release();
+        server.closeAllConnections?.();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+});
+
+test("preconnected upload reports non-2xx status and body for fallback handling", async () => {
+    const server = https.createServer({ key, cert }, (_request, response) => {
+        response.writeHead(403, { "Content-Type": "text/plain" });
+        response.end("denied");
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    const socket = await connectToServer(port);
+    const handle = makeHandle(socket);
+    try {
+        const result = await putWithPreconnectedSocket(
+            `https://localhost:${port}/blob`,
+            Buffer.from("body"),
+            {},
+            handle
+        );
+        expect(result.status).toBe(403);
+        expect(result.body).toBe("denied");
+    } finally {
+        handle.release();
+        server.closeAllConnections?.();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+});
+
+test("preconnected upload rejects a non-https URL before touching the socket", async () => {
+    const socket = {} as tls.TLSSocket;
+    const handle = makeHandle(socket);
+    await expect(
+        putWithPreconnectedSocket("http://localhost/blob", Buffer.from("x"), {}, handle)
+    ).rejects.toThrow(/https/);
+});
+
+test("claiming without candidates is a no-op and release is idempotent", () => {
+    releaseUploadPreconnect();
+    expect(claimUploadPreconnect("productionresultssa0.blob.core.windows.net")).toBeUndefined();
+    releaseUploadPreconnect();
+    releaseUploadPreconnect();
+});

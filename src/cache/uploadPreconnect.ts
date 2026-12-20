@@ -25,7 +25,7 @@ const ShardHosts = [
     "productionresultssa32.blob.core.windows.net"
 ];
 
-const DefaultProbeThresholdMs = 40;
+const DefaultProbeThresholdMs = 50;
 const CandidateConnectTimeoutMs = 3_000;
 
 interface Candidate {

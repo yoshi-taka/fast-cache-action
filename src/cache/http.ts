@@ -750,15 +750,14 @@ async function putSingleBlockPreconnected(
         await putWithRetry(url, body, headers, options);
         return;
     }
+    if (options.signal?.aborted) {
+        handle.release();
+        await putWithRetry(url, body, headers, options);
+        return;
+    }
 
     const controller = new AbortController();
     const raceStarted = performance.now();
-    const onOuterAbort = () => controller.abort();
-    if (options.signal?.aborted) {
-        controller.abort();
-    } else {
-        options.signal?.addEventListener("abort", onOuterAbort, { once: true });
-    }
     let settled = false;
     let failures = 0;
     let resolveOutcome!: () => void;
@@ -772,6 +771,13 @@ async function putSingleBlockPreconnected(
         handle.release();
         controller.abort();
     };
+    const onOuterAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        rejectOutcome(new Error("upload aborted"));
+    };
+    options.signal?.addEventListener("abort", onOuterAbort, { once: true });
     const succeed = () => {
         if (settled) return;
         settled = true;

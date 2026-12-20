@@ -116,7 +116,8 @@ to disable.
 | `FAST_CACHE_NOATIME` | On Linux, applies `chattr +A` to new literal cache directories, so reads in the next step do not update access times. Default on for GitHub-hosted Linux runners; `1` forces it, `0` disables it. No mount or root access is needed. It does not speed up restore itself and is not for caches that use atime for eviction. |
 | `FAST_CACHE_INODE_PREFETCH` | On GitHub-hosted Linux x64 runners with Bun, runs a bundled helper through non-interactive sudo. It advises the kernel to prefetch up to 112 MiB of ext4 inode tables read-only. Default on there for archives of at least 16 MiB; smaller archives skip the helper startup. `0` disables it and `1` forces it. It can increase disk traffic and page-cache use; restore continues if it is unavailable. |
 | `FAST_CACHE_METRICS_FILE` | Write phase metrics to the given file. `FAST_CACHE_METRICS=1` or `RUNNER_DEBUG` also enables metrics output. |
-| `FAST_CACHE_PRECONNECT` | Set to `0` to disable optional Bun `fetch.preconnect` warm-up for the cache-service URL and signed upload URL. Preconnect is best-effort and has no effect where the runtime lacks it or on Windows. |
+| `FAST_CACHE_PRECONNECT` | Set to `0` to disable optional connection warm-up (`fetch.preconnect` and the save-side speculative upload preconnect). Preconnect is best-effort and has no effect on Windows, on non-Bun runtimes, or when an HTTP proxy is configured. |
+| `FAST_CACHE_PRECONNECT_THRESHOLD_MS` | TCP-connect latency threshold for save-side speculative upload preconnect (default `50` ms). On slower links, TLS connections to the known cache-storage shard hosts are opened while `CreateCacheEntry` is in flight; the matching one is used for a single-block upload and all others are closed. A slow or failed candidate falls back to the normal upload path. |
 
 `FAST_CACHE_WRITE_WORKERS`, `FAST_CACHE_GC_EVERY`, `FAST_CACHE_PARALLEL_SAVE`,
 `FAST_CACHE_PARALLEL_MIN_CHILDREN`, `FAST_CACHE_SYNC_READ`,
