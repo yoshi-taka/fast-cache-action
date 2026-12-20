@@ -687,7 +687,7 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
                 }
                 visitedPaths.add(root);
             }
-            const handle = native.symbols.walkOpen(root, timing, true);
+            const handle = native.symbols.walkOpen(root, timing, true, options.deferLinkedPath !== undefined);
             if (handle < 0) {
                 if (handle === -2 || handle === -20) {
                     continue;

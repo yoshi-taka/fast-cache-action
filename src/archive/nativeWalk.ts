@@ -70,7 +70,7 @@ export interface NativeWalkEntry {
 
 export interface NativeWalker {
     symbols: {
-        walkOpen(root: string, timing?: boolean, encode?: boolean): number;
+        walkOpen(root: string, timing?: boolean, encode?: boolean, deferHardlinks?: boolean): number;
         walkWorkspace(handle: number, workspace: string): void;
         walkNext(handle: number, buffer: Buffer, capacity: number): number;
         walkClose(handle: number): void;
@@ -222,10 +222,10 @@ const WALK_SYMBOLS = {
 function wrap(raw: RawWalker): NativeWalker {
     return {
         symbols: {
-            walkOpen: (root, timing, encode) => {
+            walkOpen: (root, timing, encode, deferHardlinks) => {
                 const handle = raw.symbols.walkOpen(
                     Buffer.from(`${root}\0`),
-                    (timing ? 1 : 0) | (encode ? 2 : 0)
+                    (timing ? 1 : 0) | (encode ? 2 : 0) | (deferHardlinks ? 4 : 0)
                 );
                 return handle;
             },

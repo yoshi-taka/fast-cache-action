@@ -200,11 +200,13 @@ typedef struct {
     InodeName *inodes;
     unsigned inodeCapacity;
     unsigned inodeCount;
+    int deferHardlinks;
 } Walker;
 
 static Walker *walkers[MAX_SLOTS];
 
 static int releaseFrameFd(Walker *walker, unsigned exclude);
+static unsigned makeName(Walker *walker, const char *absolute, int directory);
 
 #if defined(__linux__) && defined(__x86_64__)
 // x86-64 Linux stat layout written by fstatat. Field offsets are part of the
@@ -869,6 +871,7 @@ int walkOpen(const char *root, int flags) {
     walker->inodes = 0;
     walker->inodeCapacity = 0;
     walker->inodeCount = 0;
+    walker->deferHardlinks = (flags >> 2) & 1;
     for (int i = 0; i < COUNTER_COUNT; i++) walker->counters[i] = 0;
 
 
@@ -1194,7 +1197,7 @@ static int walkEncodedChild(
     if (isFile(info.mode)) {
         int pushed;
         const char *existing = 0;
-        if (info.nlink > 1) {
+        if (info.nlink > 1 && !walker->deferHardlinks) {
             existing = inodeLookup(walker, info.dev, info.ino);
             if (!existing) {
                 unsigned archiveLen = makeName(walker, walker->path, 0);
@@ -1496,6 +1499,10 @@ static int nativeEligible(Walker *walker, Pending *slot, unsigned *nameLen) {
     EntryStat *info = &slot->info;
     if (!isDir(info->mode) && !isFile(info->mode) && !isLink(info->mode)) {
         slot->reason = REASON_TYPE;
+        return 0;
+    }
+    if (walker->deferHardlinks && isFile(info->mode) && info->nlink > 1) {
+        slot->reason = REASON_HARDLINK;
         return 0;
     }
     if (info->size > 077777777777ULL || info->mtime < 0 || info->mtime > 077777777777LL ||
