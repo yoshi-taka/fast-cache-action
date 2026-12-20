@@ -86,3 +86,33 @@ suites=playwright,pnpm,python`. The `fast_source=branch` input runs the
 dispatched branch's built `dist/` instead of the v0.2.0 tag for fix
 validation. Findings and fixes are recorded in
 [`bench/v0.3-perf-investigation.md`](../v0.3-perf-investigation.md).
+
+## All-condition physical floors
+
+`release-perf-diag.yml` also has a `floor` suite. It warms the target cache
+with the normal `eval.sh` flow and then measures four lower bounds on the same
+VM using the branch source (`bench/release-eval/floor.ts`):
+
+- `localArchive`: the exact streamed save archive pipeline into a discard
+  sink (no upload).
+- `uploadOnly`: reserve + 4 MiB × 8 block upload + finalize of one prebuilt
+  archive (no archive production).
+- `downloadOnly`: v2 lookup + signed-URL connect + ranged/single download
+  drained without decompression or extraction.
+- `localExtract`: local archive read + decompression/framing + `TarExtractor`
+  into an empty cache path (no network).
+
+The job matrix defaults to all 9 ecosystems × 4 platforms = 36 conditions with
+two rounds each. The workflow inputs `floor_ecosystems`, `floor_platforms`,
+`floor_rounds` (1-3), and `floor_max_parallel` can narrow or tune a run:
+
+```sh
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=floor -f floor_rounds=2 -f floor_max_parallel=8
+```
+
+Artifacts are `floor-<ecosystem>-<platform>-<attempt>` containing
+`floor-results/result.json`. `bench/release-eval/floor-report.ts` combines
+those artifacts with the v0.2.0 baseline artifacts to print the floor/target
+comparison. Keys use the `diag-` prefix so the workflow cleanup job removes
+leftover entries.
