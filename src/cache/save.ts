@@ -193,9 +193,10 @@ async function streamArchive(
         onFileBytes: (bytes: number) => metrics.addBytes("archive.read", bytes),
         onStats
     };
-    // A framed stream spawns its children before yielding the marker. Let
-    // those children work during reservation, but do not buffer their output.
-    // On reservation failure for-await closes the generator and its children.
+    // Start producing archive bytes before the reservation settles: walking,
+    // reading and compression overlap the CreateCacheEntry round trip instead
+    // of serializing behind it. On reservation failure for-await closes the
+    // generator and its children.
     let sink: UploadSink | undefined;
     if (destination instanceof Promise) {
         // Observe an early failure even if planning throws before the first yield.
@@ -209,20 +210,14 @@ async function streamArchive(
     const nativeCompressed =
         method !== CompressionMethod.Gzip && nativeCompressionEnabled(archiveOptions);
     const framed = createFramedArchiveStream(archiveOptions, method);
-    let source: AsyncIterable<Uint8Array>;
-    if (framed) {
-        source = framed;
-    } else {
-        sink = await destination;
-        source = nativeCompressed
-            ? createArchiveStream({ ...archiveOptions, compress: true })
-            : compressIterable(
-                  createArchiveStream(archiveOptions),
-                  method,
-                  bytes => metrics.addBytes("archive.uncompressed", bytes),
-                  createSaveCompressor
-              );
-    }
+    const source: AsyncIterable<Uint8Array> = framed ?? (nativeCompressed
+        ? createArchiveStream({ ...archiveOptions, compress: true })
+        : compressIterable(
+              createArchiveStream(archiveOptions),
+              method,
+              bytes => metrics.addBytes("archive.uncompressed", bytes),
+              createSaveCompressor
+          ));
     metrics.start("save.upload");
     let uploaded = 0;
     try {
