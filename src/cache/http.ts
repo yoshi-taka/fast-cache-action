@@ -752,6 +752,7 @@ async function putSingleBlockPreconnected(
     }
 
     const controller = new AbortController();
+    const raceStarted = performance.now();
     const onOuterAbort = () => controller.abort();
     if (options.signal?.aborted) {
         controller.abort();
@@ -790,6 +791,7 @@ async function putSingleBlockPreconnected(
     putWithRetry(url, body, headers, { ...options, signal: controller.signal }).then(
         () => {
             setMeta("uploadPreconnectUsed", "race-cold");
+            setMeta("uploadPreconnectRaceWaitMs", Math.round((performance.now() - raceStarted) * 10) / 10);
             succeed();
         },
         error => {
@@ -799,6 +801,7 @@ async function putSingleBlockPreconnected(
     handle.ready.then(
         async () => {
             if (settled || controller.signal.aborted) return;
+            setMeta("uploadPreconnectRaceWaitMs", Math.round((performance.now() - raceStarted) * 10) / 10);
             try {
                 const result = await putWithPreconnectedSocket(
                     url,

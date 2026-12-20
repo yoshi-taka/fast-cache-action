@@ -47,6 +47,7 @@ export interface UploadPreconnectHandle {
 }
 
 let armed = false;
+let armedAt = 0;
 let token = 0;
 let candidates: Map<string, Candidate> | undefined;
 let activeHandle: UploadPreconnectHandle | undefined;
@@ -190,22 +191,47 @@ export function armUploadPreconnect(): void {
     }
     if (parsed.protocol !== "https:" || parsed.port) return;
     armed = true;
+    armedAt = performance.now();
     const myToken = ++token;
     const threshold = probeThresholdMs();
+    let candidatesStarted = false;
+    const startOnce = () => {
+        if (candidatesStarted) return;
+        candidatesStarted = true;
+        candidates = startCandidates();
+        setMeta("uploadPreconnectCandidateDelayMs", Math.round((performance.now() - armedAt) * 10) / 10);
+        setMeta("uploadPreconnectCandidates", candidates.size);
+    };
+    const timer = setTimeout(() => {
+        if (myToken !== token || !armed) return;
+        // The probe has not completed within the threshold: treat the link as slow
+        // and begin the speculative sockets without waiting for the probe result.
+        startOnce();
+    }, threshold);
+    (timer as { unref?: () => void }).unref?.();
     startTcpProbe(parsed.hostname, 443).then(
         ms => {
+            clearTimeout(timer);
             if (myToken !== token || !armed) return;
             setMeta("uploadPreconnectProbeMs", Math.round(ms * 10) / 10);
             if (ms > threshold) {
-                candidates = startCandidates();
-                setMeta("uploadPreconnectCandidates", candidates.size);
+                startOnce();
             } else {
+                if (candidates) {
+                    for (const candidate of candidates.values()) {
+                        destroyCandidate(candidate);
+                    }
+                    candidates = undefined;
+                }
                 armed = false;
             }
         },
         () => {
+            clearTimeout(timer);
             if (myToken !== token) return;
-            armed = false;
+            if (!candidates) {
+                armed = false;
+            }
         }
     );
 }
@@ -229,6 +255,8 @@ export function claimUploadPreconnect(hostname: string): UploadPreconnectHandle 
     const host = hostname.toLowerCase();
     const chosen = map.get(host);
     setMeta("uploadPreconnectClaimed", chosen !== undefined);
+    setMeta("uploadPreconnectClaimMs", Math.round((performance.now() - armedAt) * 10) / 10);
+    setMeta("uploadPreconnectReadyMs", chosen?.readyMs === undefined ? null : Math.round(chosen.readyMs * 10) / 10);
     for (const candidate of map.values()) {
         if (candidate !== chosen) {
             destroyCandidate(candidate);
