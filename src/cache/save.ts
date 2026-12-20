@@ -205,12 +205,12 @@ async function saveCacheInner(
     return cacheId;
 }
 
-interface UploadSink {
+export interface UploadSink {
     write(chunk: Uint8Array, options?: { owned?: boolean }): Promise<void>;
     finish(): Promise<{ size: number }>;
 }
 
-async function streamArchive(
+export async function streamArchive(
     roots: string[],
     workspace: string,
     method: CompressionMethod,
