@@ -17,6 +17,11 @@ import {
 } from "../constants";
 import { HttpError } from "../errors";
 import { addBytes, setMeta } from "../metrics";
+import {
+    claimUploadPreconnect,
+    putWithPreconnectedSocket,
+    type UploadPreconnectHandle
+} from "./uploadPreconnect";
 
 export interface JsonResponse<T> {
     status: number;
@@ -700,6 +705,130 @@ class UploadBlockBuilder {
     }
 }
 
+function recordSocketUpload(result: { status: number; body: string }): void {
+    const retryableFailure = result.status === 429 || result.status === 502 || result.status === 503 || result.status === 504 || result.status >= 500;
+    noteResponse(result.status, retryableFailure);
+    if (result.status < 200 || result.status >= 300) {
+        throw new HttpError(result.body || `Upload failed with ${result.status}`, result.status);
+    }
+}
+
+/**
+ * Single Put Blob upload that uses the speculative TLS socket when one is
+ * available. If the socket is still connecting, race it against the normal
+ * fetch path so a stalled preconnect can never make the save slower.
+ */
+async function putSingleBlockPreconnected(
+    url: string,
+    body: Buffer,
+    headers: Record<string, string>,
+    options: BlobUploadOptions,
+    handle: UploadPreconnectHandle
+): Promise<void> {
+    const complete = () => {
+        addBytes("upload", body.byteLength);
+        options.onUploaded?.(body.byteLength);
+    };
+    if (handle.isReady()) {
+        try {
+            const result = await putWithPreconnectedSocket(url, body, headers, handle, options.signal);
+            recordSocketUpload(result);
+            setMeta("uploadPreconnectUsed", "ready");
+            complete();
+            return;
+        } catch (error) {
+            setMeta("uploadPreconnectUsed", "ready-failed");
+            handle.release();
+            if (options.signal?.aborted) throw error;
+        }
+        await putWithRetry(url, body, headers, options);
+        return;
+    }
+    if (!handle.isUsable()) {
+        setMeta("uploadPreconnectUsed", "unusable");
+        handle.release();
+        await putWithRetry(url, body, headers, options);
+        return;
+    }
+
+    const controller = new AbortController();
+    const onOuterAbort = () => controller.abort();
+    if (options.signal?.aborted) {
+        controller.abort();
+    } else {
+        options.signal?.addEventListener("abort", onOuterAbort, { once: true });
+    }
+    let settled = false;
+    let failures = 0;
+    let resolveOutcome!: () => void;
+    let rejectOutcome!: (error: unknown) => void;
+    const outcome = new Promise<void>((resolve, reject) => {
+        resolveOutcome = resolve;
+        rejectOutcome = reject;
+    });
+    const cleanup = () => {
+        options.signal?.removeEventListener("abort", onOuterAbort);
+        handle.release();
+        controller.abort();
+    };
+    const succeed = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolveOutcome();
+    };
+    const fail = (error: unknown) => {
+        if (settled) return;
+        failures++;
+        if (failures >= 2) {
+            settled = true;
+            cleanup();
+            rejectOutcome(error);
+        }
+    };
+
+    putWithRetry(url, body, headers, { ...options, signal: controller.signal }).then(
+        () => {
+            setMeta("uploadPreconnectUsed", "race-cold");
+            succeed();
+        },
+        error => {
+            if (!settled) fail(error);
+        }
+    );
+    handle.ready.then(
+        async () => {
+            if (settled || controller.signal.aborted) return;
+            try {
+                const result = await putWithPreconnectedSocket(
+                    url,
+                    body,
+                    headers,
+                    handle,
+                    controller.signal
+                );
+                recordSocketUpload(result);
+                setMeta("uploadPreconnectUsed", "race-preconnected");
+                complete();
+                succeed();
+            } catch (error) {
+                if (!settled) fail(error);
+            }
+        },
+        error => {
+            if (!settled) fail(error);
+        }
+    );
+
+    try {
+        await outcome;
+    } catch (error) {
+        setMeta("uploadPreconnectUsed", "race-failed");
+        if (options.signal?.aborted) throw error;
+        await putWithRetry(url, body, headers, options);
+    }
+}
+
 async function putWithRetry(
     url: string,
     body: Uint8Array | Uint8Array[],
@@ -801,6 +930,7 @@ export class AzureBlockSink {
     private uploadRequestMs = 0;
     private firstUploadAt?: number;
     private failure: unknown;
+    private preconnected: UploadPreconnectHandle | undefined;
 
     constructor(url: string, options: BlobUploadOptions = {}) {
         this.url = url;
@@ -809,7 +939,17 @@ export class AzureBlockSink {
         this.signal = options.signal;
         this.startedAt = options.startedAt;
         this.builder = new UploadBlockBuilder(this.blockSize, this.concurrency);
-        preconnectUpload(this.url);
+        try {
+            const parsed = new URL(url);
+            if (parsed.protocol === "https:") {
+                this.preconnected = claimUploadPreconnect(parsed.hostname);
+            }
+        } catch {
+            // Invalid URLs are reported by the upload itself.
+        }
+        if (!this.preconnected) {
+            preconnectUpload(this.url);
+        }
     }
 
     async write(chunk: Uint8Array, options: { owned?: boolean } = {}): Promise<void> {
@@ -830,6 +970,10 @@ export class AzureBlockSink {
         const block = this.builder.take();
         if (!block) {
             return;
+        }
+        if (this.preconnected) {
+            this.preconnected.release();
+            this.preconnected = undefined;
         }
         this.startedBlocks = true;
         const index = this.index++;
@@ -889,18 +1033,27 @@ export class AzureBlockSink {
             // body avoids the streaming-body wrapper on tiny caches and lets
             // every borrowed buffer be released as soon as the request ends.
             const body = Buffer.concat(parts);
+            const preconnected = this.preconnected;
+            this.preconnected = undefined;
+            const headers = {
+                "x-ms-blob-type": "BlockBlob",
+                "x-ms-version": "2023-11-03",
+                "Content-Type": "application/octet-stream"
+            };
             try {
-                await putWithRetry(
-                    this.url,
-                    body,
-                    {
-                        "x-ms-blob-type": "BlockBlob",
-                        "x-ms-version": "2023-11-03",
-                        "Content-Type": "application/octet-stream"
-                    },
-                    { signal: this.signal }
-                );
+                if (preconnected) {
+                    await putSingleBlockPreconnected(
+                        this.url,
+                        body,
+                        headers,
+                        { signal: this.signal },
+                        preconnected
+                    );
+                } else {
+                    await putWithRetry(this.url, body, headers, { signal: this.signal });
+                }
             } finally {
+                preconnected?.release();
                 if (block) {
                     this.builder.release(block, true);
                 }
@@ -932,6 +1085,10 @@ export class AzureBlockSink {
                 },
                 { signal: this.signal }
             );
+        }
+        if (this.preconnected) {
+            this.preconnected.release();
+            this.preconnected = undefined;
         }
         setMeta("uploadRequestMs", this.uploadRequestMs);
         setMeta("uploadBytes", this.totalSize);

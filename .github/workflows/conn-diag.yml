@@ -1,6 +1,6 @@
 name: Connection diagnostic
 
-# Temporary push-triggered research workflow. Remove after collecting data.
+# Temporary push-triggered production A/B. Remove after collecting data.
 on: push
 
 permissions:
@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  spec:
+  prod-ab:
     strategy:
       fail-fast: false
       max-parallel: 6
@@ -19,13 +19,29 @@ jobs:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
         repeat: [1, 2, 3]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
-      - name: Run gated preconnect A/B
-        uses: ./.github/actions/conn-diag
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Build fixture
+        run: |
+          bun -e '
+            const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
+            const root = process.argv[1];
+            fs.mkdirSync(root, { recursive: true });
+            for (let i = 0; i < 220; i++) {
+              const blocks = [];
+              for (let j = 0; j < 12; j++) blocks.push(crypto.createHash("sha256").update(String(i) + ":" + String(j)).digest());
+              fs.writeFileSync(path.join(root, "f" + String(i).padStart(3, "0") + ".bin"), Buffer.concat(blocks));
+            }
+          ' "$RUNNER_TEMP/fixture"
+      - name: Run production A/B
+        uses: ./.github/actions/prod-ab
         with:
-          mode: gated-ab
+          fixture: ${{ runner.temp }}/fixture
+          rounds: "4"
+          key_prefix: prodiag-${{ github.run_id }}-${{ matrix.os }}-${{ matrix.repeat }}

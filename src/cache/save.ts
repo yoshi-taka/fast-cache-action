@@ -20,6 +20,7 @@ import {
 } from "./config";
 import { detectCompressionMethod } from "./version";
 import { AzureBlockSink, ChunkUploadSink } from "./http";
+import { armUploadPreconnect, releaseUploadPreconnect } from "./uploadPreconnect";
 import { chunkUploadUrl, commitCacheV1, reserveCacheV1 } from "./v1";
 import { createCacheEntryV2, finalizeCacheEntryV2 } from "./v2";
 
@@ -72,6 +73,20 @@ export async function saveCache(
     options: CacheOptions = {},
     enableCrossOsArchive = false
 ): Promise<number> {
+    try {
+        return await saveCacheInner(paths, key, options, enableCrossOsArchive);
+    } finally {
+        releaseUploadPreconnect();
+    }
+}
+
+async function saveCacheInner(
+    paths: string[],
+    key: string,
+    options: CacheOptions,
+    enableCrossOsArchive: boolean
+): Promise<number> {
+    armUploadPreconnect();
     metrics.start("save.setup");
     checkPaths(paths);
     checkKey(key);

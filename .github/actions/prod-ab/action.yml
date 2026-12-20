@@ -1,0 +1,16 @@
+name: Temporary production preconnect A/B
+description: Run the built save action with speculative preconnect enabled and disabled
+inputs:
+  fixture:
+    description: Cache fixture path
+    required: true
+  rounds:
+    description: Alternating rounds
+    required: false
+    default: "4"
+  key_prefix:
+    description: Cache key prefix
+    required: true
+runs:
+  using: node24
+  main: main.cjs
