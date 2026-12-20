@@ -181,8 +181,8 @@ export function zstdProcessAvailable(): boolean {
  * The compressor used by the save path: a zstd process when one is available,
  * otherwise the in-process zlib stream.
  */
-function saveZstdLevel(small = false): number {
-    const fallback = process.platform === "darwin" && !small ? 5 : 3;
+function saveZstdLevel(): number {
+    const fallback = 3;
     const raw = process.env["FAST_CACHE_ZSTD_LEVEL"];
     const parsed = raw !== undefined ? parseInt(raw, 10) : fallback;
     return Number.isFinite(parsed) ? Math.max(1, Math.min(22, parsed)) : fallback;
@@ -192,6 +192,12 @@ function defaultZstdThreads(): string {
     const count = typeof availableParallelism === "function"
         ? availableParallelism()
         : cpus().length;
+    // zstd auto uses the available macOS cores; native testing on the
+    // Playwright browser cache showed -T0 faster than leaving one core idle.
+    // On Linux leave a core for the producer/encoder and upload loop.
+    if (process.platform === "darwin") {
+        return "0";
+    }
     // Leave a core for the tar producer and upload loop. The JS or native
     // encoder handles every entry while zstd compresses, so using every core
     // for zstd was slower on the 4-vCPU arm64 runner (about 7-10% in local
@@ -306,7 +312,7 @@ export async function* compressSaveIterable(
             const raw = Buffer.concat(buffered);
             buffered.length = 0;
             const compressed = zstdCompressSync(raw, {
-                params: { [zlibConstants.ZSTD_c_compressionLevel]: saveZstdLevel(true) }
+                params: { [zlibConstants.ZSTD_c_compressionLevel]: saveZstdLevel() }
             });
             onUncompressed?.(raw.byteLength);
             if (compressed.byteLength > 0) {

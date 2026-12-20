@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { lstatSync, readdirSync, readlinkSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { link, mkdir, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -197,6 +197,39 @@ test("native tar encoder matches the JS encoder for a single root", async () => 
         }
         const encoded = await tarBytes(workspace, [tree]);
         expect(encoded.equals(fallback)).toBe(true);
+    } finally {
+        restore();
+    }
+});
+
+test("native tar encoder handles hardlinks with long PAX link paths", async () => {
+    const restore = captureEnv(["FAST_CACHE_NATIVE_WALK", "FAST_CACHE_NATIVE_ENCODE"]);
+    try {
+        const workspace = await tempDir();
+        dirs.push(workspace);
+        const tree = path.join(workspace, "tree");
+        await mkdir(tree);
+        const outside = path.join(workspace, "outside");
+        await writeFile(outside, "shared payload\n");
+        const longName = `${"long-".repeat(24)}target.txt`;
+        await link(outside, path.join(tree, longName));
+        await link(outside, path.join(tree, "second-link.txt"));
+        const roots = [tree];
+        process.env["FAST_CACHE_NATIVE_WALK"] = "0";
+        const fallback = await tarBytes(workspace, roots);
+        process.env["FAST_CACHE_NATIVE_WALK"] = "1";
+        process.env["FAST_CACHE_NATIVE_ENCODE"] = "1";
+        if (!createNativeWalker()) {
+            return;
+        }
+        const encoded = await tarBytes(workspace, roots);
+        expect(encoded.equals(fallback)).toBe(true);
+        const out = path.join(workspace, "out");
+        await mkdir(out);
+        const extractor = new TarExtractor({ destination: out, fastTar: true });
+        await extractor.write(encoded);
+        await extractor.finish();
+        expect(await treeManifest(path.join(out, "tree"))).toEqual(await treeManifest(tree));
     } finally {
         restore();
     }

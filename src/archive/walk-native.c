@@ -171,6 +171,12 @@ typedef struct {
 } Pending;
 
 typedef struct {
+    unsigned long long dev;
+    unsigned long long ino;
+    char *name;
+} InodeName;
+
+typedef struct {
     Frame *frames;
     unsigned depth;
     unsigned capacity;
@@ -191,6 +197,9 @@ typedef struct {
     unsigned workspaceLen;
     char *nameBuf;
     unsigned nameCap;
+    InodeName *inodes;
+    unsigned inodeCapacity;
+    unsigned inodeCount;
 } Walker;
 
 static Walker *walkers[MAX_SLOTS];
@@ -738,7 +747,73 @@ static Walker *getWalker(int handle) {
     return walkers[handle];
 }
 
+static unsigned long long inodeHash(unsigned long long dev, unsigned long long ino) {
+    unsigned long long value = dev * 0x9e3779b97f4a7c15ULL ^ ino;
+    value ^= value >> 33;
+    value *= 0xff51afd7ed558ccdULL;
+    value ^= value >> 33;
+    return value;
+}
+
+static const char *inodeLookup(Walker *walker, unsigned long long dev, unsigned long long ino) {
+    if (!walker->inodeCapacity) return 0;
+    unsigned mask = walker->inodeCapacity - 1;
+    unsigned index = (unsigned)inodeHash(dev, ino) & mask;
+    for (;;) {
+        InodeName *entry = &walker->inodes[index];
+        if (!entry->name) return 0;
+        if (entry->dev == dev && entry->ino == ino) return entry->name;
+        index = (index + 1) & mask;
+    }
+}
+
+static int inodeGrow(Walker *walker) {
+    unsigned nextCapacity = walker->inodeCapacity ? walker->inodeCapacity * 2 : 1024;
+    InodeName *next = malloc((unsigned long)nextCapacity * sizeof(InodeName));
+    if (!next) return -1;
+    memset(next, 0, (unsigned long)nextCapacity * sizeof(InodeName));
+    if (walker->inodes) {
+        unsigned mask = nextCapacity - 1;
+        for (unsigned i = 0; i < walker->inodeCapacity; i++) {
+            InodeName *entry = &walker->inodes[i];
+            if (!entry->name) continue;
+            unsigned index = (unsigned)inodeHash(entry->dev, entry->ino) & mask;
+            while (next[index].name) index = (index + 1) & mask;
+            next[index] = *entry;
+        }
+        free(walker->inodes);
+    }
+    walker->inodes = next;
+    walker->inodeCapacity = nextCapacity;
+    return 0;
+}
+
+static int inodeInsert(Walker *walker, unsigned long long dev, unsigned long long ino, const char *name) {
+    if (walker->inodeCount * 10 >= walker->inodeCapacity * 7) {
+        if (inodeGrow(walker) < 0) return -1;
+    }
+    unsigned mask = walker->inodeCapacity - 1;
+    unsigned index = (unsigned)inodeHash(dev, ino) & mask;
+    while (walker->inodes[index].name) {
+        if (walker->inodes[index].dev == dev && walker->inodes[index].ino == ino) return 1;
+        index = (index + 1) & mask;
+    }
+    char *copy = dupString(name);
+    if (!copy) return -1;
+    walker->inodes[index].dev = dev;
+    walker->inodes[index].ino = ino;
+    walker->inodes[index].name = copy;
+    walker->inodeCount++;
+    return 0;
+}
+
 static void destroyWalker(Walker *walker) {
+    if (walker->inodes) {
+        for (unsigned i = 0; i < walker->inodeCapacity; i++) {
+            free(walker->inodes[i].name);
+        }
+        free(walker->inodes);
+    }
     if (walker->pending) {
         for (unsigned i = 0; i < READ_WINDOW; i++) {
             Pending *entry = &walker->pending[i];
@@ -791,6 +866,9 @@ int walkOpen(const char *root, int flags) {
     walker->workspaceLen = 0;
     walker->nameBuf = 0;
     walker->nameCap = 0;
+    walker->inodes = 0;
+    walker->inodeCapacity = 0;
+    walker->inodeCount = 0;
     for (int i = 0; i < COUNTER_COUNT; i++) walker->counters[i] = 0;
 
 
@@ -1114,8 +1192,45 @@ static int walkEncodedChild(
         return 1;
     }
     if (isFile(info.mode)) {
-        int pushed = pushEntry(walker, walker->path, walker->pathLen, &info, 0, 0, 0, walker->frames[top].fd, name, fd);
-        if (pushed < 0 && fd >= 0) close(fd);
+        int pushed;
+        const char *existing = 0;
+        if (info.nlink > 1) {
+            existing = inodeLookup(walker, info.dev, info.ino);
+            if (!existing) {
+                unsigned archiveLen = makeName(walker, walker->path, 0);
+                if (!archiveLen) {
+                    if (fd >= 0) close(fd);
+                    restorePath(walker, parentLen);
+                    return -1;
+                }
+                if (inodeInsert(walker, info.dev, info.ino, walker->nameBuf) < 0) {
+                    if (fd >= 0) close(fd);
+                    restorePath(walker, parentLen);
+                    return -1;
+                }
+            }
+        }
+        if (existing) {
+            if (fd >= 0) {
+                close(fd);
+                fd = -1;
+            }
+            pushed = pushEntry(
+                walker,
+                walker->path,
+                walker->pathLen,
+                &info,
+                existing,
+                strLen(existing),
+                0,
+                AT_FDCWD,
+                walker->path,
+                -1
+            );
+        } else {
+            pushed = pushEntry(walker, walker->path, walker->pathLen, &info, 0, 0, 0, walker->frames[top].fd, name, fd);
+            if (pushed < 0 && fd >= 0) close(fd);
+        }
         restorePath(walker, parentLen);
         walker->frames[top].index++;
         return pushed;
@@ -1383,16 +1498,12 @@ static int nativeEligible(Walker *walker, Pending *slot, unsigned *nameLen) {
         slot->reason = REASON_TYPE;
         return 0;
     }
-    if (isFile(info->mode) && info->nlink > 1) {
-        slot->reason = REASON_HARDLINK;
-        return 0;
-    }
     if (info->size > 077777777777ULL || info->mtime < 0 || info->mtime > 077777777777LL ||
         info->uid > 07777777 || info->gid > 07777777) {
         slot->reason = REASON_META;
         return 0;
     }
-    if (isFile(info->mode) && slot->fd < 0) {
+    if (isFile(info->mode) && slot->fd < 0 && slot->linkLen == 0) {
         slot->reason = REASON_FD;
         return 0;
     }
@@ -1471,12 +1582,13 @@ static void encodeNativeHeader(char *block, Walker *walker, Pending *slot, unsig
     memset(block, 0, 512);
     memcpy(block, walker->nameBuf, nameLen < 100 ? nameLen : 100);
     unsigned mode = isLink(slot->info.mode) ? 0777 : (slot->info.mode & 07777);
+    int hardlink = isFile(slot->info.mode) && slot->linkLen > 0;
     writeOctalField(block + 100, 8, mode);
     writeOctalField(block + 108, 8, slot->info.uid);
     writeOctalField(block + 116, 8, slot->info.gid);
-    writeOctalField(block + 124, 12, isFile(slot->info.mode) ? slot->info.size : 0);
+    writeOctalField(block + 124, 12, isFile(slot->info.mode) && !hardlink ? slot->info.size : 0);
     writeOctalField(block + 136, 12, (unsigned long long)(slot->info.mtime < 0 ? 0 : slot->info.mtime));
-    block[156] = isDir(slot->info.mode) ? '5' : isLink(slot->info.mode) ? '2' : '0';
+    block[156] = isDir(slot->info.mode) ? '5' : isLink(slot->info.mode) ? '2' : hardlink ? '1' : '0';
     memcpy(block + 157, slot->link, slot->linkLen < 100 ? slot->linkLen : 100);
     writeUstarMagic(block);
     writeOctalField(block + 329, 8, 0);
@@ -1505,6 +1617,7 @@ static int emitFallbackSegment(char *out, int capacity, Pending *slot) {
     out[1] = 0;
     out[2] = (char)slot->reason;
     out[3] = 0;
+    out[10] = (char)slot->reason;
     put32(out + 4, (unsigned)need);
     return need + 8;
 }
@@ -1582,7 +1695,8 @@ static int encodeNativeEntry(Walker *walker, Pending *slot, unsigned nameLen, ch
         timeAdd(walker, COUNTER_ENCODE_NS, started);
         used += 512;
         slot->headerWritten = 1;
-        if (isFile(slot->info.mode)) {
+        int hardlink = isFile(slot->info.mode) && slot->linkLen > 0;
+        if (isFile(slot->info.mode) && !hardlink) {
             slot->remaining = slot->info.size;
             slot->padding = (512 - (slot->info.size % 512)) % 512;
         }
@@ -1590,7 +1704,8 @@ static int encodeNativeEntry(Walker *walker, Pending *slot, unsigned nameLen, ch
         if (isDir(slot->info.mode)) {
             walker->counters[COUNTER_SUMMARY_DIRS]++;
         } else if (isFile(slot->info.mode)) {
-            walker->counters[COUNTER_SUMMARY_FILES]++;
+            if (hardlink) walker->counters[COUNTER_SUMMARY_HARDLINKS]++;
+            else walker->counters[COUNTER_SUMMARY_FILES]++;
         } else {
             walker->counters[COUNTER_SUMMARY_SYMLINKS]++;
         }

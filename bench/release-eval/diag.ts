@@ -40,8 +40,12 @@ const cachePath = path.join(work, "cache");
 const resultsDir = path.join(work, "results");
 const diagDir = path.join(work, "diag-results");
 const diagTmp = path.join(work, "diag-tmp");
-const fastDir = path.join(workspace, ".eval-actions", "fast");
-const upstreamDir = path.join(workspace, ".eval-actions", "upstream");
+const fastDir = process.env.EVAL_FAST_DIR
+    ? path.resolve(workspace, process.env.EVAL_FAST_DIR)
+    : path.join(workspace, ".eval-actions", "fast");
+const upstreamDir = process.env.EVAL_UPSTREAM_DIR
+    ? path.resolve(workspace, process.env.EVAL_UPSTREAM_DIR)
+    : path.join(workspace, ".eval-actions", "upstream");
 const actions: Record<Variant, string> = { fast: fastDir, upstream: upstreamDir };
 const ecosystem = process.env.ECOSYSTEM!;
 const platform = process.env.PLATFORM!;
