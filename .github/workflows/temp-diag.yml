@@ -29,12 +29,6 @@ jobs:
           go-version: stable
       - run: bun install --frozen-lockfile
       - run: bun run build
-      - name: Versions
-        run: |
-          node --version
-          bun --version
-          sw_vers || true
-          sysctl -n hw.ncpu hw.memsize || true
       - name: Prepare cobra cache
         run: |
           set -euo pipefail
@@ -50,7 +44,7 @@ jobs:
           : > "$RUNNER_TEMP/diag/timings.tsv"
       - name: Start F1
         run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.F1"
-      - name: F1 default-level3 save
+      - name: F1 fast-level3 save
         uses: ./save
         with:
           path: ${{ runner.temp }}/modcache
@@ -58,42 +52,18 @@ jobs:
       - name: Stop F1
         if: always()
         run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.F1.end"
-      - name: Start H51
-        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.H51"
-      - name: H51 level5 save
-        uses: ./save
-        env:
-          FAST_CACHE_ZSTD_LEVEL: '5'
-        with:
-          path: ${{ runner.temp }}/modcache
-          key: diag-mac-${{ github.run_id }}-H51
-      - name: Stop H51
-        if: always()
-        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.H51.end"
-      - name: Start H61
-        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.H61"
-      - name: H61 level6 save
+      - name: Start Q1
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.Q1"
+      - name: Q1 fast-level6 save
         uses: ./save
         env:
           FAST_CACHE_ZSTD_LEVEL: '6'
         with:
           path: ${{ runner.temp }}/modcache
-          key: diag-mac-${{ github.run_id }}-H61
-      - name: Stop H61
+          key: diag-mac-${{ github.run_id }}-Q1
+      - name: Stop Q1
         if: always()
-        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.H61.end"
-      - name: Start H91
-        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.H91"
-      - name: H91 level9 save
-        uses: ./save
-        env:
-          FAST_CACHE_ZSTD_LEVEL: '9'
-        with:
-          path: ${{ runner.temp }}/modcache
-          key: diag-mac-${{ github.run_id }}-H91
-      - name: Stop H91
-        if: always()
-        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.H91.end"
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.Q1.end"
       - name: Start U1
         run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.U1"
       - name: U1 upstream save
@@ -114,45 +84,21 @@ jobs:
       - name: Stop U2
         if: always()
         run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.U2.end"
-      - name: Start H92
-        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.H92"
-      - name: H92 level9 save
-        uses: ./save
-        env:
-          FAST_CACHE_ZSTD_LEVEL: '9'
-        with:
-          path: ${{ runner.temp }}/modcache
-          key: diag-mac-${{ github.run_id }}-H92
-      - name: Stop H92
-        if: always()
-        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.H92.end"
-      - name: Start H62
-        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.H62"
-      - name: H62 level6 save
+      - name: Start Q2
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.Q2"
+      - name: Q2 fast-level6 save
         uses: ./save
         env:
           FAST_CACHE_ZSTD_LEVEL: '6'
         with:
           path: ${{ runner.temp }}/modcache
-          key: diag-mac-${{ github.run_id }}-H62
-      - name: Stop H62
+          key: diag-mac-${{ github.run_id }}-Q2
+      - name: Stop Q2
         if: always()
-        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.H62.end"
-      - name: Start H52
-        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.H52"
-      - name: H52 level5 save
-        uses: ./save
-        env:
-          FAST_CACHE_ZSTD_LEVEL: '5'
-        with:
-          path: ${{ runner.temp }}/modcache
-          key: diag-mac-${{ github.run_id }}-H52
-      - name: Stop H52
-        if: always()
-        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.H52.end"
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.Q2.end"
       - name: Start F2
         run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.F2"
-      - name: F2 default-level3 save
+      - name: F2 fast-level3 save
         uses: ./save
         with:
           path: ${{ runner.temp }}/modcache
@@ -160,21 +106,21 @@ jobs:
       - name: Stop F2
         if: always()
         run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.F2.end"
-      - name: Start H63
-        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.H63"
-      - name: H63 level6 save
+      - name: Start Q3
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.Q3"
+      - name: Q3 fast-level6 save
         uses: ./save
         env:
           FAST_CACHE_ZSTD_LEVEL: '6'
         with:
           path: ${{ runner.temp }}/modcache
-          key: diag-mac-${{ github.run_id }}-H63
-      - name: Stop H63
+          key: diag-mac-${{ github.run_id }}-Q3
+      - name: Stop Q3
         if: always()
-        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.H63.end"
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.Q3.end"
       - name: Start F3
         run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.F3"
-      - name: F3 default-level3 save
+      - name: F3 fast-level3 save
         uses: ./save
         with:
           path: ${{ runner.temp }}/modcache
@@ -192,37 +138,118 @@ jobs:
       - name: Stop U3
         if: always()
         run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.U3.end"
-      - name: Start H53
-        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.H53"
-      - name: H53 level5 save
-        uses: ./save
-        env:
-          FAST_CACHE_ZSTD_LEVEL: '5'
+      - name: Start U4
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.U4"
+      - name: U4 upstream save
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/modcache
-          key: diag-mac-${{ github.run_id }}-H53
-      - name: Stop H53
+          key: diag-mac-${{ github.run_id }}-U4
+      - name: Stop U4
         if: always()
-        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.H53.end"
-      - name: Start H93
-        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.H93"
-      - name: H93 level9 save
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.U4.end"
+      - name: Start F4
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.F4"
+      - name: F4 fast-level3 save
         uses: ./save
-        env:
-          FAST_CACHE_ZSTD_LEVEL: '9'
         with:
           path: ${{ runner.temp }}/modcache
-          key: diag-mac-${{ github.run_id }}-H93
-      - name: Stop H93
+          key: diag-mac-${{ github.run_id }}-F4
+      - name: Stop F4
         if: always()
-        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.H93.end"
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.F4.end"
+      - name: Start Q4
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.Q4"
+      - name: Q4 fast-level6 save
+        uses: ./save
+        env:
+          FAST_CACHE_ZSTD_LEVEL: '6'
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: diag-mac-${{ github.run_id }}-Q4
+      - name: Stop Q4
+        if: always()
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.Q4.end"
+      - name: Start F5
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.F5"
+      - name: F5 fast-level3 save
+        uses: ./save
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: diag-mac-${{ github.run_id }}-F5
+      - name: Stop F5
+        if: always()
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.F5.end"
+      - name: Start U5
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.U5"
+      - name: U5 upstream save
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: diag-mac-${{ github.run_id }}-U5
+      - name: Stop U5
+        if: always()
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.U5.end"
+      - name: Start Q5
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.Q5"
+      - name: Q5 fast-level6 save
+        uses: ./save
+        env:
+          FAST_CACHE_ZSTD_LEVEL: '6'
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: diag-mac-${{ github.run_id }}-Q5
+      - name: Stop Q5
+        if: always()
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.Q5.end"
+      - name: Start Q6
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.Q6"
+      - name: Q6 fast-level6 save
+        uses: ./save
+        env:
+          FAST_CACHE_ZSTD_LEVEL: '6'
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: diag-mac-${{ github.run_id }}-Q6
+      - name: Stop Q6
+        if: always()
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.Q6.end"
+      - name: Start U6
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.U6"
+      - name: U6 upstream save
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: diag-mac-${{ github.run_id }}-U6
+      - name: Stop U6
+        if: always()
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.U6.end"
+      - name: Start F6
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.F6"
+      - name: F6 fast-level3 save
+        uses: ./save
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: diag-mac-${{ github.run_id }}-F6
+      - name: Stop F6
+        if: always()
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.F6.end"
       - name: Diagnostic metrics save
         uses: ./save
         env:
           FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/m-DIAG.jsonl
+          FAST_CACHE_STARTUP_TRACE: '1'
         with:
           path: ${{ runner.temp }}/modcache
           key: diag-mac-${{ github.run_id }}-DIAG
+      - name: Diagnostic level6 metrics save
+        uses: ./save
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/m-DIAG6.jsonl
+          FAST_CACHE_ZSTD_LEVEL: '6'
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: diag-mac-${{ github.run_id }}-DIAG6
       - name: Wipe before verify
         run: |
           GOMODCACHE="$RUNNER_TEMP/modcache" go clean -modcache || true
@@ -246,7 +273,7 @@ jobs:
             const dir = process.env.RUNNER_TEMP + "/diag";
             const rows = [];
             for (const f of fs.readdirSync(dir)) {
-              if (!/^t\.[A-Z]\d+$/.test(f)) continue;
+              if (!/^t\.[A-Z]+\d+$/.test(f)) continue;
               const tag = f.slice(2);
               const s = Number(fs.readFileSync(path.join(dir, f), "utf8").trim());
               const e = Number(fs.readFileSync(path.join(dir, f + ".end"), "utf8").trim());
@@ -255,7 +282,7 @@ jobs:
             rows.sort((a,b) => a.tag.localeCompare(b.tag));
             fs.writeFileSync(path.join(dir, "results.json"), JSON.stringify(rows, null, 2));
             for (const r of rows) console.log(r.tag, r.ms);
-            for (const k of ["F","H5","H6","H9","U"]) {
+            for (const k of ["F","Q","U"]) {
               const v = rows.filter(r => r.tag.startsWith(k)).map(r => r.ms).sort((a,b)=>a-b);
               const mean = v.reduce((a,b)=>a+b,0)/(v.length||1);
               console.log(k, "mean", mean.toFixed(1), "median", v[Math.floor(v.length/2)], "all", v.join(","));
