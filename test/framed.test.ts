@@ -377,6 +377,33 @@ test("native fragment compression restores through the frame reader", async () =
     expect(await treeManifest(path.join(out, "tree"))).toEqual(await treeManifest(tree));
 });
 
+test("framed archive with native walker preserves every entry", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const tree = await makeLinkedTree(workspace);
+    enableFragments();
+    process.env["FAST_CACHE_NATIVE_WALK"] = "1";
+    process.env["FAST_CACHE_NATIVE_ENCODE"] = "1";
+    delete process.env["FAST_CACHE_NATIVE_COMPRESS"];
+    const native = createNativeWalker();
+    if (!native) {
+        return;
+    }
+    // Fragment children feed several roots through one walker while the
+    // compressor may still hold slices from the previous root.
+    const archive = await framedArchive(workspace, tree);
+    const out = path.join(workspace, "native-plain-framed-out");
+    await mkdir(out);
+    const extractor = new TarExtractor({ destination: out });
+    await feedFramedStream(
+        archive,
+        (async function* (): AsyncGenerator<Uint8Array> {})(),
+        extractor
+    );
+    await extractor.finish();
+    expect(await treeManifest(path.join(out, "tree"))).toEqual(await treeManifest(tree));
+});
+
 test("small trees stay on the single-stream path", async () => {
     const workspace = await tempDir();
     dirs.push(workspace);
