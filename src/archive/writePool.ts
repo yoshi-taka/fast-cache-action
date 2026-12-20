@@ -28,6 +28,9 @@ const requireModule = createRequire(import.meta.url);
 const WORKER_CODE = `
 const { parentPort, workerData } = require("node:worker_threads");
 const fs = require("node:fs");
+const diagOn = process.env.FAST_CACHE_WRITE_DIAG === "1";
+let batchDiag = null;
+const now = () => performance.now();
 
 function loadNative() {
     if (!workerData) return;
@@ -61,6 +64,7 @@ function writeJs(job, data) {
     // A negative numeric timestamp means "now" to fs.utimes.
     const stamp = job.mtime < 0 ? new Date(job.mtime * 1000) : job.mtime;
     let fd;
+    const tCreate = diagOn ? now() : 0;
     try {
         fd = create(target, data, job.mode);
     } catch (error) {
@@ -74,24 +78,43 @@ function writeJs(job, data) {
         // Do not follow an existing symlink or keep an unrelated hardlink.
         fs.unlinkSync(target);
         fd = create(target, data, job.mode);
+        if (diagOn) { batchDiag.overwrites++; batchDiag.unlinks++; }
     }
+    if (diagOn) batchDiag.createMs += now() - tCreate;
     if (useFd) {
         try {
+            const tWrite = diagOn ? now() : 0;
             fs.writeFileSync(fd, data);
-            if ((job.mode & 0o7000) !== 0) fs.fchmodSync(fd, job.mode);
+            if (diagOn) batchDiag.writeMs += now() - tWrite;
+            const tMeta = diagOn ? now() : 0;
+            if ((job.mode & 0o7000) !== 0) {
+                fs.fchmodSync(fd, job.mode);
+                if (diagOn) batchDiag.chmods++;
+            }
             fs.futimesSync(fd, stamp, stamp);
+            if (diagOn) { batchDiag.futimens++; batchDiag.metaMs += now() - tMeta; }
         } finally {
+            const tClose = diagOn ? now() : 0;
             fs.closeSync(fd);
+            if (diagOn) batchDiag.closeMs += now() - tClose;
         }
+        if (diagOn) batchDiag.jsFiles++;
         return;
     }
+    const tMeta = diagOn ? now() : 0;
     if ((job.mode & 0o7000) !== 0) {
         fs.chmodSync(target, job.mode);
+        if (diagOn) batchDiag.chmods++;
     }
     fs.utimesSync(target, stamp, stamp);
+    if (diagOn) { batchDiag.futimens++; batchDiag.metaMs += now() - tMeta; batchDiag.jsFiles++; }
 }
 
 parentPort.on("message", packed => {
+    const batchStart = diagOn ? now() : 0;
+    if (diagOn) {
+        batchDiag = { files: 0, jsFiles: 0, nativeFiles: 0, overwrites: 0, unlinks: 0, chmods: 0, futimens: 0, createMs: 0, writeMs: 0, metaMs: 0, closeMs: 0, batchMs: 0 };
+    }
     const errors = {};
     const buffer = Buffer.from(packed);
     const view = new DataView(packed);
@@ -129,9 +152,13 @@ parentPort.on("message", packed => {
         const flags = view.getUint16(record + 10, true);
         const start = dataOffset + offset;
         offset += size;
+        if (diagOn) batchDiag.files++;
         const result = results[i];
         if (!nativeFailed && (flags & 1)) {
-            if (result === 0) continue;
+            if (result === 0) {
+                if (diagOn) batchDiag.nativeFiles++;
+                continue;
+            }
             if (result < 0) {
                 errors[i] = "Cannot write " + pathAt(view.getUint32(record, true)) +
                     " (errno " + -result + ")";
@@ -151,6 +178,10 @@ parentPort.on("message", packed => {
         } catch (error) {
             errors[i] = String(error && error.message ? error.message : error);
         }
+    }
+    if (diagOn) {
+        batchDiag.batchMs = now() - batchStart;
+        errors.__diag = batchDiag;
     }
     parentPort.postMessage(errors);
 });
@@ -348,6 +379,34 @@ interface WorkerState {
     busy: boolean;
     dead: boolean;
     jobs: QueuedJob[];
+    dispatchStartedAt?: number;
+}
+
+export interface WritePoolDiagnostics {
+    workers: number;
+    batchSize: number;
+    enqueuedJobs: number;
+    queueDepthMax: number;
+    pendingMax: number;
+    capacityWaits: number;
+    capacityWaitMs: number;
+    dispatchBatches: number;
+    workerBatchCount: number;
+    workerBatchMs: number;
+    workerBatchMaxMs: number;
+    workerFiles: number;
+    workerJsFiles: number;
+    workerNativeFiles: number;
+    workerOverwrites: number;
+    workerUnlinks: number;
+    workerChmods: number;
+    workerFutimens: number;
+    workerCreateMs: number;
+    workerWriteMs: number;
+    workerMetaMs: number;
+    workerCloseMs: number;
+    postMessageMs: number;
+    closeWaitMs: number;
 }
 
 /** Payload cap for one packed batch (paths and headers are extra). */
@@ -367,10 +426,39 @@ export class WritePool {
     private pending = 0;
     private pendingBytes = 0;
     private closed = false;
+    private readonly diag: WritePoolDiagnostics | undefined;
 
     constructor(size: number, options: { batchSize?: number; maxPending?: number; wide?: boolean } = {}) {
         const wide = options.wide === true;
         const workerCount = Math.max(1, size);
+        this.diag = process.env["FAST_CACHE_WRITE_DIAG"] === "1"
+            ? {
+                  workers: workerCount,
+                  batchSize: 0,
+                  enqueuedJobs: 0,
+                  queueDepthMax: 0,
+                  pendingMax: 0,
+                  capacityWaits: 0,
+                  capacityWaitMs: 0,
+                  dispatchBatches: 0,
+                  workerBatchCount: 0,
+                  workerBatchMs: 0,
+                  workerBatchMaxMs: 0,
+                  workerFiles: 0,
+                  workerJsFiles: 0,
+                  workerNativeFiles: 0,
+                  workerOverwrites: 0,
+                  workerUnlinks: 0,
+                  workerChmods: 0,
+                  workerFutimens: 0,
+                  workerCreateMs: 0,
+                  workerWriteMs: 0,
+                  workerMetaMs: 0,
+                  workerCloseMs: 0,
+                  postMessageMs: 0,
+                  closeWaitMs: 0
+              }
+            : undefined;
         this.batchSize = Math.max(
             1,
             options.batchSize ?? (wide ? WIDE_BATCH_SIZE : process.platform === "linux" ? 64 : 32)
@@ -382,6 +470,7 @@ export class WritePool {
             options.maxPending ?? (wide ? 1024 : 256)
         );
         this.maxPendingBytes = wide ? WIDE_PENDING_BYTES : Number.POSITIVE_INFINITY;
+        if (this.diag) this.diag.batchSize = this.batchSize;
         for (let i = 0; i < workerCount; i++) {
             try {
                 const nativeWrite = process.env["FAST_CACHE_NATIVE_WRITE"];
@@ -398,7 +487,30 @@ export class WritePool {
                 const state: WorkerState = { worker, busy: false, dead: false, jobs: [] };
                 worker.on(
                     "message",
-                    (errors: Record<number, string>) => {
+                    (errors: Record<number, string> & { __diag?: Record<string, number> }) => {
+                        if (this.diag) {
+                            if (state.dispatchStartedAt !== undefined) {
+                                const roundTrip = performance.now() - state.dispatchStartedAt;
+                                this.diag.workerBatchCount++;
+                                this.diag.workerBatchMs += roundTrip;
+                                this.diag.workerBatchMaxMs = Math.max(this.diag.workerBatchMaxMs, roundTrip);
+                                state.dispatchStartedAt = undefined;
+                            }
+                            const d = errors.__diag;
+                            if (d) {
+                                this.diag.workerFiles += d.files ?? 0;
+                                this.diag.workerJsFiles += d.jsFiles ?? 0;
+                                this.diag.workerNativeFiles += d.nativeFiles ?? 0;
+                                this.diag.workerOverwrites += d.overwrites ?? 0;
+                                this.diag.workerUnlinks += d.unlinks ?? 0;
+                                this.diag.workerChmods += d.chmods ?? 0;
+                                this.diag.workerFutimens += d.futimens ?? 0;
+                                this.diag.workerCreateMs += d.createMs ?? 0;
+                                this.diag.workerWriteMs += d.writeMs ?? 0;
+                                this.diag.workerMetaMs += d.metaMs ?? 0;
+                                this.diag.workerCloseMs += d.closeMs ?? 0;
+                            }
+                        }
                         const jobs = state.jobs;
                         state.jobs = [];
                         state.busy = false;
@@ -454,6 +566,11 @@ export class WritePool {
         this.pending++;
         this.pendingBytes += job.size;
         this.queue.push({ job, onDone });
+        if (this.diag) {
+            this.diag.enqueuedJobs++;
+            this.diag.queueDepthMax = Math.max(this.diag.queueDepthMax, this.queue.length);
+            this.diag.pendingMax = Math.max(this.diag.pendingMax, this.pending);
+        }
         this.dispatch();
     }
 
@@ -468,7 +585,14 @@ export class WritePool {
 
     private async waitForCapacity(job: WriteJob, onDone: (error?: Error) => void): Promise<void> {
         while (this.available && !this.hasCapacity(job.size)) {
-            await new Promise<void>(resolve => this.capacityWaiters.push({ size: job.size, resolve }));
+            if (this.diag) {
+                const start = performance.now();
+                this.diag.capacityWaits++;
+                await new Promise<void>(resolve => this.capacityWaiters.push({ size: job.size, resolve }));
+                this.diag.capacityWaitMs += performance.now() - start;
+            } else {
+                await new Promise<void>(resolve => this.capacityWaiters.push({ size: job.size, resolve }));
+            }
         }
         return this.enqueue(job, onDone);
     }
@@ -514,12 +638,23 @@ export class WritePool {
             const batch = this.queue.splice(0, count);
             state.busy = true;
             state.jobs = batch;
+            if (this.diag) {
+                this.diag.dispatchBatches++;
+                state.dispatchStartedAt = performance.now();
+            }
             try {
                 // One transferable for the whole batch. Never detach a
                 // decompressor buffer: it can contain several other entries.
                 const packed = packBatch(batch.map(queued => queued.job));
-                state.worker.postMessage(packed, [packed]);
+                if (this.diag) {
+                    const postStart = performance.now();
+                    state.worker.postMessage(packed, [packed]);
+                    this.diag.postMessageMs += performance.now() - postStart;
+                } else {
+                    state.worker.postMessage(packed, [packed]);
+                }
             } catch (error) {
+                if (this.diag) state.dispatchStartedAt = undefined;
                 state.busy = false;
                 state.jobs = [];
                 for (const queued of batch) {
@@ -540,11 +675,17 @@ export class WritePool {
         }
     }
 
+    diagnostics(): WritePoolDiagnostics | undefined {
+        return this.diag ? { ...this.diag } : undefined;
+    }
+
     async close(): Promise<void> {
+        const started = this.diag ? performance.now() : 0;
         this.closed = true;
         this.failQueued(new Error("write pool closed"));
         this.wakeCapacity();
         await Promise.allSettled(this.workers.map(state => state.worker.terminate()));
+        if (this.diag) this.diag.closeWaitMs = performance.now() - started;
         this.workers.length = 0;
     }
 }

@@ -86,7 +86,8 @@ import {
     WritePool,
     type LinuxWriterNative,
     type NativeBatchOutcome,
-    type WriteJob
+    type WriteJob,
+    type WritePoolDiagnostics
 } from "./writePool";
 
 export interface NoatimeSpawnResult {
@@ -426,6 +427,11 @@ export class TarExtractor {
     /** Handles still open; zero after a completed or failed run. */
     get openFileHandles(): number {
         return this.openHandles;
+    }
+
+    /** Optional queue/worker diagnostics (enabled by FAST_CACHE_WRITE_DIAG=1). */
+    writePoolDiagnostics(): WritePoolDiagnostics | undefined {
+        return this.writePool?.diagnostics();
     }
 
     setFastTar(value: boolean): void {

@@ -1,0 +1,192 @@
+name: macOS restore investigation
+
+# Temporary push-triggered macOS extraction/save study. Remove after use.
+on: push
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  extract-diag:
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        vm: [1, 2, 3, 4]
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Populate grpc-go cache in workspace
+        run: |
+          set -euo pipefail
+          git clone --depth 1 "https://github.com/grpc/grpc-go.git" "$RUNNER_TEMP/repo"
+          cd "$RUNNER_TEMP/repo"
+          GOMODCACHE="$GITHUB_WORKSPACE/diag-fixture/modcache" go mod download
+          du -sm "$GITHUB_WORKSPACE/diag-fixture/modcache"
+      - name: Save grpc-go cache with fast-cache
+        uses: ./save
+        with:
+          path: diag-fixture/modcache
+          key: macdiag-${{ github.run_id }}-${{ matrix.vm }}
+      - name: Run balanced extraction investigation
+        uses: ./.github/actions/mac-diag
+        with:
+          modcache: diag-fixture/modcache
+          key: macdiag-${{ github.run_id }}-${{ matrix.vm }}
+          archive: ${{ runner.temp }}/grpc-archive.zst
+          out: ${{ runner.temp }}/extract-out
+          rounds: "3"
+          vm: ${{ matrix.vm }}
+
+  save-focus:
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        vm: [1, 2, 3, 4]
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Populate grpc-go cache
+        run: |
+          set -euo pipefail
+          git clone --depth 1 "https://github.com/grpc/grpc-go.git" "$RUNNER_TEMP/repo"
+          cd "$RUNNER_TEMP/repo"
+          GOMODCACHE="$RUNNER_TEMP/modcache" go mod download
+          du -sm "$RUNNER_TEMP/modcache"
+      - name: Initialize timings
+        run: ': > "$RUNNER_TEMP/timings.tsv"'
+      - name: Start FAST_SAVE_R1
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/timer.FAST_SAVE_R1"
+      - name: Save with fast-cache (R1)
+        uses: ./save
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/metrics-fast-r1.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: msave-fast-${{ matrix.vm }}-r1-${{ github.run_id }}
+      - name: Stop FAST_SAVE_R1
+        if: always()
+        run: ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$RUNNER_TEMP/timer.FAST_SAVE_R1") )); printf 'FAST_SAVE_R1\t%s\n' "$ms" >> "$RUNNER_TEMP/timings.tsv"
+      - name: Start UP_SAVE_R1
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/timer.UP_SAVE_R1"
+      - name: Save with actions/cache (R1)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: msave-up-${{ matrix.vm }}-r1-${{ github.run_id }}
+      - name: Stop UP_SAVE_R1
+        if: always()
+        run: ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$RUNNER_TEMP/timer.UP_SAVE_R1") )); printf 'UP_SAVE_R1\t%s\n' "$ms" >> "$RUNNER_TEMP/timings.tsv"
+      - name: Start UP_SAVE_R2
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/timer.UP_SAVE_R2"
+      - name: Save with actions/cache (R2)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: msave-up-${{ matrix.vm }}-r2-${{ github.run_id }}
+      - name: Stop UP_SAVE_R2
+        if: always()
+        run: ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$RUNNER_TEMP/timer.UP_SAVE_R2") )); printf 'UP_SAVE_R2\t%s\n' "$ms" >> "$RUNNER_TEMP/timings.tsv"
+      - name: Start FAST_SAVE_R2
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/timer.FAST_SAVE_R2"
+      - name: Save with fast-cache (R2)
+        uses: ./save
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/metrics-fast-r2.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: msave-fast-${{ matrix.vm }}-r2-${{ github.run_id }}
+      - name: Stop FAST_SAVE_R2
+        if: always()
+        run: ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$RUNNER_TEMP/timer.FAST_SAVE_R2") )); printf 'FAST_SAVE_R2\t%s\n' "$ms" >> "$RUNNER_TEMP/timings.tsv"
+      - name: Start FAST_SAVE_R3
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/timer.FAST_SAVE_R3"
+      - name: Save with fast-cache (R3)
+        uses: ./save
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/metrics-fast-r3.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: msave-fast-${{ matrix.vm }}-r3-${{ github.run_id }}
+      - name: Stop FAST_SAVE_R3
+        if: always()
+        run: ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$RUNNER_TEMP/timer.FAST_SAVE_R3") )); printf 'FAST_SAVE_R3\t%s\n' "$ms" >> "$RUNNER_TEMP/timings.tsv"
+      - name: Start UP_SAVE_R3
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/timer.UP_SAVE_R3"
+      - name: Save with actions/cache (R3)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: msave-up-${{ matrix.vm }}-r3-${{ github.run_id }}
+      - name: Stop UP_SAVE_R3
+        if: always()
+        run: ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$RUNNER_TEMP/timer.UP_SAVE_R3") )); printf 'UP_SAVE_R3\t%s\n' "$ms" >> "$RUNNER_TEMP/timings.tsv"
+      - name: Start UP_SAVE_R4
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/timer.UP_SAVE_R4"
+      - name: Save with actions/cache (R4)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: msave-up-${{ matrix.vm }}-r4-${{ github.run_id }}
+      - name: Stop UP_SAVE_R4
+        if: always()
+        run: ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$RUNNER_TEMP/timer.UP_SAVE_R4") )); printf 'UP_SAVE_R4\t%s\n' "$ms" >> "$RUNNER_TEMP/timings.tsv"
+      - name: Start FAST_SAVE_R4
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/timer.FAST_SAVE_R4"
+      - name: Save with fast-cache (R4)
+        uses: ./save
+        env:
+          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/metrics-fast-r4.jsonl
+        with:
+          path: ${{ runner.temp }}/modcache
+          key: msave-fast-${{ matrix.vm }}-r4-${{ github.run_id }}
+      - name: Stop FAST_SAVE_R4
+        if: always()
+        run: ms=$(( $(bun -e 'console.log(Date.now())') - $(cat "$RUNNER_TEMP/timer.FAST_SAVE_R4") )); printf 'FAST_SAVE_R4\t%s\n' "$ms" >> "$RUNNER_TEMP/timings.tsv"
+      - name: Emit save results
+        if: always()
+        env:
+          VM: ${{ matrix.vm }}
+        run: |
+          bun -e '
+            const fs = require("node:fs"), path = require("node:path");
+            const work = process.env.RUNNER_TEMP;
+            const timings = {};
+            for (const line of fs.readFileSync(path.join(work, "timings.tsv"), "utf8").trim().split("\n")) {
+              const [k, v] = line.split("\t"); timings[k] = Number(v);
+            }
+            for (let r = 1; r <= 4; r++) {
+              let meta = {};
+              try { const lines = fs.readFileSync(path.join(work, "metrics-fast-r" + r + ".jsonl"), "utf8").trim().split("\n"); meta = JSON.parse(lines[lines.length - 1]).meta || {}; } catch {}
+              console.log("MSAVE " + JSON.stringify({ vm: process.env.VM, round: r, fastMs: timings["FAST_SAVE_R" + r], upMs: timings["UP_SAVE_R" + r], saveWallMs: meta.saveWallMs, reserveMs: meta.reserveMs, uploadMs: meta.uploadMs, finalizeMs: meta.finalizeMs, uploadRequestMs: meta.uploadRequestMs }));
+            }
+          '

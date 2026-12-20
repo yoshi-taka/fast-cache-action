@@ -1,0 +1,26 @@
+name: Temporary macOS restore diagnostic action
+description: Runs the balanced offline/online extraction investigation
+inputs:
+  modcache:
+    description: Cache path input used by save/restore
+    required: true
+  key:
+    description: Cache key
+    required: true
+  archive:
+    description: Local archive output path
+    required: true
+  out:
+    description: Extraction scratch root
+    required: true
+  rounds:
+    description: Rounds
+    required: false
+    default: "3"
+  vm:
+    description: VM index
+    required: false
+    default: "1"
+runs:
+  using: node24
+  main: main.cjs
