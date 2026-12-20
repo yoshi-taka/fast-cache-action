@@ -20,72 +20,36 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - tag: mac-save-terraform
+          - tag: mac-restore-prometheus-extract
+            os: macos-latest
+            repo: prometheus/prometheus
+            mode: restore
+            rounds: "1"
+            variants: '[{"name":"default","env":{}},{"name":"workers8","env":{"FAST_CACHE_WRITE_WORKERS":"8"}},{"name":"native4","env":{"FAST_CACHE_NATIVE_WRITE":"1"}}]'
+          - tag: mac-restore-grpc-extract
+            os: macos-latest
+            repo: grpc/grpc-go
+            mode: restore
+            rounds: "2"
+            variants: '[{"name":"default","env":{}},{"name":"workers8","env":{"FAST_CACHE_WRITE_WORKERS":"8"}},{"name":"native4","env":{"FAST_CACHE_NATIVE_WRITE":"1"}}]'
+          - tag: win-restore-prometheus-extract
+            os: windows-latest
+            repo: prometheus/prometheus
+            mode: restore
+            rounds: "1"
+            variants: '[{"name":"default","env":{}},{"name":"workers4","env":{"FAST_CACHE_WRITE_WORKERS":"4"}},{"name":"workers8","env":{"FAST_CACHE_WRITE_WORKERS":"8"}}]'
+          - tag: mac-save-terraform-prefetch
             os: macos-latest
             repo: hashicorp/terraform
             mode: save
             rounds: "1"
-            variants: '[{"name":"sync-default","env":{}},{"name":"async-prefetch","env":{"FAST_CACHE_PARALLEL_SAVE":"0"}},{"name":"native-sync","env":{"FAST_CACHE_NATIVE_WALK":"1","FAST_CACHE_NATIVE_ENCODE":"1"}}]'
-          - tag: mac-save-prometheus
+            variants: '[{"name":"default","env":{}},{"name":"prefetch256","env":{"FAST_CACHE_PREFETCH":"256"}},{"name":"readfile","env":{"FAST_CACHE_BUN_READ":"0"}}]'
+          - tag: mac-save-grpc-prefetch
             os: macos-latest
-            repo: prometheus/prometheus
+            repo: grpc/grpc-go
             mode: save
             rounds: "1"
-            variants: '[{"name":"sync-default","env":{}},{"name":"async-prefetch","env":{"FAST_CACHE_PARALLEL_SAVE":"0"}},{"name":"native-sync","env":{"FAST_CACHE_NATIVE_WALK":"1","FAST_CACHE_NATIVE_ENCODE":"1"}}]'
-          - tag: mac-save-grpc
-            os: macos-latest
-            repo: grpc/grpc-go
-            mode: save
-            rounds: "2"
-            variants: '[{"name":"sync-default","env":{}},{"name":"async-prefetch","env":{"FAST_CACHE_PARALLEL_SAVE":"0"}},{"name":"native-sync","env":{"FAST_CACHE_NATIVE_WALK":"1","FAST_CACHE_NATIVE_ENCODE":"1"}}]'
-          - tag: mac-restore-grpc
-            os: macos-latest
-            repo: grpc/grpc-go
-            mode: restore
-            rounds: "2"
-            variants: '[{"name":"conc8","env":{}},{"name":"conc16","env":{"FAST_CACHE_DOWNLOAD_CONCURRENCY":"16"}},{"name":"conc4","env":{"FAST_CACHE_DOWNLOAD_CONCURRENCY":"4"}},{"name":"single","env":{"FAST_CACHE_DOWNLOAD_CONCURRENCY":"1"}}]'
-          - tag: mac-restore-prometheus
-            os: macos-latest
-            repo: prometheus/prometheus
-            mode: restore
-            rounds: "2"
-            variants: '[{"name":"conc8","env":{}},{"name":"conc16","env":{"FAST_CACHE_DOWNLOAD_CONCURRENCY":"16"}},{"name":"single","env":{"FAST_CACHE_DOWNLOAD_CONCURRENCY":"1"}}]'
-          - tag: win-restore-etcd
-            os: windows-latest
-            repo: etcd-io/etcd
-            mode: restore
-            rounds: "2"
-            variants: '[{"name":"single","env":{}},{"name":"conc8","env":{"FAST_CACHE_DOWNLOAD_CONCURRENCY":"8"}},{"name":"conc16","env":{"FAST_CACHE_DOWNLOAD_CONCURRENCY":"16"}}]'
-          - tag: win-restore-prometheus
-            os: windows-latest
-            repo: prometheus/prometheus
-            mode: restore
-            rounds: "2"
-            variants: '[{"name":"single","env":{}},{"name":"conc8","env":{"FAST_CACHE_DOWNLOAD_CONCURRENCY":"8"}},{"name":"conc16","env":{"FAST_CACHE_DOWNLOAD_CONCURRENCY":"16"}}]'
-          - tag: arm64-save-cobra
-            os: ubuntu-24.04-arm
-            repo: spf13/cobra
-            mode: save
-            rounds: "2"
-            variants: '[{"name":"native-on","env":{}},{"name":"native-off","env":{"FAST_CACHE_NATIVE_WALK":"0"}}]'
-          - tag: arm64-save-prometheus
-            os: ubuntu-24.04-arm
-            repo: prometheus/prometheus
-            mode: save
-            rounds: "2"
-            variants: '[{"name":"native-on","env":{}},{"name":"native-off","env":{"FAST_CACHE_NATIVE_WALK":"0"}}]'
-          - tag: x64-save-cobra
-            os: ubuntu-latest
-            repo: spf13/cobra
-            mode: save
-            rounds: "2"
-            variants: '[{"name":"default","env":{}},{"name":"inproc","env":{"FAST_CACHE_ZSTD_PROCESS":"0"}},{"name":"e1","env":{"FAST_CACHE_NATIVE_WALK":"1","FAST_CACHE_NATIVE_ENCODE":"1","FAST_CACHE_NATIVE_COMPRESS":"1","FAST_CACHE_PARALLEL_SAVE":"0"}}]'
-          - tag: x64-save-etcd
-            os: ubuntu-latest
-            repo: etcd-io/etcd
-            mode: save
-            rounds: "2"
-            variants: '[{"name":"default","env":{}},{"name":"inproc","env":{"FAST_CACHE_ZSTD_PROCESS":"0"}},{"name":"e1","env":{"FAST_CACHE_NATIVE_WALK":"1","FAST_CACHE_NATIVE_ENCODE":"1","FAST_CACHE_NATIVE_COMPRESS":"1","FAST_CACHE_PARALLEL_SAVE":"0"}}]'
+            variants: '[{"name":"default","env":{}},{"name":"prefetch256","env":{"FAST_CACHE_PREFETCH":"256"}},{"name":"readfile","env":{"FAST_CACHE_BUN_READ":"0"}}]'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
