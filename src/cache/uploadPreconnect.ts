@@ -289,6 +289,7 @@ export function claimUploadPreconnect(hostname: string): UploadPreconnectHandle 
     }
     const host = hostname.toLowerCase();
     const chosen = map.get(host);
+    setMeta("uploadPreconnectHost", host);
     setMeta("uploadPreconnectClaimed", chosen !== undefined);
     setMeta("uploadPreconnectClaimMs", Math.round((performance.now() - armedAt) * 10) / 10);
     setMeta("uploadPreconnectReadyMs", chosen?.readyMs === undefined ? null : Math.round(chosen.readyMs * 10) / 10);

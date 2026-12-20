@@ -67,6 +67,7 @@ function runOne(count, round, position) {
     readyMs: meta.uploadPreconnectReadyMs,
     waitMs: meta.uploadPreconnectWaitMs,
     candidates: meta.uploadPreconnectCandidates,
+    host: meta.uploadPreconnectHost,
     claimed: meta.uploadPreconnectClaimed,
     used: meta.uploadPreconnectUsed,
     httpRequests: meta.httpRequests

@@ -43,6 +43,6 @@ jobs:
         uses: ./.github/actions/exp-ab
         with:
           fixture: ${{ runner.temp }}/fixture
-          rounds: "4"
+          rounds: "6"
           key_prefix: expc-${{ github.run_id }}-${{ matrix.os }}-${{ matrix.repeat }}
           counts: "0,4,8,16,23"
