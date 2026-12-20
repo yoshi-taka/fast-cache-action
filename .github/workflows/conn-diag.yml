@@ -11,24 +11,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  diag:
-    strategy:
-      fail-fast: false
-      max-parallel: 6
-      matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
-        mode: [flow, tls, curl, hosts]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version-file: .bun-version
-      - name: Run connection diagnostic
-        uses: ./.github/actions/conn-diag
-        with:
-          mode: ${{ matrix.mode }}
   spec:
     strategy:
       fail-fast: false
@@ -36,7 +18,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2

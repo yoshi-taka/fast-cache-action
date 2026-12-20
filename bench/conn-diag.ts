@@ -364,7 +364,7 @@ async function singleMode(speculative: boolean): Promise<void> {
     const preconnectLog = new Map<string, { settledMs?: number; error?: string }>();
     startPreconnect("api", api, started, preconnectLog);
     if (speculative) {
-        const count = Number(process.env["DIAG_CANDIDATE_COUNT"] ?? "41");
+        const count = Number(process.env["DIAG_CANDIDATE_COUNT"] ?? "33");
         for (let index = 0; index < count; index++) {
             const host = `productionresultssa${index}.blob.core.windows.net`;
             startPreconnect(host, `https://${host}/`, started, preconnectLog);
@@ -418,8 +418,8 @@ async function singleMode(speculative: boolean): Promise<void> {
 async function specAbMode(): Promise<void> {
     const rounds = Number(process.env["DIAG_ROUNDS"] ?? "4");
     const results: Array<Record<string, unknown>> = [];
-    for (let round = 1; round <= rounds; round++) {
-        const order = round % 2 === 1 ? ["single", "single-spec"] : ["single-spec", "single"];
+    for (let roundIndex = 1; roundIndex <= rounds; roundIndex++) {
+        const order = roundIndex % 2 === 1 ? ["single", "single-spec"] : ["single-spec", "single"];
         const pair: Record<string, Record<string, unknown>> = {};
         for (const mode of order) {
             const child = Bun.spawnSync(["bun", "bench/conn-diag.ts", mode], {
@@ -433,7 +433,7 @@ async function specAbMode(): Promise<void> {
                 .reverse()
                 .find(item => item.startsWith("DIAG single_result "));
             if (!line) {
-                emit("spec_ab_child_failed", { round, mode, exit: child.exitCode });
+                emit("spec_ab_child_failed", { round: roundIndex, mode, exit: child.exitCode });
                 continue;
             }
             const parsed = JSON.parse(line.slice("DIAG single_result ".length)) as Record<string, unknown>;
@@ -444,7 +444,7 @@ async function specAbMode(): Promise<void> {
         if (base && spec) {
             const delta = Number(spec.totalMs) - Number(base.totalMs);
             emit("spec_ab_pair", {
-                round,
+                round: roundIndex,
                 order,
                 baseTotalMs: base.totalMs,
                 specTotalMs: spec.totalMs,
@@ -463,7 +463,7 @@ async function specAbMode(): Promise<void> {
                 specSettledAtEnd: spec.settledAtEnd,
                 specPreconnectMaxMs: spec.preconnectMaxSettledMs
             });
-            results.push({ round, deltaPct: round((delta / Number(base.totalMs)) * 100) });
+            results.push({ round: roundIndex, deltaPct: round((delta / Number(base.totalMs)) * 100) });
         }
     }
     const wins = results.filter(item => Number(item.deltaPct) < 0).length;
