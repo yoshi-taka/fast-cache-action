@@ -29,8 +29,13 @@ jobs:
           go-version: stable
       - run: bun install --frozen-lockfile
       - run: bun run build
-      - name: Node version
-        run: node --version && bun --version && which zstd || true
+      - name: Versions
+        run: |
+          node --version
+          bun --version
+          which zstd || true
+          sw_vers || true
+          sysctl -n hw.ncpu hw.memsize || true
       - name: Prepare cobra cache
         run: |
           set -euo pipefail
@@ -39,7 +44,7 @@ jobs:
           cd "$W/repo"
           GOMODCACHE="$W/modcache" go mod download
           find "$W/modcache" -type f | wc -l
-          du -sb "$W/modcache"
+          du -sk "$W/modcache"
       - name: Shell token probe
         run: |
           echo "runtime_token=${ACTIONS_RUNTIME_TOKEN:+present}"
@@ -51,10 +56,8 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/diag"
           : > "$RUNNER_TEMP/diag/timings.tsv"
-      # Round 1: current bootstrap -> Bun, then direct Node
       - name: Start M1
-        run: |
-          bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M1"
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M1"
       - name: M1 current save
         uses: ./save
         env:
@@ -65,12 +68,9 @@ jobs:
           key: diag-mac-${{ github.run_id }}-M1
       - name: Stop M1
         if: always()
-        run: |
-          bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M1.end"
-          cat "$RUNNER_TEMP/diag/m-M1.jsonl" || true
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M1.end"
       - name: Start M2
-        run: |
-          bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M2"
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M2"
       - name: M2 node direct save
         uses: ./.github/temp-actions/save-node
         env:
@@ -81,16 +81,13 @@ jobs:
           key: diag-mac-${{ github.run_id }}-M2
       - name: Stop M2
         if: always()
-        run: |
-          bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M2.end"
-          cat "$RUNNER_TEMP/diag/m-M2.jsonl" || true
-      # Round 2 reversed: direct Node then current
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M2.end"
       - name: Start M3
-        run: |
-          bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M3"
-      - name: M3 node direct save
-        uses: ./.github/temp-actions/save-node
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M3"
+      - name: M3 sync-read env save
+        uses: ./save
         env:
+          FAST_CACHE_SYNC_READ: '1'
           FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/m-M3.jsonl
           FAST_CACHE_STARTUP_TRACE: '1'
         with:
@@ -98,14 +95,11 @@ jobs:
           key: diag-mac-${{ github.run_id }}-M3
       - name: Stop M3
         if: always()
-        run: |
-          bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M3.end"
-          cat "$RUNNER_TEMP/diag/m-M3.jsonl" || true
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M3.end"
       - name: Start M4
-        run: |
-          bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M4"
-      - name: M4 current save
-        uses: ./save
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M4"
+      - name: M4 node direct save
+        uses: ./.github/temp-actions/save-node
         env:
           FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/m-M4.jsonl
           FAST_CACHE_STARTUP_TRACE: '1'
@@ -114,13 +108,9 @@ jobs:
           key: diag-mac-${{ github.run_id }}-M4
       - name: Stop M4
         if: always()
-        run: |
-          bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M4.end"
-          cat "$RUNNER_TEMP/diag/m-M4.jsonl" || true
-      # Round 3: current again
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M4.end"
       - name: Start M5
-        run: |
-          bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M5"
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M5"
       - name: M5 current save
         uses: ./save
         env:
@@ -131,9 +121,7 @@ jobs:
           key: diag-mac-${{ github.run_id }}-M5
       - name: Stop M5
         if: always()
-        run: |
-          bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M5.end"
-          cat "$RUNNER_TEMP/diag/m-M5.jsonl" || true
+        run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/diag/t.M5.end"
       - name: Summarize macos
         if: always()
         run: |
@@ -168,7 +156,14 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run build
       - name: Versions
-        run: node --version && bun --version && which zstd && zstd --version && uname -a && nproc && lscpu | head -25 || true
+        run: |
+          node --version
+          bun --version
+          which zstd && zstd --version
+          which gcc cc clang || true
+          gcc --version 2>/dev/null | head -1 || true
+          uname -a
+          nproc
       - name: Prepare etcd cache
         run: |
           set -euo pipefail
@@ -177,71 +172,115 @@ jobs:
           cd "$W/repo"
           GOMODCACHE="$W/modcache" go mod download
           find "$W/modcache" -type f | wc -l
-          du -sb "$W/modcache"
-      - name: Init
+          du -sk "$W/modcache"
+      - name: Shell token probe
         run: |
-          mkdir -p "$RUNNER_TEMP/diag"
-          : > "$RUNNER_TEMP/diag/timings.tsv"
-      - name: A1 default
-        uses: ./save
-        env:
-          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/a-A1.jsonl
-          FAST_CACHE_STARTUP_TRACE: '1'
-        with:
-          path: ${{ runner.temp }}/modcache
-          key: diag-arm-${{ github.run_id }}-A1
-      - name: B1 js walk
-        uses: ./save
-        env:
-          FAST_CACHE_NATIVE_WALK: '0'
-          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/a-B1.jsonl
-        with:
-          path: ${{ runner.temp }}/modcache
-          key: diag-arm-${{ github.run_id }}-B1
-      - name: C1 native walk js encode
-        uses: ./save
-        env:
-          FAST_CACHE_NATIVE_ENCODE: '0'
-          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/a-C1.jsonl
-        with:
-          path: ${{ runner.temp }}/modcache
-          key: diag-arm-${{ github.run_id }}-C1
-      - name: D1 e1 native compress
-        uses: ./save
-        env:
-          FAST_CACHE_NATIVE_COMPRESS: '1'
-          FAST_CACHE_ZSTD_WORKERS: '3'
-          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/a-D1.jsonl
-        with:
-          path: ${{ runner.temp }}/modcache
-          key: diag-arm-${{ github.run_id }}-D1
-      - name: E1 zstd single thread
-        uses: ./save
-        env:
-          FAST_CACHE_ZSTD_THREADS: '1'
-          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/a-E1.jsonl
-        with:
-          path: ${{ runner.temp }}/modcache
-          key: diag-arm-${{ github.run_id }}-E1
-      - name: A2 default repeat
-        uses: ./save
-        env:
-          FAST_CACHE_METRICS_FILE: ${{ runner.temp }}/diag/a-A2.jsonl
-          FAST_CACHE_STARTUP_TRACE: '1'
-        with:
-          path: ${{ runner.temp }}/modcache
-          key: diag-arm-${{ github.run_id }}-A2
-      - name: Summarize arm64
-        if: always()
+          echo "runtime_token=${ACTIONS_RUNTIME_TOKEN:+present}"
+          echo "results_url=${ACTIONS_RESULTS_URL:+present}"
+          echo "cache_url=${ACTIONS_CACHE_URL:+present}"
+      - name: Local mock save benchmarks
         run: |
-          for n in A1 B1 C1 D1 E1 A2; do
-            if [ -f "$RUNNER_TEMP/diag/a-$n.jsonl" ]; then
-              echo "--- $n ---"
-              cat "$RUNNER_TEMP/diag/a-$n.jsonl"
-            else
-              echo "--- $n missing ---"
-            fi
-          done | tee "$RUNNER_TEMP/diag/summary-arm64.txt"
+          set -euo pipefail
+          W="$RUNNER_TEMP"
+          mkdir -p "$W/diag"
+          cat > "$W/mock-v2.ts" <<'JS'
+          let next = 1;
+          const server = Bun.serve({
+            port: 0,
+            async fetch(req) {
+              const url = new URL(req.url);
+              const base = `http://127.0.0.1:${server.port}`;
+              if (url.pathname.endsWith("/CreateCacheEntry")) {
+                return Response.json({ ok: true, signed_upload_url: `${base}/blob/${next++}` });
+              }
+              if (url.pathname.endsWith("/FinalizeCacheEntryUpload")) {
+                return Response.json({ ok: true, entry_id: "42" });
+              }
+              if (url.pathname.startsWith("/blob/")) {
+                if (req.body) {
+                  for await (const _ of req.body as any) {}
+                }
+                return new Response(null, { status: 201 });
+              }
+              return new Response("no", { status: 404 });
+            }
+          });
+          await Bun.write(process.env.MOCK_PORT_FILE!, String(server.port));
+          await new Promise(() => {});
+          JS
+          MOCK_PORT_FILE="$W/mock.port" bun "$W/mock-v2.ts" > "$W/mock.log" 2>&1 &
+          echo $! > "$W/mock.pid"
+          for i in $(seq 1 100); do [ -f "$W/mock.port" ] && break; done
+          PORT=$(cat "$W/mock.port")
+          cat > "$W/run-saves.ts" <<'JS'
+          const [port, tree, outDir] = process.argv.slice(2);
+          const variants = [
+            { name: "default", env: {} },
+            { name: "encode-off", env: { FAST_CACHE_NATIVE_ENCODE: "0" } },
+            { name: "walk-off", env: { FAST_CACHE_NATIVE_WALK: "0" } },
+            { name: "zstd-1thread", env: { FAST_CACHE_ZSTD_THREADS: "1" } },
+            { name: "default2", env: {} },
+          ];
+          const results: any[] = [];
+          for (let round = 0; round < 2; round++) {
+            const order = round === 0 ? variants : [...variants].reverse();
+            for (const v of order) {
+              const label = `${v.name}-r${round}`;
+              const metrics = `${outDir}/local-${label}.jsonl`;
+              const out = `${outDir}/out-${label}`;
+              const state = `${outDir}/state-${label}`;
+              await Bun.write(metrics, "");
+              await Bun.write(out, "");
+              await Bun.write(state, "");
+              const env = {
+                ...process.env,
+                GITHUB_ACTIONS: "true",
+                GITHUB_REF: "refs/heads/main",
+                GITHUB_WORKSPACE: "/tmp",
+                GITHUB_OUTPUT: out,
+                GITHUB_STATE: state,
+                RUNNER_ENVIRONMENT: "github-hosted",
+                ACTIONS_RUNTIME_TOKEN: "test-token",
+                ACTIONS_RESULTS_URL: `http://127.0.0.1:${port}`,
+                ACTIONS_CACHE_SERVICE_V2: "1",
+                INPUT_PATH: tree,
+                INPUT_KEY: `local-${label}-${Date.now()}`,
+                INPUT_ENABLECROSSOSARCHIVE: "false",
+                FAST_CACHE_METRICS_FILE: metrics,
+                ...v.env,
+              };
+              const start = performance.now();
+              const proc = Bun.spawn(["bun", "dist/bun/index.js", "save-only"], {
+                cwd: process.cwd(),
+                env,
+                stdout: "ignore",
+                stderr: "pipe",
+              });
+              const stderr = await new Response(proc.stderr).text();
+              const code = await proc.exited;
+              const wall = performance.now() - start;
+              const text = (await Bun.file(metrics).text()).trim();
+              const metric = text ? JSON.parse(text.split("\n").at(-1)!) : {};
+              const row = { label, name: v.name, round, wall, code, spans: metric.spans, meta: metric.meta, bytes: metric.bytes };
+              results.push(row);
+              await Bun.write(`${outDir}/local-${label}.json`, JSON.stringify(row));
+              console.log(JSON.stringify({ label, wall: +wall.toFixed(1), code, reserve: metric.spans?.["save.reserve"], upload: metric.spans?.["save.upload"], finalize: metric.spans?.["save.finalize"], forward: metric.meta?.nativeWalk, encode: metric.meta?.nativeWalkEncode, iter: metric.meta?.iterativeWalkMs, compWait: metric.meta?.compressSourceWaitMs, compWrite: metric.meta?.compressWriteMs, walkRead: metric.meta?.nativeWalk?.readNs, walkEncode: metric.meta?.nativeWalk?.encodeNs, stderr: code ? stderr.slice(0, 500) : undefined }));
+            }
+          }
+          await Bun.write(`${outDir}/local-results.json`, JSON.stringify(results, null, 2));
+          JS
+          bun "$W/run-saves.ts" "$PORT" "$W/modcache" "$W/diag"
+          kill "$(cat "$W/mock.pid")" 2>/dev/null || true
+      - name: Compiler A/B on etcd tree
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP"
+          if command -v cc >/dev/null 2>&1; then
+            /usr/bin/time -f 'gcc_compile_ms=%e' cc -O2 -shared -fPIC -o "$W/libwalk.so" src/archive/walk-native.c 2>&1 | tee "$W/diag/gcc-compile.txt" || true
+          fi
+          if [ -f "$W/libwalk.so" ]; then
+            bun bench/compiler-ab.ts --tree "$W/modcache" --lib "$W/libwalk.so" --rounds 3 | tee "$W/diag/compiler-ab.json"
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
