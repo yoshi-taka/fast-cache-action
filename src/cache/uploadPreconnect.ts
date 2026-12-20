@@ -195,6 +195,7 @@ export function armUploadPreconnect(): void {
     const myToken = ++token;
     const threshold = probeThresholdMs();
     let candidatesStarted = false;
+    let probeSettled = false;
     const startOnce = () => {
         if (candidatesStarted) return;
         candidatesStarted = true;
@@ -202,15 +203,26 @@ export function armUploadPreconnect(): void {
         setMeta("uploadPreconnectCandidateDelayMs", Math.round((performance.now() - armedAt) * 10) / 10);
         setMeta("uploadPreconnectCandidates", candidates.size);
     };
-    const timer = setTimeout(() => {
-        if (myToken !== token || !armed) return;
-        // The probe has not completed within the threshold: treat the link as slow
-        // and begin the speculative sockets without waiting for the probe result.
+    let deferredTimerCheck = false;
+    const onThreshold = () => {
+        if (myToken !== token || !armed || probeSettled) return;
+        if (!deferredTimerCheck) {
+            // Let any already-completed TCP probe callback run before concluding
+            // that the link is slow. A blocked event loop can delay both.
+            deferredTimerCheck = true;
+            const next = setTimeout(onThreshold, 0);
+            (next as { unref?: () => void }).unref?.();
+            return;
+        }
+        // The probe has not completed even after a poll turn: treat the link as
+        // slow and begin speculative sockets without waiting for it.
         startOnce();
-    }, threshold);
+    };
+    const timer = setTimeout(onThreshold, threshold);
     (timer as { unref?: () => void }).unref?.();
     startTcpProbe(parsed.hostname, 443).then(
         ms => {
+            probeSettled = true;
             clearTimeout(timer);
             if (myToken !== token || !armed) return;
             setMeta("uploadPreconnectProbeMs", Math.round(ms * 10) / 10);
@@ -227,6 +239,7 @@ export function armUploadPreconnect(): void {
             }
         },
         () => {
+            probeSettled = true;
             clearTimeout(timer);
             if (myToken !== token) return;
             if (!candidates) {

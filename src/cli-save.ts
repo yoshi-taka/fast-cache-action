@@ -3,17 +3,19 @@
  * save actions does not carry the restore parser and download graph.
  */
 import "./runtime/early-preconnect";
-import "./runtime/early-save-preconnect";
 import * as core from "./runtime/core";
 import * as metrics from "./metrics";
 import { NullStateProvider, saveImpl, StateProvider } from "./runtime/lifecycle";
-import { releaseUploadPreconnect } from "./cache/uploadPreconnect";
+import { armUploadPreconnect, releaseUploadPreconnect } from "./cache/uploadPreconnect";
 
 const trace = process.env["FAST_CACHE_STARTUP_TRACE"] === "1";
 const stamp = (label: string): void => {
     if (trace) process.stderr.write(`[startup] cli ${label} t=${process.uptime().toFixed(3)}s\n`);
 };
 stamp("entry");
+if (!process.argv.includes("--write-fragment")) {
+    armUploadPreconnect();
+}
 
 async function main(): Promise<void> {
     const fragmentIndex = process.argv.indexOf("--write-fragment");

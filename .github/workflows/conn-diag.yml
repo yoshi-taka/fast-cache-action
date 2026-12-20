@@ -35,7 +35,7 @@ jobs:
             fs.mkdirSync(root, { recursive: true });
             for (let i = 0; i < 220; i++) {
               const blocks = [];
-              for (let j = 0; j < 12; j++) blocks.push(crypto.createHash("sha256").update(String(i) + ":" + String(j)).digest());
+              for (let j = 0; j < 64; j++) blocks.push(crypto.createHash("sha256").update(String(i) + ":" + String(j)).digest());
               fs.writeFileSync(path.join(root, "f" + String(i).padStart(3, "0") + ".bin"), Buffer.concat(blocks));
             }
           ' "$RUNNER_TEMP/fixture"
