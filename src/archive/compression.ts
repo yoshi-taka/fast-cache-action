@@ -180,8 +180,8 @@ export function zstdProcessAvailable(): boolean {
  * The compressor used by the save path: a zstd process when one is available,
  * otherwise the in-process zlib stream.
  */
-function saveZstdLevel(): number {
-    const fallback = process.platform === "darwin" ? 5 : 3;
+function saveZstdLevel(small = false): number {
+    const fallback = process.platform === "darwin" && !small ? 5 : 3;
     const raw = process.env["FAST_CACHE_ZSTD_LEVEL"];
     const parsed = raw !== undefined ? parseInt(raw, 10) : fallback;
     return Number.isFinite(parsed) ? Math.max(1, Math.min(22, parsed)) : fallback;
@@ -193,7 +193,10 @@ export function createSaveCompressor(method: CompressionMethod): Transform {
         const threads = process.env["FAST_CACHE_ZSTD_THREADS"] ?? "0";
         return new ZstdProcessCompressor(["-q", `-${level}`, `-T${threads}`]);
     }
-    return createCompressor(method, saveZstdLevel());
+    return createCompressor(
+        method,
+        method === CompressionMethod.Gzip ? undefined : saveZstdLevel()
+    );
 }
 
 function clampGzipLevel(level: number | undefined): number {
@@ -291,7 +294,7 @@ export async function* compressSaveIterable(
             const raw = Buffer.concat(buffered);
             buffered.length = 0;
             const compressed = zstdCompressSync(raw, {
-                params: { [zlibConstants.ZSTD_c_compressionLevel]: saveZstdLevel() }
+                params: { [zlibConstants.ZSTD_c_compressionLevel]: saveZstdLevel(true) }
             });
             onUncompressed?.(raw.byteLength);
             if (compressed.byteLength > 0) {

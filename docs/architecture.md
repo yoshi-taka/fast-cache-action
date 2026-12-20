@@ -290,10 +290,10 @@ are low-risk to skip, but their saving is small compared with open/write/close.
   check whether the cache directory exists before restore and measure
   the install or build itself: a cache hit need not read every entry.
 - Save uses the `zstd` CLI when available (multi-threaded by default, level
-  3, or level 5 on macOS where saves are source-bound; `FAST_CACHE_ZSTD_LEVEL`/
-  `FAST_CACHE_ZSTD_THREADS` override level and threads), with Bun's
-  `node:zlib` zstd stream as fallback. Restore uses Bun's libzstd streaming
-  decoder.
+  3, or level 5 for larger macOS saves where they are source-bound; tiny
+  archives use level 3; `FAST_CACHE_ZSTD_LEVEL`/`FAST_CACHE_ZSTD_THREADS`
+  override level and threads), with Bun's `node:zlib` zstd stream as
+  fallback. Restore uses Bun's libzstd streaming decoder.
 - A full GC every 10,000 extracted files keeps RSS bounded on million-file
   trees; set `FAST_CACHE_GC_EVERY=0` to disable.
 - Optional sync paths:
