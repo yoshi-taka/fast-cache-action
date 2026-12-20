@@ -82,6 +82,21 @@ jobs:
           reponame: ${{ matrix.name }}
           round: "2"
           reverse: "1"
+      - name: Run upload A/B (round 3)
+        uses: ./bench/upload-copy-ab
+        with:
+          path: ${{ runner.temp }}/modcache
+          repo: ${{ runner.temp }}/repo
+          reponame: ${{ matrix.name }}
+          round: "3"
+      - name: Run upload A/B (round 4, reversed)
+        uses: ./bench/upload-copy-ab
+        with:
+          path: ${{ runner.temp }}/modcache
+          repo: ${{ runner.temp }}/repo
+          reponame: ${{ matrix.name }}
+          round: "4"
+          reverse: "1"
       - name: Stop RSS sampler
         if: always()
         run: kill "$(cat "$RUNNER_TEMP/rss.pid" 2>/dev/null)" 2>/dev/null || true
