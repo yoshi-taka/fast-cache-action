@@ -46,11 +46,11 @@ import {
     waitForDrain
 } from "../../src/archive/compression";
 import {
-    feedFramedStream,
     isFramedArchiveMagic,
     isOwnArchiveMagic,
     SINGLE_STREAM_MARKER
 } from "../../src/archive/framed";
+import { feedFramedStream } from "../../src/archive/framedRestore";
 import { TarExtractor } from "../../src/archive/reader";
 import { allowedRootsForPatterns, workspacePath } from "../../src/archive/paths";
 import { noatimeRootsFromEnv } from "../../src/cache/restore";
