@@ -71,9 +71,12 @@ entry-aligned byte-range experiment was also removed (36.2 s versus 9.8 s).
 ### Inode table prefetch
 
 Inode prefetch runs by default on GitHub-hosted Linux x64 runners with Bun
-(`FAST_CACHE_INODE_PREFETCH=0` disables it). It targets first-time creation
-of large trees on the root ext4 filesystem. A lookup-only hit or miss never
-starts the helper. It is independent of `FAST_CACHE_NOATIME`.
+(`FAST_CACHE_INODE_PREFETCH=0` disables it; `1` forces it). It targets
+first-time creation of large trees on the root ext4 filesystem. The helper
+starts only once the archive size is known and is at least 64 MiB (or for a
+chunked response of unknown size): tearing it down cost hundreds of
+milliseconds on tiny restores. A lookup-only hit or miss never starts the
+helper. It is independent of `FAST_CACHE_NOATIME`.
 
 The extractor reports newly created literal cache roots and immediate
 subdirectories. The unprivileged process checks the device and sends
@@ -140,9 +143,12 @@ headers so directory mtimes match GNU tar.
 Compression and upload overlap. The v2 reservation starts before archive
 production and is awaited only when the first compressed chunk is ready, so
 walking, reading and compressor startup overlap the CreateCacheEntry round
-trip. v2 uploads blocks while frames are still being generated; v1 uses
+trip. If the uncompressed source ends within the first 3 MiB, the archive is
+compressed in-process in one call instead of spawning a zstd child; larger
+archives hand the buffered bytes to the streaming compressor. A tiny archive
+whose whole body fits in one blob block is sent as one contiguous Put Blob
+body. v2 uploads blocks while frames are still being generated; v1 uses
 ranged PATCH requests. The archive size is not needed until finalize/commit.
-For small trees and gzip, a single streaming compressor is used instead.
 
 ## Compatibility
 
