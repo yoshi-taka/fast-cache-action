@@ -295,6 +295,21 @@ test("rejects Windows path forms that Win32 canonicalizes outside the lexical ro
     }
 });
 
+test("rejects an archive symlink at an allowed-root boundary or ancestor", async () => {
+    for (const name of ["cache", "parent"]) {
+        const workspace = await tempDir();
+        dirs.push(workspace);
+        const out = path.join(workspace, "out");
+        const outside = path.join(workspace, "outside");
+        const allowed = name === "cache" ? path.join(out, "cache") : path.join(out, "parent", "cache");
+        await mkdir(out);
+        await mkdir(outside);
+        const archive = rawTar([{ name, type: "symlink", linkname: outside }]);
+        await expect(extractRaw(out, archive, [allowed])).rejects.toThrow(/trusted path boundary/);
+        expect(await lstat(path.join(out, name)).catch(() => undefined)).toBeUndefined();
+    }
+});
+
 test("checks header checksums", async () => {
     const workspace = await tempDir();
     dirs.push(workspace);

@@ -1320,6 +1320,12 @@ export class TarExtractor {
         // Preserve archive order: earlier file writes must finish before a
         // symlink can replace a path they might still resolve through.
         await this.drainPendingFiles();
+        // A symlink at a trust boundary (or an ancestor of one) would become
+        // a trusted bridge on the next restore. Never let an archive redefine
+        // the workspace or an allowed cache root that way.
+        if (this.isBoundaryOrAncestor(target)) {
+            throw new ArchiveError(`Cannot replace a trusted path boundary with symlink: ${target}`);
+        }
         try {
             const existing = await lstat(target);
             if (existing.isDirectory() && !existing.isSymbolicLink()) {

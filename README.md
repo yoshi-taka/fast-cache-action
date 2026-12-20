@@ -193,8 +193,9 @@ preserved only on `experiment/unadopted-pre-beta` (E1C spool scheduling is on
 
 - Restore targets are confined to `GITHUB_WORKSPACE` or the literal prefix of
   the configured `path` inputs. Archive-created symlinks are tracked, cached
-  directory decisions are invalidated when a path is replaced, and in-flight
-  writes are drained before a later symlink can replace their parent.
+  directory decisions are invalidated when a path is replaced, in-flight
+  writes are drained before a later symlink can replace their parent, and an
+  archive symlink cannot replace a workspace/cache-root trust boundary.
 - Pre-existing hardlinks are never truncated in place; restoring a file
   unlinks the old name and creates a fresh inode. Directory metadata is applied
   through a descriptor opened with `O_DIRECTORY|O_NOFOLLOW`, never through a

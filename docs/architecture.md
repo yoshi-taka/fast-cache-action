@@ -245,9 +245,12 @@ are low-risk to skip, but their saving is small compared with open/write/close.
 - Archive-created symlinks are recorded, and every directory check consults
   the symlink set for the target and all ancestors. A replacement invalidates
   cached safe-directory state at and below that path, and symlink handling
-  drains in-flight async/worker writes before changing the path. This blocks
-  both the fresh and cached forms of `symlink -> /etc; symlink/passwd` as well
-  as archive-order races with earlier file writes.
+  drains in-flight async/worker writes before changing the path. An archive
+  symlink cannot replace the workspace, an allowed cache root, or an ancestor
+  of one, so a later restore cannot inherit an archive-created trust boundary
+  to the outside. This blocks both the fresh and cached forms of
+  `symlink -> /etc; symlink/passwd` as well as archive-order races with
+  earlier file writes.
 - Existing directory symlinks below a trust boundary are resolved and checked
   against the canonical allowed roots. Their metadata is never modified
   through the symlink itself.
