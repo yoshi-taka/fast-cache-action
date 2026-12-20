@@ -3,6 +3,7 @@
  * reserve/upload behaviour. Run inside a GitHub Actions job.
  */
 import * as dns from "node:dns";
+import * as https from "node:https";
 import * as tls from "node:tls";
 import { spawnSync } from "node:child_process";
 
@@ -470,6 +471,273 @@ async function specAbMode(): Promise<void> {
     emit("spec_ab_summary", { pairs: results.length, wins, results });
 }
 
+interface CandidateSocket {
+    host: string;
+    socket: tls.TLSSocket;
+    ready: Promise<void>;
+    readyMs?: number;
+    failedAtMs?: number;
+    error?: string;
+}
+
+function startCandidateSockets(count: number): Map<string, CandidateSocket> {
+    const map = new Map<string, CandidateSocket>();
+    const started = performance.now();
+    for (let index = 0; index < count; index++) {
+        const host = `productionresultssa${index}.blob.core.windows.net`;
+        const socket = tls.connect({
+            host,
+            port: 443,
+            servername: host,
+            ALPNProtocols: ["http/1.1"]
+        });
+        const entry: CandidateSocket = { host, socket, ready: Promise.resolve() };
+        entry.ready = new Promise<void>((resolve, reject) => {
+            socket.once("secureConnect", () => {
+                entry.readyMs = round(performance.now() - started);
+                resolve();
+            });
+            socket.once("error", error => {
+                entry.error = String(error);
+                entry.failedAtMs = round(performance.now() - started);
+                reject(error);
+            });
+        });
+        entry.ready.catch(() => undefined);
+        socket.on("error", () => undefined);
+        map.set(host, entry);
+    }
+    return map;
+}
+
+class PreconnectedAgent extends https.Agent {
+    private socket: tls.TLSSocket | undefined;
+    constructor(socket: tls.TLSSocket) {
+        super({ keepAlive: false, maxSockets: 1 });
+        this.socket = socket;
+    }
+    createConnection(options: Record<string, unknown>, callback?: (error: Error | null, stream: tls.TLSSocket) => void): tls.TLSSocket | undefined {
+        const socket = this.socket;
+        this.socket = undefined;
+        if (socket) {
+            return socket;
+        }
+        return (super.createConnection as unknown as (options: Record<string, unknown>, callback?: unknown) => tls.TLSSocket | undefined)(options, callback);
+    }
+}
+
+function putWithHttps(url: string, bytes: Uint8Array, agent: https.Agent): Promise<number> {
+    const parsed = new URL(url);
+    const body = Buffer.from(bytes);
+    return new Promise((resolve, reject) => {
+        const started = performance.now();
+        const request = https.request(
+            {
+                protocol: "https:",
+                hostname: parsed.hostname,
+                port: parsed.port || 443,
+                path: `${parsed.pathname}${parsed.search}`,
+                method: "PUT",
+                agent,
+                headers: {
+                    "x-ms-blob-type": "BlockBlob",
+                    "x-ms-version": "2023-11-03",
+                    "Content-Type": "application/octet-stream",
+                    "Content-Length": String(body.byteLength)
+                }
+            },
+            response => {
+                const chunks: Buffer[] = [];
+                response.on("data", chunk => chunks.push(Buffer.from(chunk)));
+                response.on("error", reject);
+                response.on("end", () => {
+                    if ((response.statusCode ?? 0) < 200 || (response.statusCode ?? 0) >= 300) {
+                        reject(new Error(`HTTPS upload status ${response.statusCode}: ${Buffer.concat(chunks).toString("utf8").slice(0, 200)}`));
+                        return;
+                    }
+                    resolve(performance.now() - started);
+                });
+            }
+        );
+        request.on("error", reject);
+        request.end(body);
+    });
+}
+
+async function httpsSingleMode(mode: "https-spec" | "https-cold"): Promise<void> {
+    const speculative = mode === "https-spec";
+    const started = performance.now();
+    const key = `diag-conn-https-${process.env["GITHUB_RUN_ID"] ?? "local"}-${process.env["GITHUB_RUN_ATTEMPT"] ?? "0"}-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const preconnectLog = new Map<string, { settledMs?: number; error?: string }>();
+    startPreconnect("api", api, started, preconnectLog);
+    let candidates: Map<string, CandidateSocket> | undefined;
+    let candidateStartMs = 0;
+    if (speculative) {
+        const count = Number(process.env["DIAG_CANDIDATE_COUNT"] ?? "33");
+        const t = performance.now();
+        candidates = startCandidateSockets(count);
+        candidateStartMs = performance.now() - t;
+    }
+    const reserved = await reserve(key);
+    const reservedAt = performance.now();
+    const summary = reserveSummary(reserved);
+    const blobHost = typeof summary.blobHost === "string" ? summary.blobHost : "";
+    let chosenEntry: CandidateSocket | undefined;
+    let chosenReadyBeforeReserve = false;
+    let chosenReadyAtMs: number | undefined;
+    let waitChosenMs = 0;
+    let destroyedOthers = 0;
+    if (candidates) {
+        chosenEntry = candidates.get(blobHost);
+        for (const [host, entry] of candidates) {
+            if (entry !== chosenEntry) {
+                entry.socket.destroy();
+                destroyedOthers++;
+            }
+        }
+        if (chosenEntry) {
+            chosenReadyBeforeReserve = chosenEntry.readyMs !== undefined;
+            if (chosenEntry.readyMs === undefined) {
+                const waitStart = performance.now();
+                try {
+                    await chosenEntry.ready;
+                } catch {
+                    // Fall through to the error path below.
+                }
+                waitChosenMs = performance.now() - waitStart;
+            }
+            chosenReadyAtMs = chosenEntry.readyMs;
+        }
+    }
+    let uploadMs = 0;
+    let finalizeMs = 0;
+    let uploadError: string | undefined;
+    if (reserved.url) {
+        const payload = new Uint8Array(1024);
+        payload.fill(13);
+        try {
+            if (speculative && chosenEntry && !chosenEntry.error) {
+                const agent = new PreconnectedAgent(chosenEntry.socket);
+                uploadMs = await putWithHttps(reserved.url, payload, agent);
+                agent.destroy();
+                try {
+                    chosenEntry.socket.destroy();
+                } catch {
+                    // ignore
+                }
+            } else {
+                const agent = new https.Agent({ keepAlive: false, maxSockets: 1 });
+                uploadMs = await putWithHttps(reserved.url, payload, agent);
+                agent.destroy();
+            }
+        } catch (error) {
+            uploadError = String(error);
+        }
+        finalizeMs = await finalize(key, payload.byteLength);
+    }
+    const totalMs = performance.now() - started;
+    const candidatesReady = candidates
+        ? [...candidates.values()].map(item => item.readyMs).filter((value): value is number => value !== undefined)
+        : [];
+    const result = {
+        arm: mode,
+        totalMs: round(totalMs),
+        reserveMs: round(reservedAt - started),
+        waitChosenMs: round(waitChosenMs),
+        uploadMs: round(uploadMs),
+        finalizeMs: round(finalizeMs),
+        blobHost,
+        blobIndex: blobHost ? Number(blobHost.replace(/^productionresultssa(\d+)\..*$/, "$1")) : undefined,
+        candidateCount: candidates?.size ?? 0,
+        candidateStartMs: round(candidateStartMs),
+        chosenFound: chosenEntry !== undefined,
+        chosenReadyBeforeReserve,
+        chosenReadyAtMs,
+        chosenError: chosenEntry?.error,
+        destroyedOthers,
+        candidatesReadyAtReserve: candidatesReady.length,
+        candidatesMaxReadyMs: candidatesReady.length ? round(Math.max(...candidatesReady)) : undefined,
+        uploadError,
+        key
+    };
+    console.log(`DIAG single_result ${JSON.stringify(result)}`);
+}
+
+async function httpsAbMode(): Promise<void> {
+    const rounds = Number(process.env["DIAG_ROUNDS"] ?? "4");
+    const modes = ["single", "https-spec", "https-cold"];
+    const orders = [
+        ["single", "https-spec", "https-cold"],
+        ["https-spec", "https-cold", "single"],
+        ["https-cold", "single", "https-spec"]
+    ];
+    const roundResults: Array<Record<string, unknown>> = [];
+    for (let roundIndex = 1; roundIndex <= rounds; roundIndex++) {
+        const order = orders[(roundIndex - 1) % orders.length];
+        const arms: Record<string, Record<string, unknown>> = {};
+        for (const mode of order) {
+            const child = Bun.spawnSync(["bun", "bench/conn-diag.ts", mode], {
+                stdout: "pipe",
+                stderr: "inherit",
+                env: { ...process.env, DIAG_CHILD: "1" }
+            });
+            const text = new TextDecoder().decode(child.stdout);
+            const line = text
+                .split("\n")
+                .reverse()
+                .find(item => item.startsWith("DIAG single_result "));
+            if (!line) {
+                emit("https_ab_child_failed", { round: roundIndex, mode, exit: child.exitCode });
+                continue;
+            }
+            arms[mode] = JSON.parse(line.slice("DIAG single_result ".length)) as Record<string, unknown>;
+        }
+        const base = arms["single"];
+        const spec = arms["https-spec"];
+        const cold = arms["https-cold"];
+        if (base && spec && cold) {
+            const baseTotal = Number(base.totalMs);
+            const row = {
+                round: roundIndex,
+                order,
+                baseTotalMs: base.totalMs,
+                specTotalMs: spec.totalMs,
+                coldTotalMs: cold.totalMs,
+                specDeltaPct: round(((Number(spec.totalMs) - baseTotal) / baseTotal) * 100),
+                coldDeltaPct: round(((Number(cold.totalMs) - baseTotal) / baseTotal) * 100),
+                baseReserveMs: base.reserveMs,
+                specReserveMs: spec.reserveMs,
+                baseUploadMs: base.uploadMs,
+                specUploadMs: spec.uploadMs,
+                coldUploadMs: cold.uploadMs,
+                baseFinalizeMs: base.finalizeMs,
+                specFinalizeMs: spec.finalizeMs,
+                specBlobIndex: spec.blobIndex,
+                coldBlobIndex: cold.blobIndex,
+                specWaitChosenMs: spec.waitChosenMs,
+                specChosenReadyBeforeReserve: spec.chosenReadyBeforeReserve,
+                specChosenReadyAtMs: spec.chosenReadyAtMs,
+                specCandidatesReadyAtReserve: spec.candidatesReadyAtReserve,
+                specCandidatesMaxReadyMs: spec.candidatesMaxReadyMs,
+                specCandidateStartMs: spec.candidateStartMs
+            };
+            emit("https_ab_round", row);
+            roundResults.push(row);
+        }
+    }
+    const mean = (field: string) => {
+        const values = roundResults.map(row => Number(row[field])).filter(Number.isFinite);
+        return values.length ? round(values.reduce((a, b) => a + b, 0) / values.length) : 0;
+    };
+    emit("https_ab_summary", {
+        rounds: roundResults.length,
+        meanSpecDeltaPct: mean("specDeltaPct"),
+        meanColdDeltaPct: mean("coldDeltaPct"),
+        meanBaseTotalMs: mean("baseTotalMs"),
+        meanSpecTotalMs: mean("specTotalMs")
+    });
+}
+
 async function main(): Promise<void> {
     emit("start", {
         mode,
@@ -493,8 +761,14 @@ async function main(): Promise<void> {
         await singleMode(false);
     } else if (mode === "single-spec") {
         await singleMode(true);
+    } else if (mode === "https-spec") {
+        await httpsSingleMode("https-spec");
+    } else if (mode === "https-cold") {
+        await httpsSingleMode("https-cold");
     } else if (mode === "spec-ab") {
         await specAbMode();
+    } else if (mode === "https-ab") {
+        await httpsAbMode();
     } else {
         throw new Error(`unknown mode ${mode}`);
     }

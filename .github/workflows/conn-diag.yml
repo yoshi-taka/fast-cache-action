@@ -27,4 +27,4 @@ jobs:
       - name: Run speculative preconnect A/B
         uses: ./.github/actions/conn-diag
         with:
-          mode: spec-ab
+          mode: https-ab
