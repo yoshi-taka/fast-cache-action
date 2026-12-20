@@ -2113,8 +2113,10 @@ Connection setup added a median 11 ms CPU at count 4, 16 ms at 8, 23–26 ms at
 16 and 31 ms at 23, and peak RSS was roughly 35–37 MiB vs 33–35 MiB at lower
 counts. Combined host frequencies put the most common 4/8/16 shards at about
 27%/50%/86% of observed selections, so 16 captures most of the hit rate while
-opening 7 fewer sockets than 23. The default is therefore 16
-(`FAST_CACHE_PRECONNECT_COUNT` accepts `0`–`23`; 23 uses every known shard).
+opening 7 fewer sockets than 23. Because 16 sockets are 15 unused connections
+on a hit (95.9% wasted in the slow activation check), the default is now
+`0` (disabled); `FAST_CACHE_PRECONNECT_COUNT` is opt-in and accepts
+`0`–`23` (`0` skips the probe and every speculative socket).
 
 Preconnect is now armed only after a bounded metadata estimate predicts a
 single-block archive (`estimateArchiveWithinLimit`: tar estimate at most 90%
@@ -2134,15 +2136,19 @@ found:
 The slow activation saves (including candidate misses) averaged −83.8 ms /
 median −97.2 ms internal wall versus the preconnect-off arm; the large-fixture
 wall difference was −39.2 ms mean noise. On activated saves the maximum wait
-for the chosen socket was 91.6 ms (no timeout at the 120 ms bound); 13/20
-chosen hosts were in the candidate set and used the preconnected Put Blob.
-The wait bound is the only added conservative path: if the chosen TLS
-handshake exceeds 120 ms from upload start (stalled candidate, or a borderline
-link whose cold connection would be shorter), the socket is destroyed and the
-normal path starts, adding up to 120 ms before that connection. No timeout
-was observed in the sweeps or the final matrix; monitoring
-`uploadPreconnectUsed === "timeout"` and setting
-`FAST_CACHE_PRECONNECT_WAIT_MS` lower are the available controls.
+for the chosen socket was 91.6 ms; 13/20 chosen hosts were in the candidate
+set and used the preconnected Put Blob.
+
+A real OSS repository check on spf13/cobra ([run 50629942454](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50629942454),
+three slow VMs, three rounds per count, single-block gating) gave slower-job
+medians of 958/955/942/807 ms internal wall for counts 0/4/8/16. Count 4 hit
+0/9, count 8 hit 2/9 (paired mean −3.5%) and count 16 hit 7/9 (paired mean
+−8.0%, median −12.1%, hit mean −14.6%). One count-16 save waited 121.2 ms,
+timed out, and was +18.9% wall versus its count-0 pair: this is the concrete
+120 ms regression condition (stalled chosen handshake; fallback adds the wait
+before the normal connection). With the default now `0`, that tail and all
+307/320 unused TLS connections disappear; opt-in users can lower
+`FAST_CACHE_PRECONNECT_WAIT_MS` or choose 4/8.
 
 ### Safety
 
@@ -2157,52 +2163,79 @@ without opening an extra request. Fast-link probe overhead was measured on 42
 paired saves ([run 50624843920](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50624843920)):
 +0.49% mean / −2.78% median wall (noise) and +3.6 ms median CPU user time.
 
-### Final 20-condition comparison against actions/cache
+### grpc-go restore independent-VM focus
 
-[Run 50626390467](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50626390467)
-at commit `253832c` ran the full 20-condition matrix (4 OS × 5 Go
-repositories, two alternating rounds each, 80 operated pairs total; every
-restore checked cache-hit and `go mod verify`). Positive = fast-cache faster:
+Two batches of four fresh VMs each (macOS and Windows, four rounds per VM)
+gave 32 restore pairs per OS ([run 50629942454](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50629942454),
+[run 50630513246](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50630513246);
+all restores checked cache-hit and `go mod verify`):
+
+| OS | Pairs | Wins | Mean | Median | P5 | P95 | Raw P95 fast/up |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Windows | 32 | 32/32 | +30.8% | +31.2% | +15.9% | +46.3% | 3621 / 5380 ms |
+| macOS | 32 | 28/32 | +18.5% | +26.1% | −51.0% | +36.6% | 8587 / 6056 ms |
+
+Windows is comfortably above 20% and above upstream at P95. macOS median is
++26.1%, but three of 32 fast restores (all in rounds 3–4 of a repeatedly
+wiped VM) stalled at 8.5–8.8 s versus 4.6–5.8 s upstream, pulling mean down
+and making the 32-pair raw P95 worse despite the median/P95-reduction being
+positive. On the first two fresh-VM rounds (16 pairs across eight VMs, closer
+to one restore per job) macOS was 15/16 wins, mean +26.8%, median +28.4%,
+P5 −5.7%, P95 +36.6%, raw P95 4720/6056 ms; first restore only was 7/8 wins,
+mean +25.7%. The repeated-restore tail on macOS remains an open restore/disk
+investigation, not a preconnect issue.
+
+### Final 20-condition comparison against actions/cache (default opt-out)
+
+[Run 50630513287](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50630513287)
+at commit `d7b0bbc` ran the full 20-condition matrix with the new default
+`FAST_CACHE_PRECONNECT_COUNT=0` (no probe and no speculative shard sockets):
+4 OS × 5 external OSS Go repositories (etcd, terraform, prometheus, grpc-go,
+cobra), two alternating rounds each, 80 operated pairs total; every restore
+checked cache-hit and `go mod verify`. Positive = fast-cache faster:
 
 | Operation | Pairs | Wins | Mean | Median | P5 | P95 | Raw P50 fast/up | Raw P95 fast/up |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Save | 40 | 40/40 | +40.9% | +37.6% | +20.6% | +63.1% | 5306/7956 ms | 27949/66237 ms |
-| Restore | 40 | 40/40 | +35.9% | +34.1% | +13.1% | +50.7% | 5533/9921 ms | 36245/60179 ms |
-| All | 80 | 80/80 | +38.4% | +37.0% | +19.2% | +62.1% | | |
+| Save | 40 | 39/40 | +40.2% | +42.6% | +19.2% | +61.2% | 5393/7687 ms | 25396/53736 ms |
+| Restore | 40 | 40/40 | +35.6% | +31.9% | +20.0% | +52.4% | 5990/10279 ms | 30662/52537 ms |
+| All | 80 | 79/80 | +37.9% | +36.2% | +19.3% | +59.8% | | |
 
 Per-condition averages (two rounds each):
 
 | OS | Repository | MiB | Save avg | Restore avg | Combined |
 |---|---|---:|---:|---:|---:|
-| macOS | etcd | 1949 | +37.9% | +30.1% | +34.0% |
-| macOS | grpc-go | 168 | +41.6% | +15.6% | +28.6% |
-| macOS | terraform | 1757 | +50.7% | +45.2% | +48.0% |
-| macOS | prometheus | 2405 | +47.5% | +30.4% | +38.9% |
-| macOS | cobra | 2 | +20.8% | +31.3% | +26.0% |
-| Linux arm64 | etcd | 1949 | +25.3% | +48.3% | +36.8% |
-| Linux arm64 | grpc-go | 168 | +27.1% | +23.5% | +25.3% |
-| Linux arm64 | terraform | 1757 | +36.1% | +33.1% | +34.6% |
-| Linux arm64 | prometheus | 2405 | +35.6% | +43.8% | +39.7% |
-| Linux arm64 | cobra | 2 | +32.1% | +65.4% | +48.8% |
-| Linux x64 | etcd | 1949 | +28.2% | +47.4% | +37.8% |
-| Linux x64 | grpc-go | 168 | +60.4% | +32.6% | +46.5% |
-| Linux x64 | terraform | 1757 | +45.8% | +42.3% | +44.1% |
-| Linux x64 | prometheus | 2405 | +30.5% | +50.1% | +40.3% |
-| Linux x64 | cobra | 2 | +36.6% | +36.2% | +36.4% |
-| Windows | etcd | 1949 | +58.6% | +36.3% | +47.4% |
-| Windows | grpc-go | 168 | +59.4% | +20.0% | +39.7% |
-| Windows | terraform | 1757 | +60.5% | +32.5% | +46.5% |
-| Windows | prometheus | 2405 | +59.2% | +20.7% | +40.0% |
-| Windows | cobra | 2 | +24.4% | +33.9% | +29.2% |
+| macOS | etcd | 1949 | +46.3% | +30.5% | +38.4% |
+| macOS | grpc-go | 168 | +13.2% | +23.0% | +18.1% |
+| macOS | terraform | 1757 | +54.0% | +45.7% | +49.9% |
+| macOS | prometheus | 2405 | +49.3% | +29.9% | +39.6% |
+| macOS | cobra | 2 | +21.5% | +31.8% | +26.7% |
+| Linux arm64 | etcd | 1949 | +24.6% | +54.8% | +39.7% |
+| Linux arm64 | grpc-go | 168 | +45.4% | +29.7% | +37.5% |
+| Linux arm64 | terraform | 1757 | +44.8% | +32.6% | +38.7% |
+| Linux arm64 | prometheus | 2405 | +29.9% | +39.9% | +34.9% |
+| Linux arm64 | cobra | 2 | +26.4% | +29.1% | +27.7% |
+| Linux x64 | etcd | 1949 | +25.6% | +38.0% | +31.8% |
+| Linux x64 | grpc-go | 168 | +54.9% | +24.4% | +39.7% |
+| Linux x64 | terraform | 1757 | +41.5% | +47.1% | +44.3% |
+| Linux x64 | prometheus | 2405 | +43.0% | +51.9% | +47.4% |
+| Linux x64 | cobra | 2 | +35.8% | +42.6% | +39.2% |
+| Windows | etcd | 1949 | +48.7% | +40.7% | +44.7% |
+| Windows | grpc-go | 168 | +62.2% | +30.8% | +46.5% |
+| Windows | terraform | 1757 | +59.6% | +24.8% | +42.2% |
+| Windows | prometheus | 2405 | +49.1% | +33.2% | +41.1% |
+| Windows | cobra | 2 | +29.0% | +31.5% | +30.2% |
 
-Criteria from this run: overall median +37.0% (target ≥30%), all 80
-observations won (defeat rate 0%, target ≤5%), raw P95 and every
-condition/operation max latency were below upstream, and all restores passed
-cache-hit and `go mod verify`. Every condition's combined save+restore average
-exceeded 20% (minimum +25.3%); every save average exceeded 20% (minimum
-+20.8%). Two restore-only averages were below 20%: macOS grpc-go +15.6% and
-Windows grpc-go +20.0% (existing low-margin restore conditions, not changed
-by this preconnect work).
+With opt-in speculative preconnect disabled (the production default), the
+overall median is +36.2% (target ≥30%), overall mean +37.9%, defeat rate
+1/80 = 1.25% (target ≤5%), raw P95 is lower for both save and restore, and
+all restores passed cache-hit and `go mod verify`. One of two macOS grpc-go
+save pairs was a single −4.1% outlier (multi-block, so preconnect was gated
+off even when enabled); its condition combined average is 18.1%, the only
+condition below 20% (the other 19 are 26.7–49.9%). The earlier opt-in 16
+run on different VMs had that pair at +41.6% (80/80 wins, mean +38.4%,
+median +37.0%), so the difference is VM/shard noise rather than a preconnect
+regression; it also confirms that default-off retains nearly all of the
+performance margin while eliminating all speculative connections.
 
 ## Reproducing on a runner
 
