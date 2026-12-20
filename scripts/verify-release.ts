@@ -173,6 +173,12 @@ try {
             ACTIONS_RUNTIME_TOKEN: "release-smoke-token",
             ACTIONS_RESULTS_URL: base,
             ACTIONS_CACHE_URL: `${base}/`,
+            // Keep the mock service single-GET on hosted-runner CI.
+            FAST_CACHE_DOWNLOAD_CONCURRENCY: "1",
+            FAST_CACHE_NOATIME: "0",
+            FAST_CACHE_INODE_PREFETCH: "0",
+            GITHUB_ACTIONS: "false",
+            RUNNER_ENVIRONMENT: "self-hosted",
             GITHUB_WORKSPACE: saveWorkspace,
             GITHUB_REF: "refs/heads/main",
             GITHUB_SERVER_URL: "https://github.com",
