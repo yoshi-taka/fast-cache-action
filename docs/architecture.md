@@ -71,7 +71,8 @@ entry-aligned byte-range experiment was also removed (36.2 s versus 9.8 s).
 ### Inode table prefetch
 
 Inode prefetch runs by default on GitHub-hosted Linux x64 runners with Bun
-(`FAST_CACHE_INODE_PREFETCH=0` disables it; `1` forces it). It targets
+(`FAST_CACHE_INODE_PREFETCH=0` disables it; `1` bypasses the 16 MiB threshold
+on supported hosted hosts). It targets
 first-time creation of large trees on the root ext4 filesystem. The helper
 starts only once the archive size is known and is at least 16 MiB (or for a
 chunked response of unknown size): tearing it down cost hundreds of
@@ -241,25 +242,49 @@ are low-risk to skip, but their saving is small compared with open/write/close.
   absolute, `..`, repeated-slash and other non-canonical names still go through
   `path.resolve` and the full check. This still allows caches such as
   `~/.cargo` or `/opt/toolcache`.
-- Archive-created symlinks are recorded; any later entry whose parent is one
-  of those symlinks is rejected, blocking the classic
-  `symlink -> /etc; symlink/passwd` escape.
+- Archive-created symlinks are recorded, and every directory check consults
+  the symlink set for the target and all ancestors. A replacement invalidates
+  cached safe-directory state at and below that path, and symlink handling
+  drains in-flight async/worker writes before changing the path. This blocks
+  both the fresh and cached forms of `symlink -> /etc; symlink/passwd` as well
+  as archive-order races with earlier file writes.
 - Existing directory symlinks below a trust boundary are resolved and checked
-  against the canonical allowed roots.
-- `O_NOFOLLOW` / `O_EXCL` are used for file creation; existing symlinks are
-  unlinked rather than followed.
+  against the canonical allowed roots. Their metadata is never modified
+  through the symlink itself.
+- File creation uses `O_NOFOLLOW` / `O_EXCL`; replacing a pre-existing name
+  unlinks it first and creates a fresh inode, so restoring over a pre-existing
+  hardlink cannot truncate or rewrite an inode linked outside the roots.
+- Hardlink sources are revalidated when resolved: they must resolve inside the
+  allowed roots, must be regular files (not symlinks), and the created name's
+  `(dev, ino)` must still match the validated source. Hardlinks never replace
+  directories.
+- Directory metadata is applied with `fchmod`/`futimens` on a descriptor
+  opened with `O_DIRECTORY|O_NOFOLLOW`; metadata is never applied by path
+  after a symlink replacement.
 - Absolute paths, `..` paths and Windows drive/UNC paths are accepted only when
-  the resolved target is inside an allowed root.
+  the resolved target is inside an allowed root. On Windows, trailing
+  dot/space components, alternate-data-stream colons, device paths and
+  reserved device names (`CON`, `NUL`, `COM1`, …) are rejected before lexical
+  resolution.
+- Save glob expansion does not recurse through symlinked directories; a
+  symlink is archived as a symlink. File reads on save open with `O_NOFOLLOW`
+  (small files via descriptor reads and large files via a no-follow stream).
 - Device nodes, FIFOs and sockets are skipped.
+- **Residual TOCTOU:** the portable Node filesystem API is path-based, so a
+  concurrent process running as the same user can still swap a parent
+  component between validation and an individual syscall. The extractor
+  closes all deterministic archive-local races and narrows check/use windows,
+  but it assumes a trusted runner without an untrusted concurrent process
+  sharing the workspace. A future native dirfd/`openat2` backend could remove
+  the remaining external race without changing the policy above.
 
 ## Concurrency and memory
 
 - Save uses a thresholded strategy. If the root has fewer than
   `FAST_CACHE_PARALLEL_MIN_CHILDREN` (default 64) top-level entries, it uses
-  one pass with synchronous small-file reads on Linux, `fs/promises` `readFile`
-  read-ahead on macOS (`FAST_CACHE_BUN_READ=1` opts into `Bun.file`) and
-  `Bun.file` read-ahead on Windows unless `FAST_CACHE_BUN_READ=0`. Above the
-  threshold, top-level children are split into contiguous groups; child
+  one pass with synchronous small-file reads on Linux and descriptor read-ahead
+  elsewhere; all file opens use `O_NOFOLLOW` so a swapped final symlink is not
+  followed. Above the threshold, top-level children are split into contiguous groups; child
   processes write independently compressed zstd frames and report
   multiply-linked paths in a sidecar. The parent emits one links frame for
   those inodes before the tail. `FAST_CACHE_PARALLEL_SAVE=0` disables fragment
@@ -300,17 +325,22 @@ are low-risk to skip, but their saving is small compared with open/write/close.
   and native pointers are not narrowed. The adopted lean pool
   caps pending jobs at 1024 and payload at 64 MiB; the per-batch payload
   remains capped at 1 MiB. Failures are reported by batch index.
-  Directory modes and times are finalized synchronously, children first.
-  Repeated headers for the same resolved directory (including those emitted
-  after hardlinks) use the last mode and mtime in a single finalization pass.
-  Workers create files exclusively (`wx`). On Linux x64 Bun they use a small C
-  writer compiled in memory by Bun's bundled TCC: exclusive open, write loop,
-  `fchmod` only for special bits, `futimens` and close, with the JS
-  `writeFileSync` path as fallback. On macOS workers keep the descriptor open
-  for `futimesSync`; other platforms use `writeFileSync` by path and
-  `utimesSync`. Larger files use async handles and are flushed every 4 MiB. A
-  global 128 MiB budget applies backpressure to the decompressor.
-  `FAST_CACHE_WRITE_WORKERS` overrides the count.
+  Directory modes and times are finalized synchronously, children first, on
+  descriptors opened with `O_DIRECTORY|O_NOFOLLOW` (pre-existing symlink
+  targets are skipped). Repeated headers for the same resolved directory
+  (including those emitted after hardlinks) use the last mode and mtime in a
+  single finalization pass. Workers create files exclusively and unlink any
+  existing non-directory first, so they never truncate a pre-existing
+  hardlink. On Linux x64 Bun they use a small C writer compiled in memory by
+  Bun's bundled TCC: exclusive open with `O_NOFOLLOW`, write loop, `fchmod`
+  only for special bits, `futimens` and close, with the JS `writeFileSync`
+  path as fallback. Workers keep the descriptor open for `fchmod`/`futimens`
+  on every platform; no metadata call is made by path after close. Larger
+  files use async handles and are flushed every 4 MiB. A global 128 MiB budget
+  applies backpressure to the decompressor.
+  `FAST_CACHE_WRITE_WORKERS` overrides the count. Before creating or replacing
+  a symlink, the parser drains in-flight inline, async and worker file jobs so
+  archive order is preserved.
 - Linux: on GitHub-hosted runners no-atime marking is on by default
   (`FAST_CACHE_NOATIME=0` disables it, `1` forces it elsewhere) to reduce
   metadata updates when the next step reads many small files. After creating a new
@@ -341,9 +371,6 @@ are low-risk to skip, but their saving is small compared with open/write/close.
     walk on save and keeps the JS fallback.
   - `FAST_CACHE_NATIVE_ENCODE=0` keeps JS tar encoding on save even when the
     native walker is available.
-  - `FAST_CACHE_NATIVE_READERS=<n>` reads up to `n` small files concurrently in
-    native reader threads while the walk continues (0 keeps reads in JS; not
-    adopted, see the benchmark notes).
   - `FAST_CACHE_SYNC_EXTRACT_LIMIT=<bytes>` controls the small-file threshold
     for the write pool (256 KiB by default when workers are enabled).
   - `FAST_CACHE_NATIVE_WRITE=1` opts the macOS write workers into their native
@@ -354,7 +381,7 @@ are low-risk to skip, but their saving is small compared with open/write/close.
 ## Distribution
 
 `action.yml` uses a tiny CommonJS Node bootstrap (`dist/<mode>/index.js`, with
-a generated local `package.json` marking that wrapper directory as CommonJS).
+a tracked local `package.json` marking that wrapper directory as CommonJS).
 It prefers, in order:
 
 1. `bin/<platform>-<arch>/fast-cache` — standalone `bun build --compile` binary
@@ -367,11 +394,14 @@ from `PATH` without spawning a probe process. Save and restore have separate
 tree-shaken bundles so a save does not load the restore parser/download graph
 and vice versa; `dist/bun/index.js` and `dist/node/index.js` remain the full
 CLI bundles used by direct entry points, benchmarks and the native binary
-build.
+build. The bootstraps, per-mode bundles and `package.json` files under `dist/`
+are committed; CI rebuilds and rejects any diff under `dist/`.
 
 `bun run build` creates the bundles and bootstraps. `bun run build:native`
 adds a binary for the host; `bun run scripts/build.ts --native --all`
-cross-compiles Linux x64/arm64, macOS x64/arm64 and Windows x64.
+cross-compiles Linux x64/arm64, macOS x64/arm64 and Windows x64. `/bin/` is
+gitignored: release consumers get binaries from the GitHub Release assets (or
+build them locally), while a plain repository checkout falls back to `dist/`.
 
 On Bun 1.5-dev/main, `--aot` compiles the CLI ahead of time. The canary
 workflow uses it (`bun run build:native -- --aot`); on the local 50k-file test
@@ -381,16 +411,32 @@ faster. AOT is not enabled for the pinned 1.5.0 artifacts.
 ## Verification
 
 - `bun test`: unit, lifecycle, protocol (mock v2/v1 service), compatibility
-  with system tar, randomized round-trips, security.
+  with system tar, randomized round-trips, security and typecheck.
 - `bun run formal`: Z3 cache-version/padding proofs, Alloy symlink/dot-dot
-  counterexamples, TLA+ tar-parser and lifecycle model checking.
-- `.github/workflows/ci.yml`: typecheck, tests, build and startup smoke tests on
-  pushes and pull requests; the full L1/L2 benchmarks and 1M/3M extraction
-  matrices are `workflow_dispatch` only.
+  counterexamples, TLA+ tar-parser/lifecycle/ownership model checking. These
+  are bounded models of policy, not a proof of the Node filesystem calls; see
+  [formal/README.md](../formal/README.md) for scope.
+- `.github/workflows/ci.yml`: typecheck, tests, build freshness guard, smoke
+  tests of committed action entry points and binaries on pushes and pull
+  requests; the L1/L2 benchmarks and 1M/3M extraction matrices are
+  `workflow_dispatch` only.
 - `.github/workflows/e2e-cache.yml`: real cache service, both directions,
-  upstream `actions/cache` ↔ this action, on Ubuntu and macOS.
-- `.github/workflows/benchmark.yml`: real GitHub-hosted runners, 300k files,
-  on demand.
+  upstream `actions/cache` ↔ this action on Ubuntu, macOS and Windows, plus
+  package/block/large-upload round trips. It runs on push to `main` and
+  on-demand; it is not triggered on pull requests.
+- `.github/workflows/canary.yml`: same bidirectional real-service check on Bun
+  canary.
+- `.github/workflows/benchmark.yml`: real GitHub-hosted runners, 300k Linux /
+  100k macOS fixtures, on demand; see [bench/README.md](../bench/README.md).
+- `.github/workflows/release.yml`: tag-triggered release gate (tag/version
+  check, typecheck, tests, formal, build freshness, all-platform binaries,
+  checksums and assets). See [docs/release.md](release.md).
+
+Rejected experiments (native streaming extractor, native reader threads,
+native in-process save compression E1, native HTTP client, download-only
+mode, E1C spool scheduling and benchmark sweep workflows) are kept on
+`experiment/unadopted-pre-beta` and `e1c-spool-scheduling`, not in the release
+path.
 
 ## Known limitations
 
@@ -398,8 +444,9 @@ faster. AOT is not enabled for the pinned 1.5.0 artifacts.
 - Linux, macOS and Windows are validated against the real cache service in
   both directions (upstream save → this restore, this save → upstream restore).
 - On Linux x64 and arm64 Bun hosts, save's directory walk and plain/PAX tar
-  encoding are native; compression uses the external zstd child (E1 in-process
-  compression remains opt-in). Real-service arm64 saves of large Go module
+  encoding are native; compression uses the external zstd child (the rejected
+  E1 in-process compression is on `experiment/unadopted-pre-beta`).
+  Real-service arm64 saves of large Go module
   caches are often upload-bound: the shared cache-service request path plus
   upload bandwidth dominate wall time once the native producer and zstd are
   overlapped. Extraction uses parallel workers and a smaller archive, but raw

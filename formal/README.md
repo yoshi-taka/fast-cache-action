@@ -7,7 +7,7 @@ answer different questions from the unit/integration suite.
 |---|---|---|---|
 | Z3 | `z3/version.smt2` | Is the cache-version component sequence identical to upstream for every path list, compression method and platform? | A one-component difference is a silent cache miss. The model also shows the Windows `windows-only` component is observable. |
 | Z3 | `z3/tar_padding.smt2` | Is tar padding in `[0, 511]` and block aligned? Does a `size % 512` bug get detected? | Off-by-one padding would turn data into a header. |
-| Alloy | `alloy/path_safety.als` | Can an archive-created symlink be used as a parent to write outside an allowed root? Does a lexical prefix check alone stop `..`? | This is the archive-extraction threat model. |
+| Alloy | `alloy/path_safety.als` | Can an archive-created symlink be used as a parent to write outside an allowed root? Does a lexical prefix check alone stop `..`? | Bounded model of the lexical/symlink-ancestor policy; it does not model pre-existing symlinks, hardlinks, cache invalidation, metadata writes or TOCTOU. |
 | TLA+ | `tla/TarParser.tla` | Does the parser consume header/data/padding exactly once and never start a header mid-entry? | Streaming state machines are where truncation and desync bugs live. |
 | TLA+ | `tla/CacheLifecycle.tla` | Are `CACHE_KEY`, `cache-hit`, save-on-exact-hit, lookup-only and fail-on-cache-miss invariants preserved? | These are the observable `actions/cache` lifecycle semantics. |
 | TLA+ | `tla/ExtractLinks.tla` | Can a hardlink source resolve through a symlink to an inode outside the allowed roots? The unsafe config checks only when the entry is parsed; the safe one rechecks at link time and still allows inside links. | Tar hardlinks are created at the end, after every symlink entry. |
@@ -41,9 +41,13 @@ OpenJDK plus `z3` on `PATH`.
 - `ExtractLinks` abstracts two hardlink sources `s/f` through one component
   that can be a real directory or a symlink pointing inside or outside.
   `ExtractLinksUnsafe` is expected to violate `Contained` (TLC reports it),
-  while `ExtractLinksSafe` must not. It models the policy, not the filesystem:
-  `realpath` failures and races are handled in the extractor, with regression
-  tests in `test/security.test.ts`.
+  while `ExtractLinksSafe` must not. It models the hardlink-source policy, not
+  the filesystem. The extractor additionally requires a regular-file source
+  (rejecting symlink/hardlink-relocation tricks), verifies `(dev, ino)` after
+  linking, and has executable regressions in `test/security.test.ts`.
+  Concurrent path-component swaps during path-based Node syscalls remain a
+  documented trusted-runner limitation (§Security in
+  `docs/architecture.md`); the model does not prove their absence.
 - `RangeWindow` models at most four blocks and a window of two. It checks
   delivery order, version consistency and fail-closed behavior, not HTTP
   retries or timeouts, which are covered by `test/ranges.test.ts`.
@@ -53,7 +57,7 @@ OpenJDK plus `z3` on `PATH`.
 | Model | Code |
 |---|---|
 | `NoReuse` | `release_segment` returns a segment only when its refcount reaches zero; parser and batch each hold a reference. |
-| `DependentOrder` | `order_enter`/`order_leave` around batched writes, `order_drain` before symlink creation and on repeated paths, and hardlink resolution after every writer joins. |
+| `DependentOrder` | `order_enter`/`order_leave` around batched writes, `order_drain` before symlink creation and on repeated paths, and hardlink resolution after every writer joins. The production JS extractor implements the equivalent drain in `reader.ts` (`drainPendingFiles` before symlink replacement, hardlinks resolved after writers). |
 | `Finished` | Directory metadata is applied last-wins after the join, mirroring the sequential archive semantics. |
 | Deadlock check | The bounded batch ring plus the segment pool is exactly the backpressure the model exercises. |
 
@@ -83,3 +87,10 @@ OpenJDK plus `z3` on `PATH`.
 - The drain wait could miss a `drain` event emitted before the listener was
   attached. Exposed by the worker-thread write pool; fixed by checking
   `writableNeedDrain` at attach time and after the current turn.
+- Security regressions were found by direct executable tests rather than the
+  bounded models: a cached inside symlink replaced by an archive symlink could
+  bypass `symlinkParents`; directory metadata followed a replaced symlink;
+  pre-existing hardlinks were truncated in place; and hardlink sources that
+  were symlinks could relocate on creation. These now have deterministic
+  regression tests in `test/security.test.ts`; external concurrent TOCTOU
+  remains a documented limitation of path-based Node syscalls.

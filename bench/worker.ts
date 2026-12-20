@@ -63,16 +63,13 @@ async function saveOurs(workspace: string, archive: string, method: CompressionM
     const roots = (await resolvePaths([rootName], workspace)).roots;
     metrics.start("save.pack");
     const options = { workspace, roots };
-    const nativeCompress = process.env["FAST_CACHE_NATIVE_COMPRESS"] === "1";
     const framed = createFramedArchiveStream(options, method);
-    const source = framed ?? (nativeCompress
-        ? createArchiveStream({ ...options, compress: true })
-        : compressIterable(
-              createArchiveStream(options),
-              method,
-              bytes => metrics.addBytes("archive.uncompressed", bytes),
-              createSaveCompressor
-          ));
+    const source = framed ?? compressIterable(
+        createArchiveStream(options),
+        method,
+        bytes => metrics.addBytes("archive.uncompressed", bytes),
+        createSaveCompressor
+    );
     metrics.start("save.write");
     try {
         const size = await writeAll(source, archive);
@@ -144,7 +141,7 @@ function measureJsWalk(roots: string[]): WalkSample {
 }
 
 /** Walker + record decode, counting children like measureJsWalk. */
-function measureNativeWalk(native: NativeWalker, roots: string[], readers = 0): WalkSample {
+function measureNativeWalk(native: NativeWalker, roots: string[]): WalkSample {
     const buffer = Buffer.allocUnsafe(256 * 1024);
     let entries = 0;
     let bytes = 0;
@@ -153,7 +150,7 @@ function measureNativeWalk(native: NativeWalker, roots: string[], readers = 0): 
     const parts: Record<string, number> = {};
     const start = performance.now();
     for (const root of roots) {
-        const handle = native.symbols.walkOpen(root, true, readers);
+        const handle = native.symbols.walkOpen(root, true);
         if (handle < 0) {
             throw new Error(`native walk cannot open ${root} (${handle})`);
         }
@@ -215,8 +212,7 @@ async function walkNative(workspace: string): Promise<void> {
         throw new Error("native walker unavailable");
     }
     const roots = (await resolvePaths([arg("root", "tree")], workspace)).roots.sort();
-    const readers = parseInt(process.env["FAST_CACHE_NATIVE_READERS"] ?? "0", 10);
-    publishWalk("nativeWalk", measureNativeWalk(native, roots, readers));
+    publishWalk("nativeWalk", measureNativeWalk(native, roots));
 }
 
 /** Alternating JS/native walk samples in one process, medians in `walkAb`. */
@@ -227,19 +223,18 @@ async function walkAb(workspace: string): Promise<void> {
     }
     const roots = (await resolvePaths([arg("root", "tree")], workspace)).roots.sort();
     const rounds = parseInt(arg("rounds", "5"), 10);
-    const readerCounts = [0];
     // Warm every path before the alternating samples.
     measureJsWalk(roots);
-    for (const readers of readerCounts) measureNativeWalk(native, roots, readers);
+    measureNativeWalk(native, roots);
     const js: WalkSample[] = [];
-    const nativeSamples = new Map<number, WalkSample[]>(readerCounts.map(readers => [readers, []]));
-    const order: Array<"js" | number> = ["js", ...readerCounts];
+    const nativeSamples: WalkSample[] = [];
+    const order: Array<"js" | "native"> = ["js", "native"];
     for (let round = 0; round < rounds; round++) {
         for (const item of round % 2 === 0 ? order : [...order].reverse()) {
             if (item === "js") {
                 js.push(measureJsWalk(roots));
             } else {
-                nativeSamples.get(item)!.push(measureNativeWalk(native, roots, item));
+                nativeSamples.push(measureNativeWalk(native, roots));
             }
         }
     }
@@ -259,7 +254,7 @@ async function walkAb(workspace: string): Promise<void> {
     metrics.setMeta("walkAb", {
         rounds,
         js: summarize(js),
-        native: readerCounts.map(readers => ({ readers, ...summarize(nativeSamples.get(readers)!) }))
+        native: summarize(nativeSamples)
     });
 }
 
@@ -310,11 +305,7 @@ async function readOnly(workspace: string): Promise<void> {
 async function tarOnly(workspace: string, archive: string, writeFile: boolean): Promise<void> {
     const roots = (await resolvePaths([arg("root", "tree")], workspace)).roots;
     metrics.start("save.pack");
-    const options = {
-        workspace,
-        roots,
-        compress: process.env["FAST_CACHE_NATIVE_COMPRESS"] === "1"
-    };
+    const options = { workspace, roots };
     let bytes = 0;
     if (!writeFile) {
         // Pure walk + encode: no output write, which the production pipeline

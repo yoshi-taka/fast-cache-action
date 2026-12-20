@@ -292,7 +292,7 @@ async function main(): Promise<void> {
         await removeTree(oursOut);
         await mkdir(oursOut, { recursive: true });
         for (const [label, walkEnv] of walkVariants(run, "save-ours")) {
-            const tag = `${walkEnv["FAST_CACHE_NATIVE_WALK"]}-${walkEnv["FAST_CACHE_NATIVE_READERS"]}`;
+            const tag = `${walkEnv["FAST_CACHE_NATIVE_WALK"]}-${walkEnv["FAST_CACHE_NATIVE_ENCODE"]}`;
             const oursMetrics = path.join(workdir, `ours-save-${tag}-${run}.jsonl`);
             await writeFile(oursMetrics, "");
             const oursSave = await runCommand(
@@ -317,7 +317,7 @@ async function main(): Promise<void> {
             await record(await collect(label, oursSave, oursArchive));
         }
         for (const [label, walkEnv] of walkVariants(run, "tar-only (walk+encode)")) {
-            const tag = `${walkEnv["FAST_CACHE_NATIVE_WALK"]}-${walkEnv["FAST_CACHE_NATIVE_READERS"]}`;
+            const tag = `${walkEnv["FAST_CACHE_NATIVE_WALK"]}-${walkEnv["FAST_CACHE_NATIVE_ENCODE"]}`;
             const tarOnlyMetrics = path.join(workdir, `tar-only-${tag}-${run}.jsonl`);
             await writeFile(tarOnlyMetrics, "");
             const tarOnly = await runCommand(

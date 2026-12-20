@@ -158,11 +158,6 @@ async function* generateFramedArchive(
     const tmp = mkdtempSync(path.join(tmpdir(), "fast-cache-frame-"));
     const script = process.env["FAST_CACHE_FRAGMENT_SCRIPT"] || "";
     const prefix = script ? [script, "--write-fragment"] : ["--write-fragment"];
-    // E1: compress inside each fragment's walker and keep the parent as the
-    // frame assembler. The zstd worker count is inherited so inter-frame and
-    // intra-frame parallelism can be compared; fragment workers otherwise
-    // force it to 0 so N children do not each spawn N threads.
-    const nativeFragments = process.env["FAST_CACHE_NATIVE_COMPRESS"] === "1";
     interface FragmentItem {
         index: number;
         group: string[];
@@ -190,7 +185,6 @@ async function* generateFramedArchive(
 
     const totalStats = emptyStats();
     const linkedPaths: string[] = [];
-    let zstdMemory = 0;
     let workerCpuMs = 0;
     // Compressed bytes that a finished fragment has written to its spool file
     // while an earlier fragment is still running or uploading. This is the
@@ -271,8 +265,8 @@ async function* generateFramedArchive(
                 {
                     env: {
                         ...process.env,
-                        FAST_CACHE_FRAGMENT_COMPRESSION: nativeFragments ? "native" : "zstd",
-                        ...(nativeFragments ? {} : { FAST_CACHE_ZSTD_WORKERS: "0" }),
+                        FAST_CACHE_FRAGMENT_COMPRESSION: "zstd",
+                        FAST_CACHE_ZSTD_WORKERS: "0",
                         FAST_CACHE_DEFERRED_HARDLINKS: item.sidecar
                     },
                     stdio: ["ignore", "ignore", "pipe"]
@@ -336,7 +330,6 @@ async function* generateFramedArchive(
             }
             const sidecar = readFragmentSidecar(item.sidecar);
             addStats(totalStats, sidecar.stats);
-            zstdMemory += sidecar.zstdMemory ?? 0;
             workerCpuMs += (sidecar.cpuUserMs ?? 0) + (sidecar.cpuSystemMs ?? 0);
             for (const file of sidecar.linkedPaths) linkedPaths.push(file);
 
@@ -392,7 +385,6 @@ async function* generateFramedArchive(
         metrics.setMeta("frameConcurrencyMax", maxRunning);
         metrics.setMeta("deferredHardlinks", totalStats.hardlinks);
         metrics.setMeta("framedArchive", true);
-        metrics.setMeta("frameZstdMemory", zstdMemory);
         metrics.setMeta("frameWorkerCpuMs", workerCpuMs);
         metrics.setMeta("frameOrderWaitMaxBytes", maxWaitingBytes);
         // Order-wait attribution: all fragment output is spooled to disk by the

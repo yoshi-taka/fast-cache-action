@@ -7,7 +7,7 @@ extern int fchmod(int, unsigned);
 extern int close(int);
 extern int *__errno_location(void);
 
-enum { WRONLY = 1, CREAT = 64, EXCL = 128, CLOEXEC = 524288, INTERRUPTED = 4 };
+enum { WRONLY = 1, CREAT = 64, EXCL = 128, CLOEXEC = 524288, NOFOLLOW = 0x20000, INTERRUPTED = 4 };
 
 // Batch layout, little-endian, mirrored by writePool.ts:
 //   u32 count, u32 dataOffset, u32 resultOffset, u32 reserved
@@ -40,7 +40,7 @@ static unsigned load32(const char *p) {
 // Return 1 to use the normal existing-path/error handling. Once created,
 // never retry via the path: report errors on this descriptor to the caller.
 static int writeNew(const char *name, const char *data, int len, int mode, double stamp) {
-    int fd = open(name, WRONLY | CREAT | EXCL | CLOEXEC, mode);
+    int fd = open(name, WRONLY | CREAT | EXCL | CLOEXEC | NOFOLLOW, mode);
     if (fd < 0) return 1;
     int error = 0;
     while (len) {

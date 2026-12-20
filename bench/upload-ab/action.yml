@@ -1,9 +1,0 @@
-name: Upload A/B
-description: Sweep upload block size and concurrency against the real cache service.
-inputs:
-  path:
-    description: Directory to save and restore.
-    required: true
-runs:
-  using: node24
-  main: upload-ab.cjs

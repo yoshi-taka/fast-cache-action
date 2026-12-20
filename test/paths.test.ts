@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 
 import { allowedRootsForPatterns, resolvePaths } from "../src/archive/paths";
@@ -95,6 +95,18 @@ test("allowed roots use the literal prefix before the glob", async () => {
     const roots = allowedRootsForPatterns(["tree/**/*.js", "!tree/b.js"], root);
     expect(roots).toContain(path.join(root, "tree"));
     expect(roots).toContain(root);
+});
+
+test("globs archive a symlink but do not traverse it outside the root", async () => {
+    const root = await fixture();
+    const outside = await tempDir();
+    dirs.push(outside);
+    await writeFile(path.join(outside, "secret.txt"), "secret");
+    await symlink(outside, path.join(root, "tree", "link"));
+    const result = await resolvePaths(["tree/**"], root);
+    const names = relative(root, result.roots);
+    expect(names).toContain("tree/link");
+    expect(names.some(name => name.startsWith("tree/link/"))).toBe(false);
 });
 
 test("duplicate patterns are deduplicated", async () => {

@@ -1,5 +1,14 @@
 # Benchmarks
 
+> Historical experiment harnesses and prototypes (native stream/extract/http
+> prototypes, E1 matrix/final A/B, upload-copy A/B, walk A/B, io_uring
+> microbenchmarks and macOS restore diagnostics) are preserved on
+> `experiment/unadopted-pre-beta`; they are not part of the release branch.
+> The reproducible tools kept here are the production benchmark
+> (`bench/run.ts`, `bench/worker.ts`, `bench/gen-fixture.ts`), the L1 parser
+> and L2 extraction comparisons, the race harness (`bench/race`) and the RSS
+> sampler. Historical measurements below remain for context.
+
 The benchmark compares this implementation with the archive pipeline used by
 `actions/cache` on Linux: GNU/BSD tar `--posix` piped through zstd/unzstd.
 `bench/race` additionally compares the save and restore entry points against
@@ -20,7 +29,7 @@ plus `tar-only` and `save-ours` for each variant. `FAST_CACHE_NATIVE_WALK=0`
 disables the native walk; `1` forces the portable branch on non-Linux hosts.
 `FAST_CACHE_NATIVE_ENCODE=0` keeps JS tar encoding.
 
-### Native readers (not adopted)
+### Native readers (not adopted; removed from release path, branch `experiment/unadopted-pre-beta`)
 
 [Run 50299974802](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50299974802)
 on the 300k fixture (AMD EPYC 7763, 4 vCPU) compared JS reads, the native
@@ -285,8 +294,9 @@ sub-20% conditions and split work by platform:
   in one round read the same tree). The fallback now follows the platform read
   policy for both the main stream and fragment children. Tiny macOS trees
   (at most 1024 entries after a bounded scan) keep the synchronous slab path so
-  promise setup cannot dominate a 2 MiB save. `fs/promises` `readFile` is the
-  macOS default (`FAST_CACHE_BUN_READ=1` restores `Bun.file`). macOS saves also
+  promise setup cannot dominate a 2 MiB save. Descriptor read-ahead is used
+  on macOS and elsewhere in the release path (the historical `Bun.file` toggle
+  was removed). macOS saves also
   use zstd level 5, which stayed hidden behind source reads or upload while
   reducing archive bytes; level 5 on arm64 Linux slowed save wall time by
   about 15%, so Linux remains at level 3.
@@ -751,14 +761,18 @@ unchanged.
 
 ### Native compression in framed saves (E1)
 
-`FAST_CACHE_NATIVE_COMPRESS=1` moves zstd into the native encoder. When
+> Historical experiment; E1 code is removed from the release path and kept on
+> `experiment/unadopted-pre-beta`.
+
+`FAST_CACHE_NATIVE_COMPRESS=1` moved zstd into the native encoder. When
 parallel save applies, each fragment child now compresses its own tar frame
 natively (`FAST_CACHE_FRAGMENT_COMPRESSION=native`) and the parent only writes
 the skippable headers and bodies in archive order. Restore is unchanged: every
 frame stays an independent zstd stream, and a fragment holding several walker
 handles is just concatenated frames.
 
-`bun bench/e1-matrix.ts --tree <dir> --workdir <dir> [--configs D,H,J]` runs
+The historical E1 matrix harness (`bench/e1-matrix.ts`, moved to
+`experiment/unadopted-pre-beta`) ran with:
 the matrix through the production save path against a local v2 server that
 spools uploaded blocks to disk, samples the process tree with
 `bench/rss-tree.ts` (RSS and CPU), then restores each archive, times the
@@ -910,8 +924,8 @@ stays opt-in and is not the default. PAX-D1 itself still beats `actions/cache`
 by 45% on save and 49% on restore on these caches. The 150 MiB memory target
 was not reached by any E1 configuration.
 
-`.github/workflows/e1-final.yml` repeats this comparison through
-`workflow_dispatch`; `bench/final-ab` contains the harness and summary script.
+The historical `e1-final` workflow and `bench/final-ab` harness are also
+preserved on `experiment/unadopted-pre-beta`; they are not release gates.
 
 ## Local Intel restore experiment on Linux
 
@@ -1309,7 +1323,9 @@ on all eight VMs for both consumers by median within-VM reductions of
 11.47% for Go and 3.37% for npm (restore alone: 21.39% and 14.78%).
 Against Fast Cache Action's single GET, the same end-to-end reductions were
 1.91% (6/8 faster) and 1.95% (7/8 faster), at a median additional sampled
-peak RSS of 42.18 and 28.57 MiB. Keep parallel downloads opt-in. All 128
+peak RSS of 42.18 and 28.57 MiB. This was a historical experiment; the
+production default later adopted bounded/adaptive ranged downloads on hosted
+runners (see README). All 128
 Go builds recompiled zero packages, all 128 offline installs succeeded,
 and all 192 local restores matched their requested concurrency and
 reported the expected compressed byte count.
@@ -1575,7 +1591,9 @@ hardware utilization figure.
 These are medians of paired percentage changes, one pair per VM.
 Checking modes skipped 15,260 chmod calls but added lookups. Coalescing
 reduced median batch count from 2,570 to 2,301. Neither yielded a
-reliable end-to-end win. Keep `FAST_CACHE_NOATIME=1` opt-in for heavy
+reliable end-to-end win. This historical note predates the release default;
+`FAST_CACHE_NOATIME` is now on for GitHub-hosted Linux runners and can be
+disabled with `FAST_CACHE_NOATIME=0`. Keep heavy
 scans. The AWS baseline spent 4,529 ms waiting for body data; its
 single-host variant timings were too variable to generalize.
 
@@ -1963,8 +1981,8 @@ results. The 30k manifests matched, including links, modes and mtimes.
 
 The hosted `ubuntu-latest` VM reports kernel 7.0, `kernel.io_uring_disabled=0`,
 no seccomp, and both `io_uring_setup` and `openat2` succeed. We measured 300k
-files of 300 bytes (15k directories) with `bench/io-bench.c` and
-`bench/io-sync.ts`.
+files of 300 bytes (15k directories) with the historical `bench/io-bench.c`
+and `bench/io-sync.ts` (now on `experiment/unadopted-pre-beta`).
 
 Thread scaling (median of 3):
 
@@ -2035,12 +2053,9 @@ parsing/validation and JS overhead, not the number of syscalls.
 Reproduce on Linux (needs `liburing-dev` and `gcc`):
 
 ```sh
-gcc -O2 -pthread -o /tmp/io-bench bench/io-bench.c -luring
-bun bench/io-sync.ts --files 300000 --workers 2 --dir /tmp/io-tree
-bun bench/io-sync.ts --files 300000 --workers 2 --phased --dir /tmp/io-tree
-/tmp/io-bench --mode sync --threads 2 --files 300000 --dir /tmp/io-tree
-/tmp/io-bench --mode sync-phased --threads 2 --files 300000 --dir /tmp/io-tree
-/tmp/io-bench --mode uring --threads 2 --files 300000 --dir /tmp/io-tree
+# Historical commands; sources live on experiment/unadopted-pre-beta:
+# gcc -O2 -pthread -o /tmp/io-bench bench/io-bench.c -luring
+# bun bench/io-sync.ts --files 300000 --workers 2 --dir /tmp/io-tree
 ```
 
 ## Interpretation
@@ -2310,17 +2325,42 @@ performance margin while eliminating all speculative connections.
 
 ## Reproducing on a runner
 
-Use the `Benchmark` workflow (`workflow_dispatch`). Inputs:
+Local production comparison (no cache service credentials needed):
+
+```sh
+bun install --frozen-lockfile
+bun run bench:fixture --files 300000 --out /tmp/fast-cache-bench
+bun run bench -- --workdir /tmp/fast-cache-bench --files 300000 --runs 3 --strict
+# L1 parser and L2 extraction comparisons (Linux/macOS with tar/zstd):
+bun run bench:parse -- --tree /tmp/fast-cache-bench/fixture/tree --runs 5
+bun run bench:l2 -- --tree /tmp/fast-cache-bench/fixture/tree --out /tmp/fast-cache-l2 --runs 2
+```
+
+On GitHub-hosted runners use the `Benchmark` workflow
+(`workflow_dispatch`, `.github/workflows/benchmark.yml`). Inputs:
 
 - `files`: fixture size (default 300000 Linux, 100000 macOS)
 - `runs`: measured runs (default 3)
 - `sync_read`: `auto` (Linux sync, macOS/Windows read-ahead), `0`, `1`
 - `sync_limit`: `auto` uses the production small-file threshold; `0` selects
-  async-only extraction (the previous workflow default)
-- `tune_dirty`: `1` raises dirty writeback for the experiment (shown to be slower)
-- `nodiscard`: `1` remounts `/` without discard (does not affect writes)
+  async-only extraction
+- `write_workers`: extraction workers (`auto`, `0`, `2`, `4`)
+- `gc_every`: full-GC interval during extraction (`0` disables)
+- `extract_concurrency`: async extraction concurrency (default 64)
+- `parallel_save`: parallel save fragments (`auto` or `0`)
+- `tune_dirty`: `1` raises dirty writeback on a disposable runner (slower in
+  the historical experiment; default 0)
+- `nodiscard`: `1` remounts `/` without discard on a disposable runner
+  (default 0)
 
-Artifacts contain the full `results.json`.
+Artifacts contain `results.json` and the host fingerprint. Real-service
+bidirectional compatibility is verified separately by
+`.github/workflows/e2e-cache.yml` and the canary workflow: they pin upstream
+`actions/cache` v6.1.0, use separate save/restore jobs so the cache entry can
+settle, run on Linux/macOS/Windows, and verify tree contents and cache-hit
+outputs. They need access to the GitHub Actions cache service (repository
+token, branch/tag ref, and cache quota) and are runnable with
+`gh workflow run e2e-cache.yml --ref <branch>`.
 
 GitHub-hosted runner I/O varies noticeably between runs (typically ±20–30%
 for 300k-file extraction). The tables above are medians; compare the

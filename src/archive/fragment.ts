@@ -7,12 +7,7 @@
  */
 import { createWriteStream, writeFileSync } from "node:fs";
 
-import {
-    createSingleTarStream,
-    nativeCompressionEnabled,
-    type TarCreateOptions,
-    type TarCreateStats
-} from "./writer";
+import { createSingleTarStream, type TarCreateOptions, type TarCreateStats } from "./writer";
 import { compressIterable } from "./compression";
 import { CompressionMethod } from "../constants";
 
@@ -27,35 +22,23 @@ export async function writeFragment(
     const sidecar = process.env["FAST_CACHE_DEFERRED_HARDLINKS"];
     const linkedPaths: string[] = [];
     let stats: TarCreateStats | undefined;
-    let zstdMemory = 0;
     const options: TarCreateOptions = {
         workspace,
         roots,
         disjointRoots: true,
         deferLinkedPath: sidecar ? file => linkedPaths.push(file) : undefined,
         emitEnd: false,
-        onStats: value => { stats = value; },
-        onNativeCounters: counters => {
-            // Handles run one at a time in this child, so the peak is the live
-            // context; the parent sums it across fragments.
-            zstdMemory = Math.max(zstdMemory, counters["zstdMemoryPeak"] ?? counters["zstdMemory"] ?? 0);
-        }
+        onStats: value => { stats = value; }
     };
     const compression = process.env["FAST_CACHE_FRAGMENT_COMPRESSION"];
-    // E1 inside the fragment: the child walker compresses its own tar frame,
-    // so the parent only concatenates skippable headers and bodies. Fall back
-    // to the JS compressor when native compression is not usable here.
-    const nativeCompress =
-        compression === "native" && nativeCompressionEnabled(options);
-    const source = createSingleTarStream({ ...options, compress: nativeCompress });
-    const outputChunks = nativeCompress
-        ? source
-        : compression === "zstd" || compression === "gzip"
-          ? compressIterable(
-                source,
-                compression === "gzip" ? CompressionMethod.Gzip : CompressionMethod.ZstdWithoutLong
-            )
-          : source;
+    const source = createSingleTarStream(options);
+    const outputChunks =
+        compression === "zstd" || compression === "gzip"
+            ? compressIterable(
+                  source,
+                  compression === "gzip" ? CompressionMethod.Gzip : CompressionMethod.ZstdWithoutLong
+              )
+            : source;
     try {
         for await (const chunk of outputChunks) {
             // Every source yields an exclusive chunk here; the file stream can
@@ -78,8 +61,6 @@ export async function writeFragment(
             sidecar,
             JSON.stringify({
                 linkedPaths,
-                zstdMemory,
-                nativeCompress,
                 cpuUserMs: cpu.user / 1000,
                 cpuSystemMs: cpu.system / 1000,
                 wallMs: performance.now() - started,

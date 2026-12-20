@@ -17,7 +17,7 @@ import {
 import type { Stats } from "node:fs";
 import { spawn } from "node:child_process";
 import { cpus, tmpdir } from "node:os";
-import { readFile } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import * as path from "node:path";
 
 import * as metrics from "../metrics";
@@ -39,12 +39,7 @@ export interface TarCreateOptions {
     /** Collect multiply-linked files for the parent's final frame. */
     deferLinkedPath?: (absolute: string) => void;
     linkedFilesOnly?: boolean;
-    /**
-     * E1: compress inside the native encoder instead of the JS compressor.
-     * The stream then yields zstd bytes, not tar. Only valid on the single
-     * iterative path; `createArchiveStream` selects it.
-     */
-    compress?: boolean;
+
     /**
      * Emit a directory header again whenever a file's parent changes. Deferred
      * trailers create files after the directory metadata has already been
@@ -52,11 +47,6 @@ export interface TarCreateOptions {
      * is still pending, so the parent must be announced before its files.
      */
     reemitParentDirs?: boolean;
-    /**
-     * Internal: native counter totals after the walk (benchmarks read zstd
-     * context memory from here). Only called when the native walker ran.
-     */
-    onNativeCounters?: (counters: Record<string, number>) => void;
 }
 
 export interface TarCreateStats {
@@ -185,8 +175,6 @@ interface WalkEntryInfo {
     ino: number;
     dev: number;
     linkname?: string;
-    /** File contents supplied by the native reader pool. */
-    data?: Uint8Array;
 }
 
 const ERRNO_NAMES: Record<number, string> = process.platform === "darwin"
@@ -203,14 +191,40 @@ function walkError(code: number, target: string): NodeJS.ErrnoException {
     return error;
 }
 
-/** Prefer Bun's native file stream; fall back to node:fs on the Node bundle. */
-function fileStream(absolute: string): AsyncIterable<Uint8Array> & { destroy?: () => void } {
-    if (typeof Bun !== "undefined") {
-        return Bun.file(absolute).stream() as unknown as AsyncIterable<Uint8Array> & {
-            destroy?: () => void;
-        };
+const READ_NOFOLLOW = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+
+/** Read a small file without following a final symlink swapped after lstat. */
+function readFileNoFollowSync(target: string): Buffer {
+    const fd = openSync(target, READ_NOFOLLOW);
+    try {
+        return readFileSync(fd);
+    } finally {
+        closeSync(fd);
     }
-    return createReadStream(absolute, { highWaterMark: 256 * 1024 });
+}
+
+async function readFileNoFollow(target: string): Promise<Uint8Array> {
+    const handle = await open(target, READ_NOFOLLOW);
+    try {
+        return new Uint8Array(await handle.readFile());
+    } finally {
+        await handle.close();
+    }
+}
+
+/** Stream a file with O_NOFOLLOW at open time; never follow a final symlink. */
+function fileStream(absolute: string): AsyncIterable<Uint8Array> & { destroy?: () => void } {
+    const fd = openSync(absolute, READ_NOFOLLOW);
+    try {
+        return createReadStream(absolute, {
+            fd,
+            autoClose: true,
+            highWaterMark: 256 * 1024
+        });
+    } catch (err) {
+        closeSync(fd);
+        throw err;
+    }
 }
 
 /**
@@ -300,10 +314,10 @@ function isSmallTree(roots: string[], limit: number): boolean {
  * Single-root archive stream that respects the platform read policy: async
  * read-ahead on macOS/Windows (or FAST_CACHE_SYNC_READ=0), slab reads on
  * Linux. On macOS, tiny trees skip promise allocation and use the synchronous
- * iterative path. Native E1 compression only exists on the iterative path.
+ * iterative path.
  */
 export function createSingleTarStream(options: TarCreateOptions): AsyncGenerator<Uint8Array> {
-    if (options.compress === true || options.linkedFilesOnly || options.reemitParentDirs) {
+    if (options.linkedFilesOnly || options.reemitParentDirs) {
         return createIterativeTarStream(options);
     }
     if (
@@ -331,30 +345,6 @@ function encodeEligible(options: TarCreateOptions): boolean {
         // Overlapping roots rely on JS name deduplication.
         (options.roots.length === 1 || options.disjointRoots === true)
     );
-}
-
-/**
- * E1 can compress more than one root when each root is an independent
- * fragment: every walker handle owns one zstd frame and the frames are
- * concatenated, which decodes as one stream. The end-of-archive blocks must
- * then be written once by the parent, not by every handle.
- */
-function compressRootsEligible(options: TarCreateOptions): boolean {
-    return options.roots.length === 1 ||
-        (options.disjointRoots === true && options.emitEnd === false);
-}
-
-/**
- * E1: native compression is opt-in and only usable when the native encoder
- * is eligible and libzstd can be loaded. save.ts asks this before deciding
- * whether to run its own compressor.
- */
-export function nativeCompressionEnabled(options: TarCreateOptions): boolean {
-    if (process.env["FAST_CACHE_NATIVE_COMPRESS"] !== "1") return false;
-    if (!compressRootsEligible(options)) return false;
-    if (!encodeEligible(options)) return false;
-    const native = createNativeWalker();
-    return native !== undefined && native.symbols.walkZstdAvailable();
 }
 
 /**
@@ -642,27 +632,21 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
         if (padded <= slabSize) {
             if (used + padded > slabSize) pending.push(flush());
             if (size) {
-                if (info.data) {
-                    // The native reader already produced the payload.
-                    const take = Math.min(info.data.length, size);
-                    slab.set(info.data.subarray(0, take), used);
-                } else {
-                    // The walk already supplied the size. Read directly into
-                    // the slab, leaving zeros if the file shrank after lstat.
-                    const readStart = timing ? performance.now() : 0;
-                    const fd = openSync(key, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-                    try {
-                        let offset = 0;
-                        while (offset < size) {
-                            const bytes = readSync(fd, slab, used + offset, size - offset, null);
-                            if (!bytes) break;
-                            offset += bytes;
-                        }
-                    } finally {
-                        closeSync(fd);
+                // The walk already supplied the size. Read directly into the
+                // slab, leaving zeros if the file shrank after lstat.
+                const readStart = timing ? performance.now() : 0;
+                const fd = openSync(key, READ_NOFOLLOW);
+                try {
+                    let offset = 0;
+                    while (offset < size) {
+                        const bytes = readSync(fd, slab, used + offset, size - offset, null);
+                        if (!bytes) break;
+                        offset += bytes;
                     }
-                    if (timing) saveReadMs += performance.now() - readStart;
+                } finally {
+                    closeSync(fd);
                 }
+                if (timing) saveReadMs += performance.now() - readStart;
             }
             used += padded;
         } else {
@@ -681,33 +665,13 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
 
     const start = performance.now();
     const native = createNativeWalker(roots);
-    const nativeReaders = Math.max(
-        0,
-        parseInt(process.env["FAST_CACHE_NATIVE_READERS"] ?? "0", 10) || 0
-    );
     metrics.setMeta("nativeWalk", native !== undefined);
-    metrics.setMeta("nativeReaders", nativeReaders);
     let ffiMs = 0;
     let decodeMs = 0;
     const nativeTotals: Record<string, number> = {};
     const counterIndexes = Object.entries(WALK_COUNTERS);
-    const compressMode = options.compress === true;
-    if (
-        compressMode &&
-        (!native || !encodeEligible(options) || !compressRootsEligible(options) ||
-            !native.symbols.walkZstdAvailable())
-    ) {
-        throw new Error(
-            "Native save compression requested but the native walker, libzstd or a compatible root layout is unavailable"
-        );
-    }
     if (native && encodeEligible(options)) {
-        const compress = compressMode;
-        const zstdWorkers = Math.max(0, parseInt(process.env["FAST_CACHE_ZSTD_WORKERS"] ?? "0", 10) || 0);
         metrics.setMeta("nativeWalkEncode", true);
-        if (compress) {
-            metrics.setMeta("nativeCompress", true);
-        }
         // Each call gets a fresh output buffer. The yielded slices can pass
         // through an asynchronous compressor or directly to the upload sink
         // without a copy, and the next native call cannot overwrite them.
@@ -723,7 +687,7 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
                 }
                 visitedPaths.add(root);
             }
-            const handle = native.symbols.walkOpen(root, timing, 0, true, compress, options.emitEnd !== false, zstdWorkers);
+            const handle = native.symbols.walkOpen(root, timing, true);
             if (handle < 0) {
                 if (handle === -2 || handle === -20) {
                     continue;
@@ -733,28 +697,6 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
             native.symbols.walkWorkspace(handle, workspace);
             // Each call writes into a buffer that is not reused afterwards, so
             // the yielded slices are owned by the consumer.
-            const deliver = function* (chunk: Uint8Array): Generator<Uint8Array> {
-                if (!compress) {
-                    yield chunk;
-                    return;
-                }
-                let offset = 0;
-                while (offset < chunk.byteLength) {
-                    const part = chunk.subarray(offset);
-                    const out = allocateOutput();
-                    const step = native.symbols.walkCompressInput(handle, part, out);
-                    if (step.produced < 0) {
-                        throw walkError(step.produced, root);
-                    }
-                    if (step.produced === 0 && step.consumed === 0) {
-                        throw new Error("Native compressor made no progress");
-                    }
-                    offset += step.consumed;
-                    if (step.produced > 0) {
-                        yield out.subarray(0, step.produced);
-                    }
-                }
-            };
             try {
                 for (;;) {
                     const buffer = allocateOutput();
@@ -784,21 +726,21 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
                                 const started = timing ? performance.now() : 0;
                                 processEntry(entry.path, entry);
                                 for (const chunk of pending) {
-                                    yield* deliver(chunk);
+                                    yield chunk;
                                 }
                                 if (pendingLarge) {
                                     for await (const chunk of pendingLarge) {
-                                        yield* deliver(chunk);
+                                        yield chunk;
                                     }
                                     if (pendingLargePad) {
-                                        yield* deliver(Buffer.alloc(pendingLargePad));
+                                        yield Buffer.alloc(pendingLargePad);
                                     }
                                 }
                                 // Fallback entries encode through the shared
                                 // slab, which must reach the stream before the
                                 // next native segment.
                                 if (used) {
-                                    yield* deliver(flush());
+                                    yield flush();
                                 }
                                 fallbackCount[reason] = (fallbackCount[reason] ?? 0) + 1;
                                 fallbackBytes[reason] = (fallbackBytes[reason] ?? 0) + entry.size;
@@ -815,14 +757,6 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
                 for (const [name, index] of counterIndexes) {
                     const value = native.symbols.walkCounter(handle, index);
                     nativeTotals[name] = (nativeTotals[name] ?? 0) + value;
-                    if (name === "zstdMemory") {
-                        // Handles are sequential: the peak is one live context,
-                        // while the total sums contexts over time.
-                        nativeTotals["zstdMemoryPeak"] = Math.max(
-                            nativeTotals["zstdMemoryPeak"] ?? 0,
-                            value
-                        );
-                    }
                 }
                 native.symbols.walkClose(handle);
             }
@@ -844,7 +778,6 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
             metrics.setMeta(`fallback.${name}.bytes`, fallbackBytes[Number(reason)] ?? 0);
             metrics.setMeta(`fallback.${name}.ms`, fallbackMs[Number(reason)] ?? 0);
         }
-        options.onNativeCounters?.(nativeTotals);
     } else if (native) {
         const buffer = Buffer.allocUnsafe(256 * 1024);
         for (const root of [...roots].sort()) {
@@ -855,7 +788,7 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
                 }
                 visitedPaths.add(root);
             }
-            const handle = native.symbols.walkOpen(root, timing, nativeReaders);
+            const handle = native.symbols.walkOpen(root, timing);
             if (handle < 0) {
                 // A root that disappeared or changed type is skipped, as the
                 // lstat path does.
@@ -974,22 +907,13 @@ export async function* createIterativeTarStream(options: TarCreateOptions): Asyn
         }
     }
     if (used) {
-        if (compressMode) {
-            throw new Error("Unflushed JS tar slab after native compression");
-        }
         yield slab.subarray(0, used);
     }
-    // In compress mode the end-of-archive blocks and the zstd epilogue are
-    // inside the native frame: walkNext returns 0 only after ZSTD_e_end.
-    if (options.emitEnd !== false && !compressMode) {
+    if (options.emitEnd !== false) {
         yield TAR_END;
     }
     if (metrics.metricsEnabled()) {
         metrics.setMeta("iterativeWalkMs", performance.now() - start);
-    }
-    if (compressMode) {
-        // compressIterable used to report this; native compression replaces it.
-        metrics.addBytes("archive.uncompressed", stats.uncompressedBytes);
     }
     options.onStats?.(stats);
 }
@@ -1017,14 +941,6 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
         yield* createIterativeTarStream(options);
         return;
     }
-    // On macOS, fs/promises readFile uses the thread pool and returns its
-    // Buffer directly; Bun.file().arrayBuffer() was about half as fast over
-    // many small files on hosted runners. FAST_CACHE_BUN_READ=1 opts back in.
-    const bunReadValue = process.env["FAST_CACHE_BUN_READ"];
-    const bunRead =
-        process.platform === "darwin"
-            ? bunReadValue === "1" && typeof Bun !== "undefined"
-            : bunReadValue !== "0" && typeof Bun !== "undefined";
     let completedFiles = 0;
 
     const producerStart = performance.now();
@@ -1182,16 +1098,13 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
                 if (syncRead) {
                     if (timing) {
                         const readStart = performance.now();
-                        entry.data = readFileSync(key);
+                        entry.data = readFileNoFollowSync(key);
                         readMs += performance.now() - readStart;
                     } else {
-                        entry.data = readFileSync(key);
+                        entry.data = readFileNoFollowSync(key);
                     }
-                } else if (bunRead) {
-                    entry.prefetch = Bun.file(key).arrayBuffer().then(buffer => new Uint8Array(buffer));
-                    entry.prefetch.catch(() => undefined);
                 } else {
-                    entry.prefetch = readFile(key);
+                    entry.prefetch = readFileNoFollow(key);
                     entry.prefetch.catch(() => undefined);
                 }
             }
@@ -1343,10 +1256,6 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
 export interface FragmentSidecar {
     linkedPaths: string[];
     stats: TarCreateStats;
-    /** Largest zstd CStream size over the fragment's walker handles. */
-    zstdMemory?: number;
-    /** Whether the fragment compressed inside its native walker. */
-    nativeCompress?: boolean;
     /** CPU spent in the fragment process (walk, compression, spool write). */
     cpuUserMs?: number;
     cpuSystemMs?: number;
@@ -1716,12 +1625,6 @@ export function createArchiveStream(
     options: TarCreateOptions,
     plan?: ParallelPlan | null
 ): AsyncGenerator<Uint8Array> {
-    // E1 compression happens inside the native encoder. The framed path
-    // selects its own fragment streams in framed.ts; this is the single-stream
-    // entry point (and the fallback when framing does not apply).
-    if (options.compress === true) {
-        return createIterativeTarStream(options);
-    }
     if (
         (process.platform === "linux" || process.platform === "darwin") &&
         options.roots.length === 1 &&

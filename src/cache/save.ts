@@ -7,7 +7,7 @@ import * as core from "../runtime/core";
 import { CacheFileSizeLimit, CompressionMethod } from "../constants";
 import { ValidationError } from "../errors";
 import * as metrics from "../metrics";
-import { createArchiveStream, estimateArchiveWithinLimit, nativeCompressionEnabled, planParallelFragments, type TarCreateStats } from "../archive/writer";
+import { createArchiveStream, estimateArchiveWithinLimit, planParallelFragments, type TarCreateStats } from "../archive/writer";
 import { createFramedArchiveStream, SINGLE_STREAM_MARKER } from "../archive/framed";
 import { resolvePaths, workspacePath } from "../archive/paths";
 import { compressSaveIterable } from "../archive/compression";
@@ -241,24 +241,17 @@ async function streamArchive(
         // Observe an early failure even if planning throws before the first yield.
         destination.catch(() => undefined);
     }
-    // E1: when the native encoder compresses the stream itself, the archive
-    // source is already zstd. Prefer the framed path when it applies: each
-    // fragment child then compresses its own frame natively and this parent
-    // only assembles skippable headers and bodies. Opt-in via
-    // FAST_CACHE_NATIVE_COMPRESS=1.
-    const nativeCompressed =
-        method !== CompressionMethod.Gzip && nativeCompressionEnabled(archiveOptions);
     // Plan once per save: framing and the single-stream fallback share the
     // same top-level listing / size estimate.
     const plan = method === CompressionMethod.Gzip ? null : planParallelFragments(archiveOptions);
     const framed = createFramedArchiveStream(archiveOptions, method, plan);
-    const rawSource: AsyncIterable<Uint8Array> = framed ?? (nativeCompressed
-        ? createArchiveStream({ ...archiveOptions, compress: true }, plan)
-        : compressSaveIterable(
-              createArchiveStream(archiveOptions, plan),
-              method,
-              bytes => metrics.addBytes("archive.uncompressed", bytes)
-          ));
+    const rawSource: AsyncIterable<Uint8Array> =
+        framed ??
+        compressSaveIterable(
+            createArchiveStream(archiveOptions, plan),
+            method,
+            bytes => metrics.addBytes("archive.uncompressed", bytes)
+        );
     const source: AsyncIterable<Uint8Array> =
         framed || method === CompressionMethod.Gzip
             ? rawSource
@@ -302,7 +295,7 @@ async function streamArchive(
             }
             // Every archive source hands over exclusive chunks: framed archive
             // headers/spool reads, compressor output buffers, and per-call
-            // native compression buffers are not reused after being yielded.
+            // native encoder buffers are not reused after being yielded.
             await sink.write(chunk, { owned: true });
         }
         return await (sink ?? await destination).finish();

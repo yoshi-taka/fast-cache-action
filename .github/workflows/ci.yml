@@ -28,11 +28,31 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
       - run: bun install --frozen-lockfile
       - name: Verify pinned Bun version
         run: test "$(bun --version)" = "1.5.0"
+      - name: Install system compatibility tools
+        run: sudo apt-get update && sudo apt-get install -y zstd
       - run: bun run typecheck
       - run: bun test
+      - name: Verify committed action entry points before rebuilding
+        env:
+          GITHUB_OUTPUT: ${{ runner.temp }}/committed-output
+          GITHUB_STATE: ${{ runner.temp }}/committed-state
+          INPUT_PATH: node_modules
+          INPUT_KEY: ci-committed-smoke
+          GITHUB_REF: refs/heads/main
+        run: |
+          node dist/restore/index.js
+          test -f "$GITHUB_OUTPUT"
+          node dist/restore-only/index.js
+          node dist/node/restore.js restore
+          bun dist/bun/restore.js restore
+      - name: Verify committed release bundles round-trip
+        run: bun run verify:release
       # The full-size L1/L2 benchmarks are dispatch-only. Keep a small parser
       # cross-check here because it asserts JS/C entry-count agreement.
       - name: Parser L1 cross-check (reduced)
@@ -44,6 +64,10 @@ jobs:
           docker run --rm -v "$PWD:/work" -w /work oven/bun:1.5.0 bun --version
           docker run --rm -v "$PWD:/work" -w /work oven/bun:1.5.0 bun test
       - run: bun run build
+      - name: Ensure checked-in dist is reproducible
+        run: |
+          git diff --exit-code -- dist
+          test -z "$(git status --porcelain -- dist)"
       - run: bun run build:native
       - name: Verify the standalone Linux binary starts
         env:
@@ -77,9 +101,9 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
-      - name: Install libzstd for the native L2
-        run: sudo apt-get update && sudo apt-get install -y libzstd-dev
-      - name: Extraction L2 (native prototype)
+      - name: Install benchmark tools
+        run: sudo apt-get update && sudo apt-get install -y zstd
+      - name: Extraction L2 (production vs tar)
         run: |
           bun bench/gen-fixture.ts --files 50000 --out "$RUNNER_TEMP/l2"
           bun run bench:l2 -- --tree "$RUNNER_TEMP/l2/tree" --out "$RUNNER_TEMP/l2-out" --runs 1
@@ -102,7 +126,7 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
-      - run: sudo apt-get update && sudo apt-get install -y libzstd-dev
+      - run: sudo apt-get update && sudo apt-get install -y zstd
       - name: Extraction L2 at 1M entries
         run: |
           bun bench/gen-fixture.ts --files 1000000 --out "$RUNNER_TEMP/l2m"
@@ -120,11 +144,11 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
-      - run: sudo apt-get update && sudo apt-get install -y libzstd-dev
+      - run: sudo apt-get update && sudo apt-get install -y zstd
       - name: Extraction L2 at 3M entries
         run: |
           bun bench/gen-fixture.ts --files 3000000 --out "$RUNNER_TEMP/l3m"
-          bun run bench:l2 -- --tree "$RUNNER_TEMP/l3m/tree" --out "$RUNNER_TEMP/l3m-out" --runs 1             --variants production,native-4,stream-batch-4,stream-zstd-batch-4,tar
+          bun run bench:l2 -- --tree "$RUNNER_TEMP/l3m/tree" --out "$RUNNER_TEMP/l3m-out" --runs 1 --variants production,tar
 
   formal:
     runs-on: ubuntu-latest

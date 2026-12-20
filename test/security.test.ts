@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, readFile, readlink, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 
 import { extractBuffer, rawTar, tempDir, cleanup } from "./helpers";
-import { TarExtractor } from "../src/archive/reader";
+import { TarExtractor, unsafeWindowsPathReason } from "../src/archive/reader";
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -156,6 +156,143 @@ test("keeps ordinary hardlinks working", async () => {
     const a = await import("node:fs/promises").then(fs => fs.stat(path.join(out, "orig.txt")));
     const b = await import("node:fs/promises").then(fs => fs.stat(path.join(out, "copy.txt")));
     expect(b.ino).toBe(a.ino);
+});
+
+test("rejects an archive symlink that replaces a cached inside symlink", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const out = path.join(workspace, "out");
+    const real = path.join(out, "real");
+    const outside = path.join(workspace, "outside");
+    await mkdir(out);
+    await mkdir(real);
+    await mkdir(outside);
+    await symlink("real", path.join(out, "link"));
+    const archive = rawTar([
+        { name: "link/before.txt", data: "ok" },
+        { name: "link", type: "symlink", linkname: outside },
+        { name: "link/pwned.txt", data: "pwned" }
+    ]);
+    await expect(extractRaw(out, archive)).rejects.toThrow(/symlink/);
+    expect(await Bun.file(path.join(outside, "pwned.txt")).exists()).toBe(false);
+    expect(await Bun.file(path.join(real, "before.txt")).text()).toBe("ok");
+});
+
+test("rejects descendants below a cached symlink replaced by a later archive symlink", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const out = path.join(workspace, "out");
+    const outside = path.join(workspace, "outside");
+    await mkdir(out);
+    await mkdir(path.join(out, "real"));
+    await mkdir(outside);
+    await symlink("real", path.join(out, "link"));
+    const archive = rawTar([
+        { name: "link/sub/a.txt", data: "ok" },
+        { name: "link", type: "symlink", linkname: outside },
+        { name: "link/sub/pwned.txt", data: "pwned" }
+    ]);
+    await expect(extractRaw(out, archive)).rejects.toThrow(/symlink/);
+    expect(await Bun.file(path.join(outside, "sub", "pwned.txt")).exists()).toBe(false);
+});
+
+test("directory metadata never follows a symlink that replaced the directory", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const out = path.join(workspace, "out");
+    const outside = path.join(workspace, "outside");
+    await mkdir(out);
+    await mkdir(outside);
+    await chmod(outside, 0o700);
+    const stamp = new Date(1_600_000_000_000);
+    await utimes(outside, stamp, stamp);
+    const before = await stat(outside);
+    await symlink("real", path.join(out, "tree"));
+    await mkdir(path.join(out, "real"));
+    const archive = rawTar([
+        { name: "tree", type: "dir", mode: 0o777, mtime: 1000 },
+        { name: "tree", type: "symlink", linkname: outside }
+    ]);
+    await extractRaw(out, archive);
+    const after = await stat(outside);
+    expect(after.mode & 0o7777).toBe(before.mode & 0o7777);
+    expect(Math.floor(after.mtimeMs / 1000)).toBe(Math.floor(before.mtimeMs / 1000));
+    expect(await readlink(path.join(out, "tree"))).toBe(outside);
+});
+
+test("overwriting a pre-existing hardlink replaces the name instead of mutating the outside inode", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const out = path.join(workspace, "out");
+    const outside = path.join(workspace, "outside");
+    await mkdir(out);
+    await mkdir(outside);
+    const secret = path.join(outside, "secret.txt");
+    await writeFile(secret, "outside-original");
+    await link(secret, path.join(out, "small.txt"));
+    await link(secret, path.join(out, "large.txt"));
+    const large = Buffer.alloc(300 * 1024, "A");
+    const archive = rawTar([
+        { name: "small.txt", data: "small-replaced" },
+        { name: "large.txt", data: large }
+    ]);
+    await extractRaw(out, archive);
+    expect(await readFile(secret, "utf8")).toBe("outside-original");
+    expect((await stat(secret)).nlink).toBe(1);
+    expect(await readFile(path.join(out, "small.txt"), "utf8")).toBe("small-replaced");
+    expect((await lstat(path.join(out, "large.txt"))).size).toBe(large.length);
+    expect((await stat(path.join(out, "large.txt"))).ino).not.toBe((await stat(secret)).ino);
+});
+
+test("rejects hardlink sources that are symlinks even when they resolve inside", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const out = path.join(workspace, "out");
+    await mkdir(out);
+    await mkdir(path.join(out, "real"));
+    await writeFile(path.join(out, "real", "file.txt"), "ok");
+    const archive = rawTar([
+        { name: "sub/s", type: "symlink", linkname: "../real/file.txt" },
+        { name: "a", type: "dir" },
+        { name: "a", type: "hardlink", linkname: "sub/s" }
+    ]);
+    await expect(extractRaw(out, archive)).rejects.toThrow(/symlink|Hardlink source is not a regular file/);
+    expect((await lstat(path.join(out, "a"))).isDirectory()).toBe(true);
+});
+
+test("rejects hardlinks that would replace a directory", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const out = path.join(workspace, "out");
+    await mkdir(out);
+    const archive = rawTar([
+        { name: "orig.txt", data: "shared" },
+        { name: "dir", type: "dir" },
+        { name: "dir", type: "hardlink", linkname: "orig.txt" }
+    ]);
+    await expect(extractRaw(out, archive)).rejects.toThrow(/Cannot replace directory with hardlink/);
+    expect((await lstat(path.join(out, "dir"))).isDirectory()).toBe(true);
+});
+
+test("rejects hardlink sources that are pre-existing symlinks inside the root", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const out = path.join(workspace, "out");
+    await mkdir(out);
+    await mkdir(path.join(out, "real"));
+    await writeFile(path.join(out, "real", "file.txt"), "ok");
+    await symlink(path.join("real", "file.txt"), path.join(out, "alias"));
+    const archive = rawTar([{ name: "copy", type: "hardlink", linkname: "alias" }]);
+    await expect(extractRaw(out, archive)).rejects.toThrow(/Hardlink source is not a regular file/);
+});
+
+test("rejects Windows path forms that Win32 canonicalizes outside the lexical root", () => {
+    for (const name of [".. \\escaped.txt", "dir\\file.txt:ads", "NUL", "sub/CON.txt", "x.\\file", "\\\\.\\pipe\\x"]) {
+        expect(unsafeWindowsPathReason(name)).toBeDefined();
+    }
+    for (const name of ["C:\\workspace\\file.txt", "tree/sub/file.txt", "normal.txt"]) {
+        expect(unsafeWindowsPathReason(name)).toBeUndefined();
+    }
 });
 
 test("checks header checksums", async () => {

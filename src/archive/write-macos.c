@@ -29,7 +29,7 @@ static unsigned load32(const char *p) {
 // Return 1 to use the normal existing-path/error handling. Once created,
 // never retry via the path: report errors on this descriptor to the caller.
 static int writeNew(const char *name, const char *data, int len, int mode, double stamp) {
-    int fd = open(name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
+    int fd = open(name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, mode);
     if (fd < 0) return 1;
     int error = 0;
     while (len) {

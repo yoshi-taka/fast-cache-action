@@ -1,18 +1,1745 @@
-var ue=(e,t,r)=>()=>{if(e)try{t=e(e=0)}catch(n){r=[n]}if(r)throw r[0];return t};import{appendFileSync as wr}from"node:fs";import{randomUUID as ui}from"node:crypto";function hi(e){return`INPUT_${e.replace(/ /g,"_").toUpperCase()}`}function xe(e){return e.replace(/%/g,"%25").replace(/\r/g,"%0D").replace(/\n/g,"%0A")}function vr(e){return xe(e).replace(/:/g,"%3A").replace(/,/g,"%2C")}function Er(e,t,r){if(!e)return!1;if(r.includes(`
-`)||r.includes("\r")){let n=`ghadelimiter_${ui()}`;wr(e,`${t}<<${n}
+var pe=(e,t,r)=>()=>{if(e)try{t=e(e=0)}catch(n){r=[n]}if(r)throw r[0];return t};import{appendFileSync as jr}from"node:fs";import{randomUUID as vs}from"node:crypto";function Ss(e){return`INPUT_${e.replace(/ /g,"_").toUpperCase()}`}function Ie(e){return e.replace(/%/g,"%25").replace(/\r/g,"%0D").replace(/\n/g,"%0A")}function Qr(e){return Ie(e).replace(/:/g,"%3A").replace(/,/g,"%2C")}function en(e,t,r){if(!e)return!1;if(r.includes(`
+`)||r.includes("\r")){let n=`ghadelimiter_${vs()}`;jr(e,`${t}<<${n}
 ${r}
 ${n}
-`,"utf8")}else wr(e,`${t}=${r}
-`,"utf8");return!0}function Ae(e,t){let r=process.env[hi(e)]??"";if(t?.trimWhitespace!==!1)r=r.trim();if(t?.required&&!r)throw Error(`Input required and not supplied: ${e}`);return r}function Sr(e){let t=parseInt(Ae(e),10);return isNaN(t)||t<0?void 0:t}function He(e,t){if(!Er(process.env.GITHUB_OUTPUT,e,t))process.stdout.write(`::set-output name=${vr(e)}::${xe(t)}
-`)}function kr(e,t){if(!Er(process.env.GITHUB_STATE,e,t))process.stdout.write(`::save-state name=${vr(e)}::${xe(t)}
-`)}function Cr(e){return process.env[`STATE_${e}`]??""}function We(e){if(e)process.stdout.write(`::add-mask::${xe(e)}
-`)}function Pt(){return process.env.RUNNER_DEBUG==="1"}function D(e){process.stdout.write(`${e}
-`)}function H(e){if(Pt())process.stdout.write(`${e}
-`)}function K(e){process.stdout.write(`::warning::${xe(e)}
-`)}function Ve(e){process.stdout.write(`::error::${xe(e)}
-`)}function et(e){br=!0,Ve(e instanceof Error?e.message:e)}function xr(){return br}var br=!1;var ce=()=>{};import{appendFileSync as mi}from"node:fs";function nt(){try{return process.memoryUsage.rss()}catch{return 0}}function Je(){return we}function Rr(){if(!we)return;Ar=performance.now(),Tr=process.cpuUsage(),ge=nt(),rt.clear(),Lt.length=0;for(let e of Object.keys(ye))delete ye[e];Ge??=setInterval(()=>{let e=nt();if(e>ge)ge=e},50),Ge.unref?.()}function X(e){if(!we)return;rt.set(e,performance.now())}function Z(e,t){if(!we)return;let r=rt.get(e);if(r===void 0)return;rt.delete(e);let n=performance.now();if(Lt.push({name:e,startMs:r,endMs:n,bytes:t?.bytes,meta:t?.meta}),t?.bytes!==void 0)ye[e]=(ye[e]??0)+t.bytes;if(t?.meta)Object.assign(tt,t.meta)}function V(e,t){if(we)ye[e]=(ye[e]??0)+t}function v(e,t){if(we)tt[e]=t}function _r(){if(!we)return;let e=nt();if(e>ge)ge=e;let t=process.cpuUsage(Tr),r=performance.now()-Ar;try{let o=process.memoryUsage();tt.memoryEnd={heapUsed:o.heapUsed,heapTotal:o.heapTotal,external:o.external,arrayBuffers:o.arrayBuffers,rss:o.rss}}catch{}let n={};for(let o of Lt){let a=(o.endMs??performance.now())-o.startMs;n[o.name]=(n[o.name]??0)+a}let i={wallMs:r,cpuUserMs:t.user/1000,cpuSystemMs:t.system/1000,peakRssBytes:ge,spans:n,bytes:{...ye},meta:{...tt}};if(Ge)clearInterval(Ge),Ge=void 0;let s=process.env.FAST_CACHE_METRICS_FILE;if(s)mi(s,`${JSON.stringify(i)}
-`,"utf8");H(`[metrics] wall=${r.toFixed(1)}ms cpu=${(i.cpuUserMs+i.cpuSystemMs).toFixed(1)}ms rss=${Math.round(ge/1048576)}MiB`);for(let[o,a]of Object.entries(n).sort((c,d)=>d[1]-c[1]))H(`[metrics] ${o}=${a.toFixed(1)}ms`);return i}var we,Lt,ye,tt,rt,Ar,Tr,ge,Ge;var oe=ue(()=>{ce();we=!!process.env.FAST_CACHE_METRICS_FILE||process.env.FAST_CACHE_METRICS==="1"||process.env.RUNNER_DEBUG==="1",Lt=[],ye={},tt={},rt=new Map,Ar=performance.now(),Tr=process.cpuUsage(),ge=nt()});var Mr="1.0",Ir=10737418240,Nr="github.actions.results.api.v1.CacheService",ve="@actions/cache-6.2.0",Fr=2,Or=5000,Dr="cache read denied:",Ur="cache write denied:";var ne=()=>{};var j,Y,pe,It,qe,U,T;var ie=ue(()=>{j=class j extends Error{name="ValidationError"};Y=class Y extends Error{name="ReserveCacheError"};pe=class pe extends Y{name="CacheWriteDeniedError"};It=class It extends Error{name="CacheReadDeniedError"};qe=class qe extends Error{name="FinalizeCacheError"};U=class U extends Error{name="HttpError";statusCode;constructor(e,t){super(e);this.statusCode=t}};T=class T extends Error{name="ArchiveError"}});import{constants as gi,createGunzip as yi,createGzip as wi,createZstdCompress as zr,createZstdDecompress as bi}from"node:zlib";import{Transform as vi}from"node:stream";import{spawn as Ei,spawnSync as Si}from"node:child_process";function $r(e){if(e.length>=4){if(e[0]===40&&e[1]===181&&e[2]===47&&e[3]===253)return"zstd";if(e[0]>=80&&e[0]<=95&&e[1]===42&&e[2]===77&&e[3]===24)return"zstd";if(e[0]===31&&e[1]===139)return"gzip"}return"tar"}function ot(e,t=!1){switch(e){case"zstd":return bi({chunkSize:524288,readableHighWaterMark:524288,writableHighWaterMark:4194304});case"gzip":return yi();case"tar":return}}function Hr(e,t){if(e==="gzip")return wi({level:Ci(t)});let r=process.env.FAST_CACHE_ZSTD_WORKERS,n=r!==void 0?Math.max(0,parseInt(r,10)||0):0,i={level:t??3};if(n>0)i.params={[gi.ZSTD_c_nbWorkers]:n};try{return zr(i)}catch{return zr({level:t??3})}}function ki(){if(process.env.FAST_CACHE_ZSTD_PROCESS==="0")return!1;try{return Si("zstd",["--version"],{stdio:"ignore",timeout:5000}).status===0}catch{return!1}}function Vr(e){if(e!=="gzip"&&ki()){let t=process.env.FAST_CACHE_ZSTD_LEVEL??"3",r=process.env.FAST_CACHE_ZSTD_THREADS??"0";return new Wr(["-q",`-${t}`,`-T${r}`])}return Hr(e)}function Ci(e){if(e===void 0)return 6;return Math.max(0,Math.min(9,e))}function _e(e){return new Promise((t,r)=>{let n=!1,i=()=>{e.off("drain",o),e.off("error",a)},s=(c)=>{if(n)return;if(n=!0,i(),c)r(c);else t()},o=()=>s(),a=(c)=>s(c);if(e.once("drain",o),e.once("error",a),!e.writableNeedDrain){s();return}queueMicrotask(()=>{if(!e.writableNeedDrain)s()})})}async function*Ee(e,t,r,n=Hr){let i=n(t),s=[],o,a=!1,c=!1,d;i.on("data",(f)=>{s.push(f),o?.()}),i.on("error",(f)=>{d=f,a=!0,o?.()}),i.on("end",()=>{if(!c&&!d)d=Error("compression stream ended before the input was fully written");a=!0,o?.()});let l=0,u=0,h=(async()=>{try{let f=e[Symbol.asyncIterator]();while(!0){let g=performance.now(),w=await f.next();if(l+=performance.now()-g,w.done)break;let m=w.value;r?.(m.byteLength);let S=performance.now();if(!i.write(m))await _e(i);u+=performance.now()-S}c=!0,i.end(),v("compressSourceWaitMs",l),v("compressWriteMs",u)}catch(f){i.destroy(f)}})();try{while(!0){while(s.length)yield s.shift();if(a)break;await new Promise((f)=>{o=f})}if(await h,d)throw d}finally{if(!a)i.destroy();await h.catch(()=>{return})}}var Wr;var Be=ue(()=>{ne();oe();Wr=class Wr extends vi{child;constructor(e){super();this.child=Ei("zstd",e,{stdio:["pipe","pipe","ignore"]}),this.child.stdout.on("data",(t)=>{if(!this.push(t))this.child.stdout.pause()}),this.child.on("error",(t)=>this.destroy(t)),this.child.stdin.on("error",(t)=>this.destroy(t))}_read(){this.child.stdout?.resume()}_transform(e,t,r){if(this.child.stdin.write(e))r();else this.child.stdin.once("drain",()=>r())}_flush(e){this.child.stdin.end(),this.child.stdout.once("end",()=>e())}_destroy(e,t){try{this.child.kill("SIGTERM")}catch{}t(e)}}});function Ke(e,t,r){if(e[t]===0)return"";let n=t,i=t+r;while(n<i&&e[n]!==0)n++;return e.toString("utf8",t,n)}function Q(e,t,r){if(e[t]&128){let o=(e[t]&64)!==0?-1:0;for(let a=t;a<t+r;a++){let c=a===t?e[a]&127:e[a];o=o*256+c}return o}let n=t+r;while(t<n&&(e[t]===0||e[t]===32))t++;while(n>t&&(e[n-1]===0||e[n-1]===32))n--;let i=0;for(let s=t;s<n;s++){let o=e[s]-48;if(o<0||o>7){let a=parseInt(e.toString("ascii",t,n),8);return Number.isNaN(a)?0:a}i=i*8+o}return i}function Gr(e,t=0,r=!0){if(e.length<A)throw new T("Tar header is shorter than 512 bytes");if(r){let c=Q(e,148,8),d=0,l=0;for(let u=0;u<A;u++){let h=u>=148&&u<156?32:e[u];d+=h,l+=h>127?h-256:h}if(c!==d&&c!==l)throw new T(`Tar header checksum mismatch at offset ${t}: expected ${c}, got ${d}`)}let n=Ke(e,0,100),i=Ke(e,345,155),s=i?`${i}/${n}`:n,o=String.fromCharCode(e[156]||48),a;switch(o){case"0":case"\x00":case"7":a="file";break;case"1":a="hardlink";break;case"2":a="symlink";break;case"3":a="char";break;case"4":a="block";break;case"5":a="dir";break;case"6":a="fifo";break;case"S":a="file";break;case"x":a="pax";break;case"g":a="globalPax";break;case"L":a="longname";break;case"K":a="longlink";break;default:throw new T(`Unsupported tar type flag '${o}' for entry ${s}`)}return{entry:{name:s,mode:Q(e,100,8)&4095,uid:Q(e,108,8),gid:Q(e,116,8),size:Q(e,124,12),mtime:Q(e,136,12),type:a,linkname:Ke(e,157,100),uname:Ke(e,265,32),gname:Ke(e,297,32),devmajor:Q(e,329,8),devminor:Q(e,337,8),sparse:o==="S"},headerOffset:t}}function Ft(e){if(e.length<A)return!1;for(let t=0;t<A;t++)if(e[t]!==0)return!1;return!0}function Ot(e){let t=new Map,r=0;while(r<e.length){let n=r;while(n<e.length&&e[n]!==32)n++;if(n>=e.length)break;let i=parseInt(e.toString("ascii",r,n),10);if(!Number.isFinite(i)||i<=0||r+i>e.length)throw new T("Malformed PAX extended header");let s=e.toString("utf8",n+1,r+i-1),o=s.indexOf("=");if(o>0)t.set(s.slice(0,o),s.slice(o+1));r+=i}return t}function Jr(e,t){let r=t.get("path");if(r!==void 0)e.name=r;let n=t.get("linkpath");if(n!==void 0)e.linkname=n;let i=t.get("size");if(i!==void 0){let l=Number(i);if(!Number.isFinite(l)||l<0)throw new T(`Invalid PAX size '${i}'`);e.size=l}let s=t.get("mtime");if(s!==void 0){let l=Number(s);if(Number.isFinite(l))e.mtime=l}let o=t.get("uid");if(o!==void 0)e.uid=Number(o)||0;let a=t.get("gid");if(a!==void 0)e.gid=Number(a)||0;let c=t.get("uname");if(c!==void 0)e.uname=c;let d=t.get("gname");if(d!==void 0)e.gname=d;if(t.has("GNU.sparse.size")||t.has("GNU.sparse.map")||t.has("GNU.sparse.major"))e.sparse=!0;return e}function at(e,t,r,n){if(n.length===0)return;e.write(n,t,r,"utf8")}function Se(e,t,r,n){let i=8**(r-1)-1,s=n;if(s<0)s=0;else if(s>i)s=i;if(Number.isSafeInteger(s)){let a=s;for(let c=t+r-2;c>=t;c--)e[c]=48+a%8,a=Math.floor(a/8);e[t+r-1]=0;return}let o=s.toString(8).padStart(r-1,"0");e.write(o,t,r-1,"ascii"),e[t+r-1]=0}function xi(e){let t=0;for(let r=0;r<148;r+=4)t+=e[r]+e[r+1]+e[r+2]+e[r+3];t+=256;for(let r=156;r<A;r+=4)t+=e[r]+e[r+1]+e[r+2]+e[r+3];return t}function Ai(e){let t=xi(e);for(let r=153;r>=148;r--)e[r]=48+t%8,t=Math.floor(t/8);e[154]=0,e[155]=32}function Dt(e,t){at(t,0,100,e.name),Se(t,100,8,e.mode&4095),Se(t,108,8,e.uid),Se(t,116,8,e.gid),Se(t,124,12,e.size),Se(t,136,12,Math.max(0,Math.floor(e.mtime))),t[156]=Ti(e.type),at(t,157,100,e.linkname),t.write("ustar",257,6,"ascii"),t[263]=48,t[264]=48,at(t,265,32,e.uname),at(t,297,32,e.gname),Se(t,329,8,e.devmajor),Se(t,337,8,e.devminor),Ai(t)}function ct(e){let t=Buffer.alloc(A);return Dt(e,t),t}function Ti(e){switch(e){case"file":return 48;case"hardlink":return 49;case"symlink":return 50;case"char":return 51;case"block":return 52;case"dir":return 53;case"fifo":return 54;case"pax":return 120;case"globalPax":return 103;case"longname":return 76;case"longlink":return 75}}function Pe(e,t){let r=Buffer.byteLength(e)+Buffer.byteLength(t)+3;while(!0){let n=Buffer.byteLength(String(r))+Buffer.byteLength(e)+Buffer.byteLength(t)+3;if(n===r)break;r=n}return Buffer.from(`${r} ${e}=${t}
-`,"utf8")}function Ut(e){return Buffer.byteLength(e.name)>100||Buffer.byteLength(e.linkname)>100||e.size>8589934591||e.mtime<0||e.mtime>8589934591||e.uid>2097151||e.gid>2097151}function Le(e,t={}){if(!Ut(e))return{preamble:[],header:ct(e)};let r=[];if(Buffer.byteLength(e.name)>100)r.push(Pe("path",e.name));if(e.linkname.length>0&&Buffer.byteLength(e.linkname)>100)r.push(Pe("linkpath",e.linkname));if(e.size>8589934591)r.push(Pe("size",String(e.size)));if(e.mtime<0||e.mtime>8589934591)r.push(Pe("mtime",String(e.mtime)));if(e.uid>2097151)r.push(Pe("uid",String(e.uid)));if(e.gid>2097151)r.push(Pe("gid",String(e.gid)));if(r.length===0)return{preamble:[],header:ct(e)};let n={...e},i=[];if(r.length>0){let s=Buffer.concat(r),a={name:`PaxHeaders/${(t.paxPrefix??"entry").slice(0,80)}`,mode:420,uid:e.uid,gid:e.gid,size:s.length,mtime:e.mtime,type:"pax",linkname:"",uname:e.uname,gname:e.gname,devmajor:0,devminor:0};i.push(ct(a),s);let c=s.length%A;if(c)i.push(Buffer.alloc(A-c));if(n.name=e.name.slice(0,100),n.linkname=e.linkname.slice(0,100),n.size>8589934591)n.size=0;if(n.mtime<0)n.mtime=0;if(n.uid>2097151)n.uid=0;if(n.gid>2097151)n.gid=0}return{preamble:i,header:ct(n)}}var A=512,ga,ya,Me;var dt=ue(()=>{ie();ga=20*A,ya=Buffer.alloc(A);Me=Buffer.alloc(A*2)});import{closeSync as Es,constants as pn,createReadStream as yn,lstatSync as bt,mkdtempSync as Ss,openSync as ks,readFileSync as Xt,readdirSync as Zt,readlinkSync as wn,readSync as Cs,rmSync as gn}from"node:fs";import{spawn as xs}from"node:child_process";import{cpus as As,tmpdir as Ts}from"node:os";import{readFile as Rs}from"node:fs/promises";import*as z from"node:path";class bn{depth;items=[];getters=[];putters=[];closed=!1;error;constructor(e){this.depth=e}async push(e){if(this.closed)throw this.error??Error("queue closed");if(this.getters.length>0){this.getters.shift()(e);return}if(this.items.length<this.depth){this.items.push(e);return}await new Promise((t,r)=>{this.putters.push({item:e,resolve:t,reject:r})})}shift(){if(this.items.length>0){let e=this.items.shift(),t=this.putters.shift();if(t)this.items.push(t.item),t.resolve();return Promise.resolve(e)}if(this.closed)return this.error?Promise.reject(this.error):Promise.resolve(void 0);return new Promise((e)=>this.getters.push(e))}close(e){if(this.closed)return;this.closed=!0,this.error=e;for(let t of this.getters.splice(0))t(void 0);for(let t of this.putters.splice(0))t.reject(e??Error("queue closed"))}}function Ne(e,t){if(z.sep==="/"&&e.startsWith(t)&&e[t.length]==="/")return e.slice(t.length+1);let r=z.relative(t,e),n=r===""?".":r;if(n.startsWith(`..${z.sep}`)||n==="..")n=e;return n.split(z.sep).join("/")}function ee(e){return Math.floor(e.mtimeMs/1000)}function vn(e){if(typeof Bun<"u")return Bun.file(e).stream();return yn(e,{highWaterMark:262144})}async function*En(e,t=262144){let r=Buffer.allocUnsafe(t),n=0;for await(let i of e){if(n===0&&i.byteLength>=t){yield i;continue}let s=0;while(s<i.byteLength){let o=Math.min(i.byteLength-s,t-n);if(r.set(i.subarray(s,s+o),n),n+=o,s+=o,n===t)yield r,r=Buffer.allocUnsafe(t),n=0}}if(n>0)yield r.subarray(0,n)}async function*Ps(e){yield*En(Ls(e))}async function*je(e){let{workspace:t,roots:r,signal:n}=e,i=new Set,s=new Set,o=new Map,a={entries:0,files:0,directories:0,symlinks:0,hardlinks:0,uncompressedBytes:0},c=Math.max(0,parseInt(process.env.FAST_CACHE_GC_EVERY??"0",10)),d=0,l=262144,u=Buffer.alloc(l),h=0;function f(){let x=u.subarray(0,h);return u=Buffer.alloc(l),h=0,x}function*g(x){let p=Le(x,{paxPrefix:z.basename(x.name)||"entry"});for(let b of[...p.preamble,p.header]){if(h&&h+b.length>l)yield f();if(b.length>l)yield b;else u.set(b,h),h+=b.length}}let w;function*m(x){if(!e.reemitParentDirs)return;let p=z.dirname(x);if(p===w)return;w=p;let b;try{b=bt(p)}catch{return}if(!b.isDirectory())return;let y=Ne(p,t),k={name:y.endsWith("/")?y:`${y}/`,mode:b.mode&4095,uid:b.uid,gid:b.gid,size:0,mtime:ee(b),type:"dir",linkname:"",uname:"",gname:"",devmajor:0,devminor:0};a.entries++,a.directories++,e.onEntry?.(k),yield*g(k)}async function*S(x,p){let b=vn(x),y=p;for await(let k of b){n?.throwIfAborted();let M=Math.min(k.length,y);if(M>0)y-=M,yield M===k.length?k:k.subarray(0,M);if(y<=0)break}if(b.destroy?.(),await b.cancel?.().catch(()=>{return}),y>0){let k=Buffer.alloc(Math.min(y,1048576));while(y>0){let M=Math.min(y,k.length);y-=M,yield k.subarray(0,M)}}}let C=r.length>1&&!e.disjointRoots,E=[...r].sort().reverse(),_=performance.now();while(E.length>0){n?.throwIfAborted();let x=E.pop();if(C){if(s.has(x))continue;s.add(x)}let p;try{p=bt(x)}catch(N){let R=N.code;if(R==="ENOENT"||R==="ENOTDIR")continue;throw N}if(e.linkedFilesOnly&&!p.isFile())throw Error(`Hardlinked file changed type during save: ${x}`);if(e.deferLinkedPath&&p.nlink>1&&p.isFile()){e.deferLinkedPath(x);continue}let b=Ne(x,t);if(C){if(i.has(b))continue;i.add(b)}if(p.isDirectory()){let N={name:b.endsWith("/")?b:`${b}/`,mode:p.mode&4095,uid:p.uid,gid:p.gid,size:0,mtime:ee(p),type:"dir",linkname:"",uname:"",gname:"",devmajor:0,devminor:0};a.entries++,a.directories++,e.onEntry?.(N),yield*g(N);let R;try{R=Zt(x)}catch(B){let I=B.code;if(I==="ENOENT"||I==="ENOTDIR"||I==="EACCES")continue;throw B}R.sort();for(let B=R.length-1;B>=0;B--)E.push(z.sep==="/"&&x!=="/"?`${x}/${R[B]}`:z.join(x,R[B]));continue}if(p.isSymbolicLink()){let N={name:b,mode:511,uid:p.uid,gid:p.gid,size:0,mtime:ee(p),type:"symlink",linkname:wn(x),uname:"",gname:"",devmajor:0,devminor:0};a.entries++,a.symlinks++,e.onEntry?.(N);for(let R of g(N))yield R;continue}if(!p.isFile())continue;if(p.nlink>1){let N=`${p.dev}:${p.ino}`,R=o.get(N);if(R!==void 0&&R!==b){let B={name:b,mode:p.mode&4095,uid:p.uid,gid:p.gid,size:0,mtime:ee(p),type:"hardlink",linkname:R,uname:"",gname:"",devmajor:0,devminor:0};yield*m(x),a.entries++,a.hardlinks++,e.onEntry?.(B);for(let I of g(B))yield I;continue}o.set(N,b)}let y=p.size,k={name:b,mode:p.mode&4095,uid:p.uid,gid:p.gid,size:y,mtime:ee(p),type:"file",linkname:"",uname:"",gname:"",devmajor:0,devminor:0};yield*m(x),a.entries++,a.files++,e.onEntry?.(k),e.onFileBytes?.(y),a.uncompressedBytes+=y;let M=Math.ceil(y/A)*A;if(!Ut(k)){if(h+A>l)yield f();Dt(k,u.subarray(h,h+A)),h+=A}else yield*g(k);if(M<=l){if(h+M>l)yield f();if(y){let N=ks(x,pn.O_RDONLY|(pn.O_NOFOLLOW??0));try{let R=0;while(R<y){let B=Cs(N,u,h+R,y-R,null);if(!B)break;R+=B}}finally{Es(N)}}h+=M}else{if(h)yield f();if(yield*S(x,y),M!==y)yield Buffer.alloc(M-y)}if(c>0&&++d%c===0){let N=globalThis.Bun;if(typeof N?.gc==="function")N.gc(!0)}}if(h)yield u.subarray(0,h);if(e.emitEnd!==!1)yield Me;if(Je())v("iterativeWalkMs",performance.now()-_);e.onStats?.(a)}async function*Ls(e){let{workspace:t,roots:r,signal:n}=e,i=new bn(Math.max(1,parseInt(process.env.FAST_CACHE_PREFETCH??String(Bs),10))),s={entries:0,files:0,directories:0,symlinks:0,hardlinks:0,uncompressedBytes:0},o=Math.max(0,parseInt(process.env.FAST_CACHE_GC_EVERY??"0",10)),a=process.env.FAST_CACHE_SYNC_READ,c=a===void 0||a==="auto"?process.platform==="linux":a==="1",d=Je();if(c){yield*je(e);return}let l=process.env.FAST_CACHE_BUN_READ!=="0"&&typeof Bun<"u",u=0,h=performance.now(),f=0,g=(async()=>{let E=new Set,_=new Set,x=new Map,p=async(b)=>{n?.throwIfAborted();let y=z.resolve(b);if(_.has(y))return;_.add(y);let k;try{k=bt(y)}catch(B){let I=B.code;if(I==="ENOENT"||I==="ENOTDIR")return;throw B}let M=Ne(y,t);if(E.has(M))return;if(E.add(M),k.isDirectory()){let I={name:M.endsWith("/")?M:`${M}/`,mode:k.mode&4095,uid:k.uid,gid:k.gid,size:0,mtime:ee(k),type:"dir",linkname:"",uname:"",gname:"",devmajor:0,devminor:0};s.entries++,s.directories++,e.onEntry?.(I),await i.push(I);let O;try{O=Zt(y)}catch(te){let re=te.code;if(re==="ENOENT"||re==="ENOTDIR"||re==="EACCES")return;throw te}O.sort();for(let te of O)await p(z.join(y,te));return}if(k.isSymbolicLink()){let B=wn(y),I={name:M,mode:511,uid:k.uid,gid:k.gid,size:0,mtime:ee(k),type:"symlink",linkname:B,uname:"",gname:"",devmajor:0,devminor:0};s.entries++,s.symlinks++,e.onEntry?.(I),await i.push(I);return}if(!k.isFile())return;if(k.nlink>1){let B=`${k.dev}:${k.ino}`,I=x.get(B);if(I!==void 0){let O={name:M,mode:k.mode&4095,uid:k.uid,gid:k.gid,size:0,mtime:ee(k),type:"hardlink",linkname:I,uname:"",gname:"",devmajor:0,devminor:0};s.entries++,s.hardlinks++,e.onEntry?.(O),await i.push(O);return}x.set(B,M)}let N=k.size,R={name:M,mode:k.mode&4095,uid:k.uid,gid:k.gid,size:N,mtime:ee(k),type:"file",linkname:"",uname:"",gname:"",devmajor:0,devminor:0,absolute:y};if(N<=_s)if(c)if(d){let B=performance.now();R.data=Xt(y),f+=performance.now()-B}else R.data=Xt(y);else if(l)R.prefetch=Bun.file(y).arrayBuffer().then((B)=>new Uint8Array(B)),R.prefetch.catch(()=>{return});else R.prefetch=Rs(y),R.prefetch.catch(()=>{return});s.entries++,s.files++,e.onEntry?.(R),await i.push(R)};try{let b=[...r].sort();for(let y of b)await p(y);i.close(),v("producerMs",performance.now()-h),v("producerReadMs",f)}catch(b){throw i.close(b),b}})();function*w(E){let _=Le(E,{paxPrefix:z.basename(E.name)||"entry"});for(let x of _.preamble)yield x;yield _.header}let m=async function*(E,_){if(_===0)return;let x=vn(E),p=_;for await(let b of x){n?.throwIfAborted();let y=b,k=Math.min(y.length,p);if(k>0)p-=k,yield k===y.length?y:y.subarray(0,k);if(p<=0)break}if(x.destroy?.(),await x.cancel?.().catch(()=>{return}),p>0){let b=Buffer.alloc(Math.min(p,1048576));while(p>0){let y=Math.min(p,b.length);p-=y,yield b.subarray(0,y)}}},S=0,C=performance.now();try{while(!0){let E=await i.shift();if(!E)break;n?.throwIfAborted();for(let p of w(E))yield p;if(E.type!=="file")continue;e.onFileBytes?.(E.size),s.uncompressedBytes+=E.size;let _=0;if(E.data){let p=E.data,b=Math.min(p.byteLength,E.size);if(b>0)_=b,yield b===p.byteLength?p:p.subarray(0,b)}else if(E.prefetch){let p=d?performance.now():0,b=await E.prefetch;if(d)S+=performance.now()-p;let y=Math.min(b.byteLength,E.size);if(y>0)_=y,yield y===b.byteLength?b:b.subarray(0,y)}else if(E.absolute)for await(let p of m(E.absolute,E.size))_+=p.byteLength,yield p;if(_<E.size){let p=E.size-_,b=Buffer.alloc(Math.min(p,1048576));while(p>0){let y=Math.min(p,b.length);p-=y,yield b.subarray(0,y)}}let x=E.size%A;if(x!==0)yield Buffer.alloc(A-x);if(o>0&&++u%o===0){let p=globalThis.Bun;if(typeof p?.gc==="function")p.gc(!0)}}if(e.emitEnd!==!1)yield Me;v("consumerMs",performance.now()-C),v("consumerReadMs",S),e.onStats?.(s)}finally{i.close(),await g.catch(()=>{return})}}function Qt(e,t,r){return je({workspace:e.workspace,roots:t,signal:e.signal,disjointRoots:!0,linkedFilesOnly:!0,reemitParentDirs:!0,emitEnd:!1,onEntry:e.onEntry,onStats:(n)=>vt(r,n)})}function Ms(){return{entries:0,files:0,directories:0,symlinks:0,hardlinks:0,uncompressedBytes:0}}function er(e){try{let t=JSON.parse(Xt(e,"utf8"));if(!Array.isArray(t.linkedPaths)||!t.stats)throw Error("Invalid fragment sidecar");return t}catch(t){throw Error(`Cannot read fragment metadata: ${e}`,{cause:t})}}function vt(e,t){e.entries+=t.entries,e.files+=t.files,e.directories+=t.directories,e.symlinks+=t.symlinks,e.hardlinks+=t.hardlinks,e.uncompressedBytes+=t.uncompressedBytes}function tr(e){let t=e.roots[0];if(process.env.FAST_CACHE_FRAGMENT_READY!=="1")return null;if(process.env.FAST_CACHE_PARALLEL_SAVE==="0")return null;if(!t||process.platform!=="linux"&&process.platform!=="darwin"||e.roots.length!==1)return null;let r;try{r=bt(t)}catch{return null}if(!r.isDirectory())return null;let n=Zt(t).sort(),i=Math.max(2,parseInt(process.env.FAST_CACHE_PARALLEL_MIN_CHILDREN??"64",10)),s=parseInt(process.env.FAST_CACHE_PARALLEL_WORKERS??"0",10),o=Math.min(s>0?s:4,Math.max(1,As().length-1),n.length);if(n.length<i||o<2)return null;let a=Math.ceil(n.length/o),c=[];for(let d=0;d<n.length;d+=a)c.push(n.slice(d,d+a).map((l)=>z.join(t,l)));return{root:t,rootStat:r,children:n,groups:c}}async function*Is(e){let t=tr(e);if(!t){yield*je(e);return}let{root:r,rootStat:n,groups:i}=t,s=Ss(z.join(Ts(),"fast-cache-frag-")),o=process.env.FAST_CACHE_FRAGMENT_SCRIPT||"",a=o?[o,"--write-fragment"]:["--write-fragment"],c=i.map((d,l)=>{let u=z.join(s,`${l}.tar`),h=z.join(s,`${l}.hardlinks.json`),f=xs(process.execPath,[...a,u,e.workspace,...d],{env:{...process.env,FAST_CACHE_DEFERRED_HARDLINKS:h},stdio:["ignore","ignore","pipe"]}),g=[];f.stderr?.on("data",(m)=>g.push(m));let w=new Promise((m,S)=>{f.on("error",S),f.on("exit",(C)=>m(C??1))});return{child:f,output:u,sidecar:h,exited:w,stderr:g}});try{let d=Ne(r,e.workspace),l={name:d.endsWith("/")?d:`${d}/`,mode:n.mode&4095,uid:n.uid,gid:n.gid,size:0,mtime:ee(n),type:"dir",linkname:"",uname:"",gname:"",devmajor:0,devminor:0},u=Le(l,{paxPrefix:z.basename(l.name)||"entry"});for(let g of u.preamble)yield g;yield u.header;for(let g of c){let w=await g.exited;if(w!==0)throw Error(`Save fragment failed (${w}): ${Buffer.concat(g.stderr).toString("utf8").slice(-2000)}`);let m=yn(g.output);for await(let S of m)yield S;gn(g.output,{force:!0})}let h=[],f=Ms();for(let g of c){let w=er(g.sidecar);vt(f,w.stats);for(let m of w.linkedPaths)h.push(m)}if(h.length)yield*Qt(e,h,f);if(f.entries++,f.directories+=1,e.emitEnd!==!1)yield Me;v("parallelFragments",i.length),v("deferredHardlinks",f.hardlinks),e.onStats?.(f)}finally{for(let d of c)if(d.child.exitCode===null)d.child.kill("SIGKILL");gn(s,{recursive:!0,force:!0})}}function Sn(e){if((process.platform==="linux"||process.platform==="darwin")&&e.roots.length===1&&process.env.FAST_CACHE_PARALLEL_SAVE!=="0")return En(Is(e));return Ps(e)}var _s=1048576,Bs=64;var Et=ue(()=>{oe();dt()});import{createWriteStream as Qo,writeFileSync as ea}from"node:fs";async function li(e,t,r){let n=Qo(e,{highWaterMark:1048576}),i=process.env.FAST_CACHE_DEFERRED_HARDLINKS,s=[],o,a=je({workspace:t,roots:r,disjointRoots:!0,deferLinkedPath:i?(l)=>s.push(l):void 0,emitEnd:!1,onStats:(l)=>{o=l}}),c=process.env.FAST_CACHE_FRAGMENT_COMPRESSION,d=c==="zstd"||c==="gzip"?Ee(a,c==="gzip"?"gzip":"zstd-without-long"):a;try{for await(let l of d)if(!n.write(l))await new Promise((u,h)=>{n.once("drain",u),n.once("error",h)})}finally{await new Promise((l,u)=>n.end((h)=>h?u(h):l()))}if(i)ea(i,JSON.stringify({linkedPaths:s,stats:o??{entries:0,files:0,directories:0,symlinks:0,hardlinks:0,uncompressedBytes:0}}))}var fi=ue(()=>{Et();Be();ne()});ce();oe();ce();function pi(){let e=process.env.GITHUB_SERVER_URL;if(!e)return!1;let t=new URL(e).hostname.toLowerCase();return t!=="github.com"&&![".ghe.com",".localhost"].some((r)=>t.endsWith(r))}function Te(){if(pi())return"v1";return process.env.ACTIONS_CACHE_SERVICE_V2?"v2":"v1"}function it(){if(Te()==="v2")return process.env.ACTIONS_RESULTS_URL||"";return process.env.ACTIONS_CACHE_URL||process.env.ACTIONS_RESULTS_URL||""}function st(e=process.env,t=process.platform){return t==="linux"&&e.GITHUB_ACTIONS==="true"&&e.RUNNER_ENVIRONMENT==="github-hosted"}function Mt(){if(Te()==="v2")return!!process.env.ACTIONS_RESULTS_URL;return!!process.env.ACTIONS_CACHE_URL}var Br=["none","read","write","write-only"];function Re(){return(process.env.ACTIONS_CACHE_MODE||"").trim().toLowerCase()}function Pr(e=Re()){if(!Br.includes(e))return!0;return e==="read"||e==="write"}function Lr(e=Re()){if(!Br.includes(e))return!0;return e==="write"||e==="write-only"}function me(){let e=process.env.ACTIONS_RUNTIME_TOKEN;if(!e)throw Error("Unable to get the ACTIONS_RUNTIME_TOKEN env variable");return e}ce();ne();ie();oe();Be();import{spawn as ko}from"node:child_process";import{createHash as Co}from"node:crypto";import{existsSync as xo}from"node:fs";import*as le from"node:path";import{fileURLToPath as Ao}from"node:url";ie();dt();import{spawnSync as Hi}from"node:child_process";import{chmodSync as Wi,closeSync as Vi,constants as se,fchmodSync as Gi,futimesSync as Ji,lstatSync as en,mkdirSync as qi,openSync as ft,realpathSync as tn,unlinkSync as Ki,utimesSync as ji,writeSync as rn,writevSync as Yi}from"node:fs";import{link as Xi,lstat as ut,lutimes as Zi,mkdir as Qi,open as ht,realpath as Wt,rmdir as es,symlink as ts,unlink as Vt}from"node:fs/promises";import{availableParallelism as rs,cpus as ns}from"node:os";import*as L from"node:path";import{mkdtempSync as _i,rmSync as Bi,writeFileSync as Pi}from"node:fs";import{createRequire as Li}from"node:module";import{tmpdir as Mi}from"node:os";import{join as qr}from"node:path";import{Worker as Ii}from"node:worker_threads";var zt=`// Linux x86-64 ABI. Compiled in memory by Bun's bundled TCC; no system
+`,"utf8")}else jr(e,`${t}=${r}
+`,"utf8");return!0}function Ue(e,t){let r=process.env[Ss(e)]??"";if(t?.trimWhitespace!==!1)r=r.trim();if(t?.required&&!r)throw Error(`Input required and not supplied: ${e}`);return r}function tn(e){let t=parseInt(Ue(e),10);return isNaN(t)||t<0?void 0:t}function st(e,t){if(!en(process.env.GITHUB_OUTPUT,e,t))process.stdout.write(`::set-output name=${Qr(e)}::${Ie(t)}
+`)}function rn(e,t){if(!en(process.env.GITHUB_STATE,e,t))process.stdout.write(`::save-state name=${Qr(e)}::${Ie(t)}
+`)}function nn(e){return process.env[`STATE_${e}`]??""}function at(e){if(e)process.stdout.write(`::add-mask::${Ie(e)}
+`)}function tr(){return process.env.RUNNER_DEBUG==="1"}function j(e){process.stdout.write(`${e}
+`)}function Z(e){if(tr())process.stdout.write(`${e}
+`)}function ne(e){process.stdout.write(`::warning::${Ie(e)}
+`)}function ot(e){process.stdout.write(`::error::${Ie(e)}
+`)}function vt(e){Zr=!0,ot(e instanceof Error?e.message:e)}function sn(){return Zr}var Zr=!1;var ye=()=>{};import{appendFileSync as _s}from"node:fs";function Ct(){try{return process.memoryUsage.rss()}catch{return 0}}function ve(){return Re}function cn(){if(!Re)return;an=performance.now(),on=process.cpuUsage(),Le=Ct(),_t.clear(),rr.length=0;for(let e of Object.keys(Te))delete Te[e];ct??=setInterval(()=>{let e=Ct();if(e>Le)Le=e},50),ct.unref?.()}function re(e){if(!Re)return;_t.set(e,performance.now())}function ee(e,t){if(!Re)return;let r=_t.get(e);if(r===void 0)return;_t.delete(e);let n=performance.now();if(rr.push({name:e,startMs:r,endMs:n,bytes:t?.bytes,meta:t?.meta}),t?.bytes!==void 0)Te[e]=(Te[e]??0)+t.bytes;if(t?.meta)Object.assign(St,t.meta)}function te(e,t){if(Re)Te[e]=(Te[e]??0)+t}function m(e,t){if(Re)St[e]=t}function dn(){if(!Re)return;let e=Ct();if(e>Le)Le=e;let t=process.cpuUsage(on),r=performance.now()-an;try{let a=process.memoryUsage();St.memoryEnd={heapUsed:a.heapUsed,heapTotal:a.heapTotal,external:a.external,arrayBuffers:a.arrayBuffers,rss:a.rss}}catch{}let n={};for(let a of rr){let o=(a.endMs??performance.now())-a.startMs;n[a.name]=(n[a.name]??0)+o}let i={wallMs:r,cpuUserMs:t.user/1e3,cpuSystemMs:t.system/1e3,peakRssBytes:Le,spans:n,bytes:{...Te},meta:{...St}};if(ct)clearInterval(ct),ct=void 0;let s=process.env.FAST_CACHE_METRICS_FILE;if(s)_s(s,`${JSON.stringify(i)}
+`,"utf8");Z(`[metrics] wall=${r.toFixed(1)}ms cpu=${(i.cpuUserMs+i.cpuSystemMs).toFixed(1)}ms rss=${Math.round(Le/1048576)}MiB`);for(let[a,o]of Object.entries(n).sort((c,d)=>d[1]-c[1]))Z(`[metrics] ${a}=${o.toFixed(1)}ms`);return i}var Re,rr,Te,St,_t,an,on,Le,ct;var oe=pe(()=>{ye();Re=!!process.env.FAST_CACHE_METRICS_FILE||process.env.FAST_CACHE_METRICS==="1"||process.env.RUNNER_DEBUG==="1",rr=[],Te={},St={},_t=new Map,an=performance.now(),on=process.cpuUsage(),Le=Ct()});var pn="1.0",gn=10737418240,yn="github.actions.results.api.v1.CacheService",He="@actions/cache-6.2.0",wn=2,bn=5e3,kn="cache read denied:",En="cache write denied:";var le=()=>{};var ie,se,Ce,ir,dt,J,O;var ue=pe(()=>{ie=class ie extends Error{name="ValidationError"};se=class se extends Error{name="ReserveCacheError"};Ce=class Ce extends se{name="CacheWriteDeniedError"};ir=class ir extends Error{name="CacheReadDeniedError"};dt=class dt extends Error{name="FinalizeCacheError"};J=class J extends Error{name="HttpError";statusCode;constructor(e,t){super(e),this.statusCode=t}};O=class O extends Error{name="ArchiveError"}});import{constants as sr,createGunzip as xs,createGzip as As,createZstdCompress as vn,createZstdDecompress as Ls,zstdCompressSync as Ts}from"node:zlib";import{Transform as Rs}from"node:stream";import{spawn as Ns,spawnSync as Os}from"node:child_process";import{availableParallelism as Sn,cpus as Ms}from"node:os";function Cn(e){if(e.length>=4){if(e[0]===40&&e[1]===181&&e[2]===47&&e[3]===253)return"zstd";if(e[0]>=80&&e[0]<=95&&e[1]===42&&e[2]===77&&e[3]===24)return"zstd";if(e[0]===31&&e[1]===139)return"gzip"}return"tar"}function Tt(e,t=!1){switch(e){case"zstd":return Ls({chunkSize:524288,readableHighWaterMark:524288,writableHighWaterMark:4194304});case"gzip":return xs();case"tar":return}}function xn(e,t){if(e==="gzip")return As({level:Bs(t)});let r=process.env.FAST_CACHE_ZSTD_WORKERS,n=r!==void 0?Math.max(0,parseInt(r,10)||0):0,i=process.env.FAST_CACHE_ZSTD_JOB_SIZE,s=i!==void 0?Math.max(0,parseInt(i,10)||0):0,a={level:t??3};if(n>0){let o={[sr.ZSTD_c_nbWorkers]:n};if(s>0)o[sr.ZSTD_c_jobSize]=s;a.params=o}try{return vn(a)}catch{return vn({level:t??3})}}function Fs(){if(process.env.FAST_CACHE_ZSTD_PROCESS==="0")return!1;if(typeof Bun<"u"&&typeof Bun.which==="function")return Bun.which("zstd")!==null;try{return Os("zstd",["--version"],{stdio:"ignore",timeout:5e3}).status===0}catch{return!1}}function ar(e=!1){let t=process.platform==="darwin"&&!e?5:3,r=process.env.FAST_CACHE_ZSTD_LEVEL,n=r!==void 0?parseInt(r,10):t;return Number.isFinite(n)?Math.max(1,Math.min(22,n)):t}function Ps(){let e=typeof Sn==="function"?Sn():Ms().length;return e>=3?String(e-1):"0"}function _n(e){if(e!=="gzip"&&Fs()){let t=ar(),r=process.env.FAST_CACHE_ZSTD_THREADS??Ps();return new An(["-q",`-${t}`,`-T${r}`])}return xn(e,e==="gzip"?void 0:ar())}function Bs(e){if(e===void 0)return 6;return Math.max(0,Math.min(9,e))}function $e(e){return new Promise((t,r)=>{let n=!1,i=()=>{e.off("drain",a),e.off("error",o)},s=(c)=>{if(n)return;if(n=!0,i(),c)r(c);else t()},a=()=>s(),o=(c)=>s(c);if(e.once("drain",a),e.once("error",o),!e.writableNeedDrain){s();return}queueMicrotask(()=>{if(!e.writableNeedDrain)s()})})}async function*Ln(e,t,r){if(t==="gzip"){yield*Ne(e,t,r,_n);return}let n=e[Symbol.asyncIterator](),i=[],s=0,a=!1,o=!1;try{while(s<Ds){let d=await n.next();if(d.done){a=!0;break}i.push(d.value),s+=d.value.byteLength}if(a){o=!0;let d=Buffer.concat(i);i.length=0;let l=Ts(d,{params:{[sr.ZSTD_c_compressionLevel]:ar(!0)}});if(r?.(d.byteLength),l.byteLength>0)yield l;return}async function*c(){for(let d=0;d<i.length;d++)yield i[d];i.length=0;for(;;){let d=await n.next();if(d.done){o=!0;return}yield d.value}}yield*Ne(c(),t,r,_n)}finally{if(!o)await n.return?.().catch(()=>{return})}}async function*Ne(e,t,r,n=xn){let i=n(t),s=67108864,a=[],o=0,c=!1,d,l,u=!1,h=!1,f;i.on("data",(p)=>{if(a.push(p),o+=p.byteLength,o>=67108864)c=!0;l?.()}),i.on("error",(p)=>{f=p,u=!0,c=!1,d?.(),d=void 0,l?.()}),i.on("end",()=>{if(!h&&!f)f=Error("compression stream ended before the input was fully written");u=!0,c=!1,d?.(),d=void 0,l?.()});let y=0,b=0,w=(async()=>{try{let p=e[Symbol.asyncIterator]();while(!0){let g=performance.now(),_=await p.next();if(y+=performance.now()-g,_.done)break;let S=_.value;r?.(S.byteLength);while(c)await new Promise((x)=>{d=x});let R=performance.now();if(!i.write(S))await $e(i);b+=performance.now()-R}h=!0,i.end(),m("compressSourceWaitMs",y),m("compressWriteMs",b)}catch(p){i.destroy(p)}})();try{while(!0){while(a.length){let p=a.shift();if(o-=p.byteLength,c&&o<=33554432){c=!1;let g=d;d=void 0,g?.()}yield p}if(u)break;await new Promise((p)=>{l=p})}if(await w,f)throw f}finally{if(c=!1,d?.(),d=void 0,!u)i.destroy();await w.catch(()=>{return})}}var An,Ds=3145728;var Ke=pe(()=>{le();oe();An=class An extends Rs{child;constructor(e){super(),this.child=Ns("zstd",e,{stdio:["pipe","pipe","ignore"]}),this.child.stdout.on("data",(t)=>{if(!this.push(t))this.child.stdout.pause()}),this.child.on("error",(t)=>this.destroy(t)),this.child.stdin.on("error",(t)=>this.destroy(t))}_read(){this.child.stdout?.resume()}_transform(e,t,r){if(this.child.stdin.write(e))r();else this.child.stdin.once("drain",()=>r())}_flush(e){this.child.stdin.end(),this.child.stdout.once("end",()=>e())}_destroy(e,t){try{this.child.kill("SIGTERM")}catch{}t(e)}}});function lt(e,t,r){if(e[t]===0)return"";let n=t,i=t+r;while(n<i&&e[n]!==0)n++;return e.toString("utf8",t,n)}function ce(e,t,r){if(e[t]&128){let a=(e[t]&64)!==0?-1:0;for(let o=t;o<t+r;o++){let c=o===t?e[o]&127:e[o];a=a*256+c}return a}let n=t+r;while(t<n&&(e[t]===0||e[t]===32))t++;while(n>t&&(e[n-1]===0||e[n-1]===32))n--;let i=0;for(let s=t;s<n;s++){let a=e[s]-48;if(a<0||a>7){let o=parseInt(e.toString("ascii",t,n),8);return Number.isNaN(o)?0:o}i=i*8+a}return i}function Tn(e,t=0,r=!0){if(e.length<N)throw new O("Tar header is shorter than 512 bytes");if(r){let c=ce(e,148,8),d=0,l=0;for(let u=0;u<N;u++){let h=u>=148&&u<156?32:e[u];d+=h,l+=h>127?h-256:h}if(c!==d&&c!==l)throw new O(`Tar header checksum mismatch at offset ${t}: expected ${c}, got ${d}`)}let n=lt(e,0,100),i=lt(e,345,155),s=i?`${i}/${n}`:n,a=String.fromCharCode(e[156]||48),o;switch(a){case"0":case"\x00":case"7":o="file";break;case"1":o="hardlink";break;case"2":o="symlink";break;case"3":o="char";break;case"4":o="block";break;case"5":o="dir";break;case"6":o="fifo";break;case"S":o="file";break;case"x":o="pax";break;case"g":o="globalPax";break;case"L":o="longname";break;case"K":o="longlink";break;default:throw new O(`Unsupported tar type flag '${a}' for entry ${s}`)}return{entry:{name:s,mode:ce(e,100,8)&4095,uid:ce(e,108,8),gid:ce(e,116,8),size:ce(e,124,12),mtime:ce(e,136,12),type:o,linkname:lt(e,157,100),uname:lt(e,265,32),gname:lt(e,297,32),devmajor:ce(e,329,8),devminor:ce(e,337,8),sparse:a==="S"},headerOffset:t}}function or(e){if(e.length<N)return!1;for(let t=0;t<N;t++)if(e[t]!==0)return!1;return!0}function cr(e){let t=new Map,r=0;while(r<e.length){let n=r;while(n<e.length&&e[n]!==32)n++;if(n>=e.length)break;let i=parseInt(e.toString("ascii",r,n),10);if(!Number.isFinite(i)||i<=0||r+i>e.length)throw new O("Malformed PAX extended header");let s=e.toString("utf8",n+1,r+i-1),a=s.indexOf("=");if(a>0)t.set(s.slice(0,a),s.slice(a+1));r+=i}return t}function Rn(e,t){let r=t.get("path");if(r!==void 0)e.name=r;let n=t.get("linkpath");if(n!==void 0)e.linkname=n;let i=t.get("size");if(i!==void 0){let l=Number(i);if(!Number.isFinite(l)||l<0)throw new O(`Invalid PAX size '${i}'`);e.size=l}let s=t.get("mtime");if(s!==void 0){let l=Number(s);if(Number.isFinite(l))e.mtime=l}let a=t.get("uid");if(a!==void 0)e.uid=Number(a)||0;let o=t.get("gid");if(o!==void 0)e.gid=Number(o)||0;let c=t.get("uname");if(c!==void 0)e.uname=c;let d=t.get("gname");if(d!==void 0)e.gname=d;if(t.has("GNU.sparse.size")||t.has("GNU.sparse.map")||t.has("GNU.sparse.major"))e.sparse=!0;return e}function Rt(e,t,r,n){if(n.length===0)return;e.write(n,t,r,"utf8")}function Oe(e,t,r,n){let i=8**(r-1)-1,s=n;if(s<0)s=0;else if(s>i)s=i;if(Number.isSafeInteger(s)){let o=s;for(let c=t+r-2;c>=t;c--)e[c]=48+o%8,o=Math.floor(o/8);e[t+r-1]=0;return}let a=s.toString(8).padStart(r-1,"0");e.write(a,t,r-1,"ascii"),e[t+r-1]=0}function Is(e){let t=0;for(let r=0;r<148;r+=4)t+=e[r]+e[r+1]+e[r+2]+e[r+3];t+=256;for(let r=156;r<N;r+=4)t+=e[r]+e[r+1]+e[r+2]+e[r+3];return t}function Us(e){let t=Is(e);for(let r=153;r>=148;r--)e[r]=48+t%8,t=Math.floor(t/8);e[154]=0,e[155]=32}function dr(e,t){Rt(t,0,100,e.name),Oe(t,100,8,e.mode&4095),Oe(t,108,8,e.uid),Oe(t,116,8,e.gid),Oe(t,124,12,e.size),Oe(t,136,12,Math.max(0,Math.floor(e.mtime))),t[156]=Ws(e.type),Rt(t,157,100,e.linkname),t.write("ustar",257,6,"ascii"),t[263]=48,t[264]=48,Rt(t,265,32,e.uname),Rt(t,297,32,e.gname),Oe(t,329,8,e.devmajor),Oe(t,337,8,e.devminor),Us(t)}function Nt(e){let t=Buffer.alloc(N);return dr(e,t),t}function Ws(e){switch(e){case"file":return 48;case"hardlink":return 49;case"symlink":return 50;case"char":return 51;case"block":return 52;case"dir":return 53;case"fifo":return 54;case"pax":return 120;case"globalPax":return 103;case"longname":return 76;case"longlink":return 75}}function Ve(e,t){let r=Buffer.byteLength(e)+Buffer.byteLength(t)+3;while(!0){let n=Buffer.byteLength(String(r))+Buffer.byteLength(e)+Buffer.byteLength(t)+3;if(n===r)break;r=n}return Buffer.from(`${r} ${e}=${t}
+`,"utf8")}function lr(e){return Buffer.byteLength(e.name)>100||Buffer.byteLength(e.linkname)>100||e.size>8589934591||e.mtime<0||e.mtime>8589934591||e.uid>2097151||e.gid>2097151}function Ge(e,t={}){if(!lr(e))return{preamble:[],header:Nt(e)};let r=[];if(Buffer.byteLength(e.name)>100)r.push(Ve("path",e.name));if(e.linkname.length>0&&Buffer.byteLength(e.linkname)>100)r.push(Ve("linkpath",e.linkname));if(e.size>8589934591)r.push(Ve("size",String(e.size)));if(e.mtime<0||e.mtime>8589934591)r.push(Ve("mtime",String(e.mtime)));if(e.uid>2097151)r.push(Ve("uid",String(e.uid)));if(e.gid>2097151)r.push(Ve("gid",String(e.gid)));if(r.length===0)return{preamble:[],header:Nt(e)};let n={...e},i=[];if(r.length>0){let s=Buffer.concat(r),o={name:`PaxHeaders/${(t.paxPrefix??"entry").slice(0,80)}`,mode:420,uid:e.uid,gid:e.gid,size:s.length,mtime:e.mtime,type:"pax",linkname:"",uname:e.uname,gname:e.gname,devmajor:0,devminor:0};i.push(Nt(o),s);let c=s.length%N;if(c)i.push(Buffer.alloc(N-c));if(n.name=e.name.slice(0,100),n.linkname=e.linkname.slice(0,100),n.size>8589934591)n.size=0;if(n.mtime<0)n.mtime=0;if(n.uid>2097151)n.uid=0;if(n.gid>2097151)n.gid=0}return{preamble:i,header:Nt(n)}}var N=512,nd,id,Ye;var Ot=pe(()=>{ue();nd=20*N,id=Buffer.alloc(N);Ye=Buffer.alloc(N*2)});var ri=`// Native directory walker for the save path.
+//
+// The walker is depth first and returns children in the same order as the JS
+// fallback (sorted by JS string order). It keeps one directory descriptor per
+// open level and resolves children with openat/fstatat, so no absolute path is
+// looked up again per entry.
+//
+// Linux x86-64 is the production target. There the file is compiled in memory
+// by Bun's bundled TCC and no system development headers are required: libc
+// entry points and the kernel structures used below are declared locally. On
+// other POSIX hosts the same state machine compiles with the system headers;
+// that path exists so the traversal and record protocol can be tested
+// everywhere, and is only selected when explicitly requested.
+//
+// Record layout, little-endian, mirrored by nativeWalk.ts:
+//   u8 kind, u8 flags, u16 reserved, u32 nameLen,
+//   u32 mode, u32 uid, u32 gid, u32 nlink, u32 linkLen,
+//   u32 sizeLo, u32 sizeHi, u32 inoLo, u32 inoHi,
+//   u32 devLo, u32 devHi, u32 mtimeLo, u32 mtimeHi, u32 reserved,
+//   name NUL, link NUL
+// kind: 0 directory, 1 regular file, 2 symlink, 3 other, 255 error.
+// An error record stores the errno in the mode field and the path in name.
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#if defined(__linux__) && defined(__x86_64__)
+// x86-64 Linux ABI constants and libc entry points, declared locally because
+// the runtime image may have no development headers.
+extern void *malloc(unsigned long);
+extern void *realloc(void *, unsigned long);
+extern void free(void *);
+extern int open(const char *, int, ...);
+extern int openat(int, const char *, int, ...);
+extern int close(int);
+extern int fstatat(int, const char *, void *, int);
+extern int fstat(int, void *);
+extern void *memcpy(void *, const void *, unsigned long);
+extern void *memset(void *, int, unsigned long);
+extern long readlinkat(int, const char *, char *, unsigned long);
+extern long syscall(long, ...);
+extern int *__errno_location(void);
+extern void qsort(void *, unsigned long, unsigned long, int (*)(const void *, const void *));
+extern int clock_gettime(int, void *);
+extern long read(int, void *, unsigned long);
+#define AT_FDCWD (-100)
+#define AT_SYMLINK_NOFOLLOW 0x100
+#define O_RDONLY 0
+#define O_DIRECTORY 0x10000
+#define O_CLOEXEC 0x80000
+#define O_NOFOLLOW 0x20000
+#define O_NONBLOCK 0x800
+#define EINTR 4
+#define ENOENT 2
+#define EINVAL 22
+#define ENOMEM 12
+#define EACCES 13
+#define ENOTDIR 20
+#define EMFILE 24
+#define ENFILE 23
+#define ENAMETOOLONG 36
+#define ELOOP 40
+#define ENOBUFS 105
+#define ENOSYS 38
+#define EIO 5
+#define DT_UNKNOWN 0
+#define DT_DIR 4
+#define DT_REG 8
+#define DT_LNK 10
+#define lastError() (*__errno_location())
+#else
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#define lastError() (errno)
+#endif
+
+enum {
+    RECORD_HEADER = 64,
+    KIND_DIR = 0,
+    KIND_FILE = 1,
+    KIND_LINK = 2,
+    KIND_OTHER = 3,
+    KIND_ERROR = 255,
+#if defined(__aarch64__)
+    SYS_GETDENTS64 = 61,
+#else
+    SYS_GETDENTS64 = 217,
+#endif
+    MAX_RECORDS = 1024,
+    MAX_SLOTS = 4,
+    MAX_LINK = 65536,
+    READ_WINDOW = 64,
+    // walkCounter indices. Timing counters are nanoseconds; the rest are calls.
+    COUNTER_GETDENTS_NS = 0,
+    COUNTER_STAT_NS = 1,
+    COUNTER_SORT_NS = 2,
+    COUNTER_PATH_NS = 3,
+    COUNTER_OPEN_NS = 4,
+    COUNTER_READLINK_NS = 5,
+    COUNTER_GETDENTS_CALLS = 6,
+    COUNTER_STAT_CALLS = 7,
+    COUNTER_OPEN_CALLS = 8,
+    COUNTER_CLOSE_CALLS = 9,
+    COUNTER_READLINK_CALLS = 10,
+    COUNTER_RECORDS = 11,
+    COUNTER_READ_NS = 12,
+    COUNTER_READ_WAIT_NS = 13,
+    COUNTER_READ_CALLS = 14,
+    COUNTER_READ_BYTES = 15,
+    COUNTER_ENCODE_NS = 16,
+    COUNTER_SUMMARY_ENTRIES = 17,
+    COUNTER_SUMMARY_FILES = 18,
+    COUNTER_SUMMARY_DIRS = 19,
+    COUNTER_SUMMARY_SYMLINKS = 20,
+    COUNTER_SUMMARY_HARDLINKS = 21,
+    COUNTER_SUMMARY_BYTES = 22,
+    COUNTER_FSTAT_NS = 23,
+    COUNTER_FSTAT_CALLS = 24,
+    COUNTER_PAX = 25,
+    COUNTER_PAX_BYTES = 26,
+    COUNTER_COUNT = 27
+};
+
+#define S_IFMT_ 0170000
+#define S_IFDIR_ 0040000
+#define S_IFREG_ 0100000
+#define S_IFLNK_ 0120000
+
+typedef struct {
+    unsigned mode;
+    unsigned uid;
+    unsigned gid;
+    unsigned long long nlink;
+    unsigned long long ino;
+    unsigned long long dev;
+    unsigned long long size;
+    long long mtime;
+} EntryStat;
+
+typedef struct {
+    int fd;
+    int loaded;
+    unsigned parentLen;
+    unsigned count;
+    unsigned index;
+    char *blob;
+    char **names;
+} Frame;
+
+// One entry waiting to be written to the caller's buffer, in walk order.
+typedef struct {
+    char *path;
+    unsigned pathCap;
+    EntryStat info;
+    char *link;
+    unsigned linkCap;
+    unsigned linkLen;
+    int error;
+    int fd;
+    int headerWritten;
+    unsigned long long remaining;
+    unsigned long long padding;
+    unsigned reason;
+} Pending;
+
+typedef struct {
+    Frame *frames;
+    unsigned depth;
+    unsigned capacity;
+    char *path;
+    unsigned pathLen;
+    unsigned pathCap;
+    EntryStat rootStat;
+    int rootPending;
+    int pendingError;
+    char *pendingPath;
+    int timing;
+    unsigned long long counters[COUNTER_COUNT];
+    Pending *pending;
+    unsigned pendingHead;
+    unsigned pendingTail;
+    int encode;
+    char *workspace;
+    unsigned workspaceLen;
+    char *nameBuf;
+    unsigned nameCap;
+} Walker;
+
+static Walker *walkers[MAX_SLOTS];
+
+static int releaseFrameFd(Walker *walker, unsigned exclude);
+
+#if defined(__linux__) && defined(__x86_64__)
+// x86-64 Linux stat layout written by fstatat. Field offsets are part of the
+// kernel ABI; only the fields used by the save path are named.
+typedef struct {
+    unsigned long long dev;      // 0
+    unsigned long long ino;      // 8
+    unsigned long long nlink;    // 16
+    unsigned mode;               // 24
+    unsigned uid;                // 28
+    unsigned gid;                // 32
+    unsigned pad0;               // 36
+    unsigned long long rdev;     // 40
+    long long size;              // 48
+    long long blksize;           // 56
+    long long blocks;            // 64
+    long long atimeSec;          // 72
+    long long atimeNsec;         // 80
+    long long mtimeSec;          // 88
+    long long mtimeNsec;         // 96
+    long long ctimeSec;          // 104
+    long long ctimeNsec;         // 112
+    long long reserved[3];       // 120
+} LinuxStat;
+#endif
+
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
+// linux_dirent64 is the same kernel ABI on x86-64 and arm64.
+typedef struct {
+    unsigned long long ino;
+    long long off;
+    unsigned short reclen;
+    unsigned char type;
+    char name[];
+} LinuxDirent;
+#endif
+
+static unsigned strLen(const char *text) {
+    unsigned length = 0;
+    while (text[length]) length++;
+    return length;
+}
+
+// Nanosecond clock for the optional walk breakdown. Timing is off unless the
+// caller asks for it, so production walks pay no clock calls.
+static unsigned long long nowNs(void) {
+#if defined(__linux__) && defined(__x86_64__)
+    struct {
+        long seconds;
+        long nanoseconds;
+    } stamp;
+    clock_gettime(1, &stamp); // CLOCK_MONOTONIC
+    return (unsigned long long)stamp.seconds * 1000000000ULL + (unsigned long long)stamp.nanoseconds;
+#else
+    struct timespec stamp;
+    clock_gettime(CLOCK_MONOTONIC, &stamp);
+    return (unsigned long long)stamp.tv_sec * 1000000000ULL + (unsigned long long)stamp.tv_nsec;
+#endif
+}
+
+static unsigned long long timeStart(Walker *walker) {
+    return walker->timing ? nowNs() : 0;
+}
+
+static void timeAdd(Walker *walker, int counter, unsigned long long start) {
+    if (walker->timing) walker->counters[counter] += nowNs() - start;
+}
+
+static char *dupString(const char *text) {
+    unsigned length = strLen(text);
+    char *copy = malloc(length + 1);
+    if (!copy) return 0;
+    memcpy(copy, text, length + 1);
+    return copy;
+}
+
+static int skipError(int error) {
+    return error == ENOENT || error == ENOTDIR || error == EACCES || error == ELOOP;
+}
+
+static int statEntry(int dirfd, const char *name, EntryStat *out) {
+#if defined(__linux__) && defined(__x86_64__)
+    LinuxStat info;
+    if (fstatat(dirfd, name, &info, AT_SYMLINK_NOFOLLOW)) return -lastError();
+    out->mode = info.mode;
+    out->uid = info.uid;
+    out->gid = info.gid;
+    out->nlink = info.nlink;
+    out->ino = info.ino;
+    out->dev = info.dev;
+    out->size = (unsigned long long)info.size;
+    out->mtime = info.mtimeSec;
+#else
+    struct stat info;
+    if (fstatat(dirfd, name, &info, AT_SYMLINK_NOFOLLOW)) return -errno;
+    out->mode = (unsigned)info.st_mode;
+    out->uid = (unsigned)info.st_uid;
+    out->gid = (unsigned)info.st_gid;
+    out->nlink = (unsigned long long)info.st_nlink;
+    out->ino = (unsigned long long)info.st_ino;
+    out->dev = (unsigned long long)info.st_dev;
+    out->size = (unsigned long long)info.st_size;
+    out->mtime = (long long)info.st_mtime;
+#endif
+    return 0;
+}
+
+static int isDir(unsigned mode) { return (mode & S_IFMT_) == S_IFDIR_; }
+static int isFile(unsigned mode) { return (mode & S_IFMT_) == S_IFREG_; }
+static int isLink(unsigned mode) { return (mode & S_IFMT_) == S_IFLNK_; }
+
+static int openDirectory(const char *path) {
+    return open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+}
+
+static int openChildDirectory(int parent, const char *name) {
+    return openat(parent, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+}
+
+static int appendPath(Walker *walker, const char *name) {
+    unsigned nameLen = strLen(name);
+    int slash = !(walker->pathLen == 1 && walker->path[0] == '/');
+    unsigned long need = (unsigned long)walker->pathLen + (slash ? 1 : 0) + nameLen + 1;
+    if (need > walker->pathCap) {
+        unsigned long cap = walker->pathCap ? walker->pathCap : 256;
+        while (cap < need) cap *= 2;
+        char *grown = realloc(walker->path, cap);
+        if (!grown) return -1;
+        walker->path = grown;
+        walker->pathCap = (unsigned)cap;
+    }
+    unsigned at = walker->pathLen;
+    if (slash) walker->path[at++] = '/';
+    for (unsigned i = 0; i < nameLen; i++) walker->path[at++] = name[i];
+    walker->path[at] = 0;
+    walker->pathLen = at;
+    return 0;
+}
+
+static void restorePath(Walker *walker, unsigned length) {
+    walker->pathLen = length;
+    walker->path[length] = 0;
+}
+
+static int appendBlob(char **blob, unsigned *length, unsigned *capacity, unsigned char type, const char *name) {
+    unsigned nameLen = strLen(name) + 2;
+    if (*length + nameLen > *capacity) {
+        unsigned cap = *capacity ? *capacity : 4096;
+        while (cap < *length + nameLen) cap *= 2;
+        char *grown = realloc(*blob, cap);
+        if (!grown) return -1;
+        *blob = grown;
+        *capacity = cap;
+    }
+    (*blob)[(*length)++] = (char)type;
+    memcpy(*blob + *length, name, nameLen - 1);
+    *length += nameLen - 1;
+    return 0;
+}
+
+// JS receives directory names as UTF-8 decoded strings, so a name that is not
+// valid UTF-8 cannot be addressed again from JS. The JS fallback lists it and
+// then fails to lstat the replacement-character path; skip it up front so the
+// native walk has the same effective entry set.
+static int validUtf8(const char *text) {
+    const unsigned char *p = (const unsigned char *)text;
+    while (*p) {
+        unsigned first = *p++;
+        if (first < 0x80) continue;
+        unsigned count;
+        unsigned code;
+        unsigned minimum;
+        if ((first & 0xE0) == 0xC0) {
+            count = 1;
+            code = first & 0x1F;
+            minimum = 0x80;
+        } else if ((first & 0xF0) == 0xE0) {
+            count = 2;
+            code = first & 0x0F;
+            minimum = 0x800;
+        } else if ((first & 0xF8) == 0xF0) {
+            count = 3;
+            code = first & 0x07;
+            minimum = 0x10000;
+        } else {
+            return 0;
+        }
+        for (unsigned i = 0; i < count; i++) {
+            if ((*p & 0xC0) != 0x80) return 0;
+            code = (code << 6) | (*p++ & 0x3F);
+        }
+        if (code < minimum || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+// Collect NUL-terminated child names, excluding "." and "..".
+static int collectNames(Walker *walker, int fd, char **outBlob, unsigned *outCount) {
+    char *blob = 0;
+    unsigned length = 0;
+    unsigned capacity = 0;
+    unsigned count = 0;
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
+    char buffer[64 * 1024];
+    for (;;) {
+        unsigned long long started = timeStart(walker);
+        long bytes = syscall(SYS_GETDENTS64, fd, buffer, (unsigned long)sizeof(buffer));
+        timeAdd(walker, COUNTER_GETDENTS_NS, started);
+        if (walker->timing) walker->counters[COUNTER_GETDENTS_CALLS]++;
+        if (bytes < 0) {
+            int error = lastError();
+            if (error == EINTR) continue;
+            free(blob);
+            return -error;
+        }
+        if (bytes == 0) break;
+        long at = 0;
+        while (at < bytes) {
+            LinuxDirent *entry = (LinuxDirent *)(buffer + at);
+            at += entry->reclen;
+            if (entry->name[0] == '.' &&
+                (entry->name[1] == 0 || (entry->name[1] == '.' && entry->name[2] == 0))) {
+                continue;
+            }
+            if (!validUtf8(entry->name)) continue;
+            if (appendBlob(&blob, &length, &capacity, entry->type, entry->name) < 0) {
+                free(blob);
+                return -ENOMEM;
+            }
+            count++;
+        }
+    }
+#else
+    unsigned long long started = timeStart(walker);
+    if (walker->timing) walker->counters[COUNTER_GETDENTS_CALLS]++;
+    int copy = dup(fd);
+    if (copy < 0) {
+        int error = errno;
+        if ((error == EMFILE || error == ENFILE) &&
+            releaseFrameFd(walker, walker->depth - 1)) {
+            copy = dup(fd);
+        }
+        if (copy < 0) return -errno;
+    }
+    DIR *dir = fdopendir(copy);
+    if (!dir) {
+        close(copy);
+        return -errno;
+    }
+    struct dirent *entry;
+    while ((entry = readdir(dir))) {
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        if (!validUtf8(entry->d_name)) continue;
+        if (appendBlob(&blob, &length, &capacity, entry->d_type, entry->d_name) < 0) {
+            closedir(dir);
+            free(blob);
+            return -ENOMEM;
+        }
+        count++;
+    }
+    closedir(dir);
+    timeAdd(walker, COUNTER_GETDENTS_NS, started);
+#endif
+    *outBlob = blob;
+    *outCount = count;
+    return 0;
+}
+
+// Decode one UTF-8 code point to a UTF-16 code unit. Invalid sequences become
+// U+FFFD, matching the replacement characters JS produces when it decodes the
+// same directory entry. A supplementary code point leaves its low surrogate
+// pending for the next call.
+static unsigned nextUnit(const unsigned char **cursor, unsigned *pendingLow) {
+    if (*pendingLow) {
+        unsigned unit = *pendingLow;
+        *pendingLow = 0;
+        return unit;
+    }
+    const unsigned char *p = *cursor;
+    unsigned first = *p;
+    unsigned code;
+    if (first < 0x80) {
+        p++;
+        code = first;
+    } else if ((first & 0xE0) == 0xC0) {
+        if ((p[1] & 0xC0) != 0x80) {
+            p++;
+            code = 0xFFFD;
+        } else {
+            code = ((first & 0x1F) << 6) | (p[1] & 0x3F);
+            p += 2;
+            if (code < 0x80) code = 0xFFFD;
+        }
+    } else if ((first & 0xF0) == 0xE0) {
+        if ((p[1] & 0xC0) != 0x80) {
+            p++;
+            code = 0xFFFD;
+        } else if ((p[2] & 0xC0) != 0x80) {
+            p += 2;
+            code = 0xFFFD;
+        } else {
+            code = ((first & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F);
+            p += 3;
+            if (code < 0x800 || (code >= 0xD800 && code <= 0xDFFF)) code = 0xFFFD;
+        }
+    } else if ((first & 0xF8) == 0xF0) {
+        if ((p[1] & 0xC0) != 0x80) {
+            p++;
+            code = 0xFFFD;
+        } else if ((p[2] & 0xC0) != 0x80) {
+            p += 2;
+            code = 0xFFFD;
+        } else if ((p[3] & 0xC0) != 0x80) {
+            p += 3;
+            code = 0xFFFD;
+        } else {
+            code = ((first & 0x07) << 18) | ((p[1] & 0x3F) << 12) |
+                ((p[2] & 0x3F) << 6) | (p[3] & 0x3F);
+            p += 4;
+            if (code < 0x10000 || code > 0x10FFFF) code = 0xFFFD;
+        }
+    } else {
+        p++;
+        code = 0xFFFD;
+    }
+    if (code > 0xFFFF) {
+        code -= 0x10000;
+        *pendingLow = 0xDC00 + (code & 0x3FF);
+        code = 0xD800 + (code >> 10);
+    }
+    *cursor = p;
+    return code;
+}
+
+// JS Array#sort compares UTF-16 code units, not UTF-8 bytes. ASCII prefixes
+// compare identically as bytes, and almost every path here is ASCII, so skip
+// the decoder until the first differing or non-ASCII byte.
+static int compareNames(const void *left, const void *right) {
+    const unsigned char *a = (const unsigned char *)*(const char *const *)left;
+    const unsigned char *b = (const unsigned char *)*(const char *const *)right;
+    while (*a == *b && *a && *a < 0x80) {
+        a++;
+        b++;
+    }
+    if (*a < 0x80 && *b < 0x80) {
+        return *a < *b ? -1 : *a > *b ? 1 : 0;
+    }
+    unsigned pendingA = 0;
+    unsigned pendingB = 0;
+    for (;;) {
+        unsigned unitA = nextUnit(&a, &pendingA);
+        unsigned unitB = nextUnit(&b, &pendingB);
+        if (unitA != unitB) return unitA < unitB ? -1 : 1;
+        if (!unitA) return 0;
+    }
+}
+
+static void popFrame(Walker *walker) {
+    Frame *frame = &walker->frames[--walker->depth];
+    if (frame->fd >= 0) {
+        close(frame->fd);
+        if (walker->timing) walker->counters[COUNTER_CLOSE_CALLS]++;
+    }
+    free(frame->blob);
+    free(frame->names);
+    frame->fd = -1;
+    frame->blob = 0;
+    frame->names = 0;
+    frame->count = 0;
+    frame->index = 0;
+    restorePath(walker, frame->parentLen);
+}
+
+static int pushFrame(Walker *walker, int fd, unsigned parentLen) {
+    if (walker->depth == walker->capacity) {
+        unsigned capacity = walker->capacity ? walker->capacity * 2 : 16;
+        Frame *grown = realloc(walker->frames, capacity * sizeof(Frame));
+        if (!grown) return -1;
+        walker->frames = grown;
+        walker->capacity = capacity;
+    }
+    Frame *frame = &walker->frames[walker->depth++];
+    frame->fd = fd;
+    frame->loaded = 0;
+    frame->parentLen = parentLen;
+    frame->count = 0;
+    frame->index = 0;
+    frame->blob = 0;
+    frame->names = 0;
+    return 0;
+}
+
+// Read and sort one directory. Errors on entries that the JS fallback skips
+// are dropped; other errors surface as one error record after the children
+// already returned.
+static int loadFrame(Walker *walker, Frame *frame) {
+    frame->loaded = 1;
+    char *blob = 0;
+    unsigned count = 0;
+    int status = collectNames(walker, frame->fd, &blob, &count);
+    if (status < 0) {
+        int error = -status;
+        if (!skipError(error)) {
+            walker->pendingError = error;
+            walker->pendingPath = dupString(walker->path);
+        }
+        return status == -ENOMEM ? -1 : 0;
+    }
+    char **names = 0;
+    if (count) {
+        names = malloc((unsigned long)count * sizeof(char *));
+        if (!names) {
+            free(blob);
+            return -1;
+        }
+        char *at = blob;
+        for (unsigned i = 0; i < count; i++) {
+            names[i] = at + 1;
+            at += strLen(at + 1) + 2;
+        }
+        unsigned long long started = timeStart(walker);
+        qsort(names, count, sizeof(char *), compareNames);
+        timeAdd(walker, COUNTER_SORT_NS, started);
+    }
+    frame->blob = blob;
+    frame->names = names;
+    frame->count = count;
+    return 0;
+}
+
+static int readLink(int dirfd, const char *name, unsigned long long hint, char **out, unsigned *outLen) {
+    unsigned long capacity = hint > 0 ? (unsigned long)hint + 1 : 256;
+    if (capacity < 256) capacity = 256;
+    if (capacity > MAX_LINK) capacity = MAX_LINK;
+    for (;;) {
+        char *buffer = malloc(capacity + 1);
+        if (!buffer) return -ENOMEM;
+        long length = readlinkat(dirfd, name, buffer, capacity);
+        if (length < 0) {
+            int error = lastError();
+            free(buffer);
+            return -error;
+        }
+        if ((unsigned long)length < capacity) {
+            buffer[length] = 0;
+            *out = buffer;
+            *outLen = (unsigned)length;
+            return 0;
+        }
+        free(buffer);
+        if (capacity >= MAX_LINK) return -ENAMETOOLONG;
+        capacity *= 2;
+        if (capacity > MAX_LINK) capacity = MAX_LINK;
+    }
+}
+
+static void put32(char *out, unsigned value) {
+    out[0] = (char)(value & 0xff);
+    out[1] = (char)((value >> 8) & 0xff);
+    out[2] = (char)((value >> 16) & 0xff);
+    out[3] = (char)((value >> 24) & 0xff);
+}
+
+static void put64(char *out, unsigned long long value) {
+    put32(out, (unsigned)value);
+    put32(out + 4, (unsigned)(value >> 32));
+}
+
+static int emitEntry(
+    char *out,
+    int capacity,
+    const char *path,
+    const EntryStat *info,
+    const char *link,
+    unsigned linkLen
+) {
+    unsigned pathLen = strLen(path);
+    unsigned long long need = (unsigned long long)RECORD_HEADER + pathLen + 1 + linkLen + 1;
+    if (need > (unsigned)capacity) return -ENOBUFS;
+    unsigned kind = isDir(info->mode) ? KIND_DIR : isFile(info->mode) ? KIND_FILE :
+        isLink(info->mode) ? KIND_LINK : KIND_OTHER;
+    out[0] = (char)kind;
+    out[1] = 0;
+    out[2] = 0;
+    out[3] = 0;
+    put32(out + 4, pathLen);
+    put32(out + 8, info->mode);
+    put32(out + 12, info->uid);
+    put32(out + 16, info->gid);
+    put32(out + 20, (unsigned)info->nlink);
+    put32(out + 24, linkLen);
+    put64(out + 28, info->size);
+    put64(out + 36, info->ino);
+    put64(out + 44, info->dev);
+    put32(out + 52, (unsigned)info->mtime);
+    put32(out + 56, (unsigned)((unsigned long long)info->mtime >> 32));
+    put32(out + 60, 0);
+    char *at = out + RECORD_HEADER;
+    memcpy(at, path, pathLen);
+    at += pathLen;
+    *at++ = 0;
+    memcpy(at, link, linkLen);
+    at += linkLen;
+    *at++ = 0;
+    return (int)need;
+}
+
+static int emitError(char *out, int capacity, const char *path, int error) {
+    unsigned pathLen = strLen(path);
+    unsigned long long need = (unsigned long long)RECORD_HEADER + pathLen + 2;
+    if (need > (unsigned)capacity) return -ENOBUFS;
+    out[0] = (char)KIND_ERROR;
+    out[1] = 0;
+    out[2] = 0;
+    out[3] = 0;
+    put32(out + 4, pathLen);
+    put32(out + 8, (unsigned)error);
+    put32(out + 12, 0);
+    put32(out + 16, 0);
+    put32(out + 20, 0);
+    put32(out + 24, 0);
+    put64(out + 28, 0);
+    put64(out + 36, 0);
+    put64(out + 44, 0);
+    put32(out + 52, 0);
+    put32(out + 56, 0);
+    put32(out + 60, 0);
+    char *at = out + RECORD_HEADER;
+    memcpy(at, path, pathLen);
+    at += pathLen;
+    *at++ = 0;
+    *at++ = 0;
+    return (int)need;
+}
+
+static Walker *getWalker(int handle) {
+    if (handle < 0 || handle >= MAX_SLOTS) return 0;
+    return walkers[handle];
+}
+
+static void destroyWalker(Walker *walker) {
+    if (walker->pending) {
+        for (unsigned i = 0; i < READ_WINDOW; i++) {
+            Pending *entry = &walker->pending[i];
+            if (entry->fd >= 0) close(entry->fd);
+            free(entry->path);
+            free(entry->link);
+        }
+        free(walker->pending);
+    }
+    for (unsigned i = 0; i < walker->depth; i++) {
+        Frame *frame = &walker->frames[i];
+        if (frame->fd >= 0) close(frame->fd);
+        free(frame->blob);
+        free(frame->names);
+    }
+    free(walker->frames);
+    free(walker->path);
+    free(walker->pendingPath);
+    free(walker->workspace);
+    free(walker->nameBuf);
+    free(walker);
+}
+
+int walkOpen(const char *root, int flags) {
+    int slot = -1;
+    for (int i = 0; i < MAX_SLOTS; i++) {
+        if (!walkers[i]) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) return -EMFILE;
+    Walker *walker = malloc(sizeof(Walker));
+    if (!walker) return -ENOMEM;
+    walker->frames = 0;
+    walker->depth = 0;
+    walker->capacity = 0;
+    walker->path = 0;
+    walker->pathLen = 0;
+    walker->pathCap = 0;
+    walker->rootPending = 0;
+    walker->pendingError = 0;
+    walker->pendingPath = 0;
+    walker->timing = flags & 1;
+    walker->pending = 0;
+    walker->pendingHead = 0;
+    walker->pendingTail = 0;
+    walker->encode = (flags >> 1) & 1;
+    walker->workspace = 0;
+    walker->workspaceLen = 0;
+    walker->nameBuf = 0;
+    walker->nameCap = 0;
+    for (int i = 0; i < COUNTER_COUNT; i++) walker->counters[i] = 0;
+
+
+    walker->pending = malloc(READ_WINDOW * sizeof(Pending));
+    if (!walker->pending) {
+        free(walker);
+        return -ENOMEM;
+    }
+    for (unsigned i = 0; i < READ_WINDOW; i++) {
+        Pending *entry = &walker->pending[i];
+        entry->path = 0;
+        entry->pathCap = 0;
+        entry->link = 0;
+        entry->linkCap = 0;
+        entry->linkLen = 0;
+        entry->fd = -1;
+    }
+
+    unsigned length = strLen(root);
+    while (length > 1 && root[length - 1] == '/') length--;
+    walker->path = malloc(length + 1);
+    if (!walker->path) {
+        destroyWalker(walker);
+        return -ENOMEM;
+    }
+    for (unsigned i = 0; i < length; i++) walker->path[i] = root[i];
+    walker->path[length] = 0;
+    walker->pathLen = length;
+    walker->pathCap = length + 1;
+
+    unsigned long long started = timeStart(walker);
+    int status = statEntry(AT_FDCWD, walker->path, &walker->rootStat);
+    timeAdd(walker, COUNTER_STAT_NS, started);
+    if (walker->timing) walker->counters[COUNTER_STAT_CALLS]++;
+    if (status < 0) {
+        destroyWalker(walker);
+        return status;
+    }
+    walker->rootPending = 1;
+    if (isDir(walker->rootStat.mode)) {
+        started = timeStart(walker);
+        int fd = openDirectory(walker->path);
+        timeAdd(walker, COUNTER_OPEN_NS, started);
+        if (walker->timing) walker->counters[COUNTER_OPEN_CALLS]++;
+        if (fd >= 0) {
+            if (pushFrame(walker, fd, walker->pathLen) < 0) {
+                close(fd);
+                destroyWalker(walker);
+                return -ENOMEM;
+            }
+        } else {
+            int error = lastError();
+            if (!skipError(error)) {
+                walker->pendingError = error;
+                walker->pendingPath = dupString(walker->path);
+            }
+        }
+    }
+    walkers[slot] = walker;
+    return slot;
+}
+
+static int releaseFrameFd(Walker *walker, unsigned exclude) {
+    for (unsigned i = 0; i < walker->depth; i++) {
+        if (i == exclude) continue;
+        Frame *candidate = &walker->frames[i];
+        if (candidate->fd >= 0 && candidate->loaded) {
+            close(candidate->fd);
+            if (walker->timing) walker->counters[COUNTER_CLOSE_CALLS]++;
+            candidate->fd = -1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int ensureFrameFd(Walker *walker, Frame *frame) {
+    if (frame->fd >= 0) return 0;
+    unsigned self = walker->depth - 1;
+    for (;;) {
+        unsigned long long started = timeStart(walker);
+        int fd = openDirectory(walker->path);
+        timeAdd(walker, COUNTER_OPEN_NS, started);
+        if (walker->timing) walker->counters[COUNTER_OPEN_CALLS]++;
+        if (fd >= 0) {
+            frame->fd = fd;
+            return 0;
+        }
+        int error = lastError();
+        if ((error != EMFILE && error != ENFILE) || !releaseFrameFd(walker, self)) {
+            return -error;
+        }
+    }
+}
+
+static int openChildWithFallback(Walker *walker, int parent, const char *name) {
+    unsigned self = walker->depth - 1;
+    for (;;) {
+        unsigned long long started = timeStart(walker);
+        int fd = openChildDirectory(parent, name);
+        timeAdd(walker, COUNTER_OPEN_NS, started);
+        if (walker->timing) walker->counters[COUNTER_OPEN_CALLS]++;
+        if (fd >= 0) return fd;
+        int error = lastError();
+        if ((error != EMFILE && error != ENFILE) || !releaseFrameFd(walker, self)) {
+            return fd;
+        }
+    }
+}
+
+static int walkerHasMore(Walker *walker) {
+    return walker->rootPending || walker->pendingError || walker->depth > 0;
+}
+
+static int pendingRoom(Walker *walker) {
+    return walker->pendingTail - walker->pendingHead < READ_WINDOW;
+}
+
+static int copyString(char **target, unsigned *capacity, const char *source, unsigned length) {
+    if (length + 1 > *capacity) {
+        unsigned cap = *capacity ? *capacity : 64;
+        while (cap < length + 1) cap *= 2;
+        char *grown = realloc(*target, cap);
+        if (!grown) return -1;
+        *target = grown;
+        *capacity = cap;
+    }
+    memcpy(*target, source, length);
+    (*target)[length] = 0;
+    return 0;
+}
+
+static Pending *pendingPush(Walker *walker) {
+    Pending *slot = &walker->pending[walker->pendingTail % READ_WINDOW];
+    slot->error = 0;
+    slot->fd = -1;
+    slot->linkLen = 0;
+    slot->headerWritten = 0;
+    slot->remaining = 0;
+    slot->padding = 0;
+    slot->reason = 0;
+    return slot;
+}
+
+static void pendingPublish(Walker *walker, int submitted) {
+    (void)submitted;
+    walker->pendingTail++;
+}
+
+static int pushEntry(
+    Walker *walker,
+    const char *path,
+    unsigned pathLen,
+    const EntryStat *info,
+    const char *link,
+    unsigned linkLen,
+    int error,
+    int dirfd,
+    const char *openName,
+    int openedFd
+) {
+    (void)dirfd;
+    (void)openName;
+    Pending *slot = pendingPush(walker);
+    if (copyString(&slot->path, &slot->pathCap, path, pathLen) < 0) return -1;
+    slot->info = *info;
+    slot->error = error;
+    if (link && linkLen) {
+        if (copyString(&slot->link, &slot->linkCap, link, linkLen) < 0) return -1;
+        slot->linkLen = linkLen;
+    }
+    if (!error && isFile(info->mode) && walker->encode && openedFd >= 0) {
+        // The encoder already opened the file through the parent fd.
+        slot->fd = openedFd;
+    } else {
+        if (openedFd >= 0) close(openedFd);
+        slot->fd = -1;
+    }
+    pendingPublish(walker, 0);
+    return 0;
+}
+
+static int emitFront(Walker *walker, char *out, int capacity) {
+    Pending *slot = &walker->pending[walker->pendingHead % READ_WINDOW];
+    int need;
+    if (slot->error) {
+        need = emitError(out, capacity, slot->path, slot->error);
+    } else {
+        need = emitEntry(out, capacity, slot->path, &slot->info, slot->link, slot->linkLen);
+    }
+    if (need < 0) return need;
+    walker->pendingHead++;
+    if (walker->timing) walker->counters[COUNTER_RECORDS]++;
+    return need;
+}
+
+static int fstatEntry(Walker *walker, int fd, EntryStat *out) {
+    unsigned long long started = timeStart(walker);
+#if defined(__linux__) && defined(__x86_64__)
+    LinuxStat info;
+    int status = fstat(fd, &info);
+    int error = status < 0 ? lastError() : 0;
+    if (!status) {
+        out->mode = info.mode;
+        out->uid = info.uid;
+        out->gid = info.gid;
+        out->nlink = info.nlink;
+        out->ino = info.ino;
+        out->dev = info.dev;
+        out->size = (unsigned long long)info.size;
+        out->mtime = info.mtimeSec;
+    }
+#else
+    struct stat info;
+    int status = fstat(fd, &info);
+    int error = status < 0 ? errno : 0;
+    if (!status) {
+        out->mode = (unsigned)info.st_mode;
+        out->uid = (unsigned)info.st_uid;
+        out->gid = (unsigned)info.st_gid;
+        out->nlink = (unsigned long long)info.st_nlink;
+        out->ino = (unsigned long long)info.st_ino;
+        out->dev = (unsigned long long)info.st_dev;
+        out->size = (unsigned long long)info.st_size;
+        out->mtime = (long long)info.st_mtime;
+    }
+#endif
+    timeAdd(walker, COUNTER_FSTAT_NS, started);
+    if (walker->timing) walker->counters[COUNTER_FSTAT_CALLS]++;
+    return status < 0 ? -error : 0;
+}
+
+// Encode-mode child: open once, take metadata from the open descriptor and
+// keep the descriptor for the payload or the child frame.
+static int walkEncodedChild(
+    Walker *walker,
+    unsigned top,
+    const char *name,
+    unsigned char type,
+    unsigned parentLen
+) {
+    EntryStat info;
+    int fd = -1;
+    int status;
+    if (type == DT_LNK) {
+        status = statEntry(walker->frames[top].fd, name, &info);
+        if (walker->timing) walker->counters[COUNTER_STAT_CALLS]++;
+    } else if (type == DT_REG || type == DT_DIR || type == DT_UNKNOWN) {
+        int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
+        if (type == DT_DIR) flags |= O_DIRECTORY;
+        unsigned long long started = timeStart(walker);
+        fd = openat(walker->frames[top].fd, name, flags);
+        timeAdd(walker, COUNTER_OPEN_NS, started);
+        if (walker->timing) walker->counters[COUNTER_OPEN_CALLS]++;
+        if (fd >= 0) {
+            status = fstatEntry(walker, fd, &info);
+            if (status < 0) {
+                close(fd);
+                fd = -1;
+            }
+        } else {
+            status = statEntry(walker->frames[top].fd, name, &info);
+            if (walker->timing) walker->counters[COUNTER_STAT_CALLS]++;
+        }
+    } else {
+        status = statEntry(walker->frames[top].fd, name, &info);
+        if (walker->timing) walker->counters[COUNTER_STAT_CALLS]++;
+    }
+    if (status < 0) {
+        int error = -status;
+        if (error == ENOENT || error == ENOTDIR) {
+            restorePath(walker, parentLen);
+            walker->frames[top].index++;
+            return 0;
+        }
+        int pushed = pushEntry(walker, walker->path, walker->pathLen, &info, 0, 0, error, AT_FDCWD, walker->path, -1);
+        restorePath(walker, parentLen);
+        walker->frames[top].index++;
+        return pushed;
+    }
+    if (isLink(info.mode)) {
+        char *link = 0;
+        unsigned linkLen = 0;
+        unsigned long long started = timeStart(walker);
+        int linkStatus = readLink(walker->frames[top].fd, name, info.size, &link, &linkLen);
+        timeAdd(walker, COUNTER_READLINK_NS, started);
+        if (walker->timing) walker->counters[COUNTER_READLINK_CALLS]++;
+        int pushed = linkStatus < 0
+            ? pushEntry(walker, walker->path, walker->pathLen, &info, 0, 0, -linkStatus, AT_FDCWD, walker->path, -1)
+            : pushEntry(walker, walker->path, walker->pathLen, &info, link, linkLen, 0, AT_FDCWD, walker->path, -1);
+        free(link);
+        restorePath(walker, parentLen);
+        walker->frames[top].index++;
+        return pushed;
+    }
+    if (isDir(info.mode)) {
+        int pushed = pushEntry(walker, walker->path, walker->pathLen, &info, 0, 0, 0, AT_FDCWD, walker->path, -1);
+        if (pushed < 0) {
+            if (fd >= 0) close(fd);
+            restorePath(walker, parentLen);
+            return -1;
+        }
+        if (fd < 0) {
+            fd = openChildWithFallback(walker, walker->frames[top].fd, name);
+        }
+        if (fd >= 0) {
+            if (pushFrame(walker, fd, parentLen) < 0) {
+                close(fd);
+                restorePath(walker, parentLen);
+                return -1;
+            }
+        } else {
+            int error = lastError();
+            if (!skipError(error)) {
+                walker->pendingError = error;
+                walker->pendingPath = dupString(walker->path);
+            }
+            restorePath(walker, parentLen);
+        }
+        walker->frames[top].index++;
+        return 1;
+    }
+    if (isFile(info.mode)) {
+        int pushed = pushEntry(walker, walker->path, walker->pathLen, &info, 0, 0, 0, walker->frames[top].fd, name, fd);
+        if (pushed < 0 && fd >= 0) close(fd);
+        restorePath(walker, parentLen);
+        walker->frames[top].index++;
+        return pushed;
+    }
+    if (fd >= 0) close(fd);
+    int pushed = pushEntry(walker, walker->path, walker->pathLen, &info, 0, 0, 0, AT_FDCWD, walker->path, -1);
+    restorePath(walker, parentLen);
+    walker->frames[top].index++;
+    return pushed;
+}
+
+// Advance the walk by one entry into the pending ring.
+static int walkOne(Walker *walker) {
+    for (;;) {
+        if (walker->pendingError) {
+            EntryStat info = { 0, 0, 0, 0, 0, 0, 0, 0 };
+            int error = walker->pendingError;
+            const char *path = walker->pendingPath ? walker->pendingPath : walker->path;
+            unsigned length = strLen(path);
+            int status = pushEntry(walker, path, length, &info, 0, 0, error, AT_FDCWD, path, -1);
+            free(walker->pendingPath);
+            walker->pendingPath = 0;
+            walker->pendingError = 0;
+            return status;
+        }
+        if (walker->rootPending) {
+            EntryStat info = walker->rootStat;
+            char *link = 0;
+            unsigned linkLen = 0;
+            int error = 0;
+            if (isLink(info.mode)) {
+                error = -readLink(AT_FDCWD, walker->path, info.size, &link, &linkLen);
+            }
+            int status = pushEntry(walker, walker->path, walker->pathLen, &info, link, linkLen, error, AT_FDCWD, walker->path, -1);
+            free(link);
+            walker->rootPending = 0;
+            return status;
+        }
+        if (walker->depth == 0) return 0;
+        unsigned top = walker->depth - 1;
+        Frame *frame = &walker->frames[top];
+        int ensured = ensureFrameFd(walker, frame);
+        if (ensured < 0) {
+            int error = -ensured;
+            if (!skipError(error)) {
+                walker->pendingError = error;
+                walker->pendingPath = dupString(walker->path);
+            }
+            popFrame(walker);
+            continue;
+        }
+        if (!frame->loaded) {
+            if (loadFrame(walker, frame) < 0) return -1;
+            continue;
+        }
+        if (frame->index >= frame->count) {
+            popFrame(walker);
+            continue;
+        }
+        const char *name = frame->names[frame->index];
+        unsigned parentLen = walker->pathLen;
+        unsigned long long started = timeStart(walker);
+        int appended = appendPath(walker, name);
+        timeAdd(walker, COUNTER_PATH_NS, started);
+        if (appended < 0) return -1;
+        if (walker->encode) {
+            return walkEncodedChild(walker, top, name, (unsigned char)name[-1], parentLen);
+        }
+        EntryStat info;
+        started = timeStart(walker);
+        int status = statEntry(frame->fd, name, &info);
+        timeAdd(walker, COUNTER_STAT_NS, started);
+        if (walker->timing) walker->counters[COUNTER_STAT_CALLS]++;
+        if (status < 0) {
+            int error = -status;
+            if (error == ENOENT || error == ENOTDIR) {
+                restorePath(walker, parentLen);
+                walker->frames[top].index++;
+                continue;
+            }
+            int pushed = pushEntry(walker, walker->path, walker->pathLen, &info, 0, 0, error, AT_FDCWD, walker->path, -1);
+            restorePath(walker, parentLen);
+            walker->frames[top].index++;
+            return pushed;
+        }
+        char *link = 0;
+        unsigned linkLen = 0;
+        if (isLink(info.mode)) {
+            started = timeStart(walker);
+            int linkStatus = readLink(frame->fd, name, info.size, &link, &linkLen);
+            timeAdd(walker, COUNTER_READLINK_NS, started);
+            if (walker->timing) walker->counters[COUNTER_READLINK_CALLS]++;
+            if (linkStatus < 0) {
+                int pushed = pushEntry(walker, walker->path, walker->pathLen, &info, 0, 0, -linkStatus, AT_FDCWD, walker->path, -1);
+                restorePath(walker, parentLen);
+                walker->frames[top].index++;
+                return pushed;
+            }
+        }
+        int pushed = pushEntry(walker, walker->path, walker->pathLen, &info, link, linkLen, 0, frame->fd, name, -1);
+        free(link);
+        if (pushed < 0) {
+            restorePath(walker, parentLen);
+            return -1;
+        }
+        if (isFile(info.mode)) {
+            restorePath(walker, parentLen);
+            walker->frames[top].index++;
+            return 1;
+        }
+        if (isDir(info.mode)) {
+            int fd = openChildWithFallback(walker, frame->fd, name);
+            if (fd >= 0) {
+                if (pushFrame(walker, fd, parentLen) < 0) {
+                    close(fd);
+                    restorePath(walker, parentLen);
+                    return -1;
+                }
+            } else {
+                int error = lastError();
+                if (!skipError(error)) {
+                    walker->pendingError = error;
+                    walker->pendingPath = dupString(walker->path);
+                }
+                restorePath(walker, parentLen);
+            }
+            walker->frames[top].index++;
+            return 1;
+        }
+        restorePath(walker, parentLen);
+        walker->frames[top].index++;
+        return 1;
+    }
+}
+
+static void writeOctalField(char *field, unsigned length, unsigned long long value) {
+    unsigned long long max = 1;
+    for (unsigned i = 1; i < length; i++) max *= 8;
+    max -= 1;
+    if (value > max) value = max;
+    for (unsigned i = length - 1; i > 0; i--) {
+        field[i - 1] = (char)('0' + (value & 7));
+        value >>= 3;
+    }
+    field[length - 1] = 0;
+}
+
+#if defined(WALK_SUM_NEON) && defined(__aarch64__)
+#include <arm_neon.h>
+#elif defined(WALK_SUM_AVX2) && (defined(__x86_64__) || defined(__i386__))
+#include <immintrin.h>
+#elif defined(WALK_SUM_SSE2) && (defined(__x86_64__) || defined(__i386__))
+#include <emmintrin.h>
+#endif
+
+static unsigned blockSum(const char *block) {
+#if defined(WALK_SUM_NEON) && defined(__aarch64__)
+    uint32x4_t acc = vdupq_n_u32(0);
+    for (unsigned i = 0; i < 512; i += 16) {
+        uint8x16_t value = vld1q_u8((const uint8_t *)(block + i));
+        acc = vpadalq_u16(acc, vpaddlq_u8(value));
+    }
+    return vaddvq_u32(acc);
+#elif defined(WALK_SUM_AVX2) && (defined(__x86_64__) || defined(__i386__))
+    __m256i acc = _mm256_setzero_si256();
+    for (unsigned i = 0; i < 512; i += 32) {
+        __m256i value = _mm256_loadu_si256((const __m256i *)(block + i));
+        acc = _mm256_add_epi64(acc, _mm256_sad_epu8(value, _mm256_setzero_si256()));
+    }
+    unsigned long long lanes[4];
+    _mm256_storeu_si256((__m256i *)lanes, acc);
+    return (unsigned)(lanes[0] + lanes[1] + lanes[2] + lanes[3]);
+#elif defined(WALK_SUM_SSE2) && (defined(__x86_64__) || defined(__i386__))
+    __m128i acc = _mm_setzero_si128();
+    for (unsigned i = 0; i < 512; i += 16) {
+        __m128i value = _mm_loadu_si128((const __m128i *)(block + i));
+        acc = _mm_add_epi64(acc, _mm_sad_epu8(value, _mm_setzero_si128()));
+    }
+    unsigned long long low = (unsigned long long)_mm_cvtsi128_si64(acc);
+    unsigned long long high = (unsigned long long)_mm_cvtsi128_si64(_mm_unpackhi_epi64(acc, acc));
+    return (unsigned)(low + high);
+#else
+    // SWAR byte sum: cheaper under TinyCC on arm64 than a scalar byte loop.
+    unsigned long long total = 0;
+    for (unsigned i = 0; i < 512; i += 8) {
+        unsigned long long word;
+        memcpy(&word, block + i, sizeof(word));
+        word = (word & 0x00ff00ff00ff00ffULL) + ((word >> 8) & 0x00ff00ff00ff00ffULL);
+        word = (word & 0x0000ffff0000ffffULL) + ((word >> 16) & 0x0000ffff0000ffffULL);
+        total += (word & 0xffffffffULL) + (word >> 32);
+    }
+    return (unsigned)total;
+#endif
+}
+
+static void finishChecksum(char *block) {
+    // The checksum field itself counts as eight spaces.
+    unsigned special = 0;
+    for (unsigned i = 148; i < 156; i++) special += (unsigned char)block[i];
+    unsigned sum = blockSum(block) - special + 8 * 0x20;
+    for (int i = 153; i >= 148; i--) {
+        block[i] = (char)('0' + (sum & 7));
+        sum >>= 3;
+    }
+    block[154] = 0;
+    block[155] = ' ';
+}
+
+// Archive name with the same workspace-relative rule as toArchiveName in
+// writer.ts. Returns the length, or 0 on allocation failure.
+static unsigned makeName(Walker *walker, const char *absolute, int directory) {
+    unsigned absoluteLen = strLen(absolute);
+    const char *name = absolute;
+    unsigned length = absoluteLen;
+    if (walker->workspaceLen) {
+        unsigned ws = walker->workspaceLen;
+        int same = 1;
+        unsigned compare = absoluteLen < ws ? absoluteLen : ws;
+        for (unsigned i = 0; i < compare; i++) {
+            if (absolute[i] != walker->workspace[i]) {
+                same = 0;
+                break;
+            }
+        }
+        if (ws == 1 && walker->workspace[0] == '/' && absoluteLen && absolute[0] == '/') {
+            name = absolute + 1;
+            length = absoluteLen - 1;
+        } else if (same && absoluteLen == ws) {
+            name = ".";
+            length = 1;
+        } else if (same && absoluteLen > ws && absolute[ws] == '/') {
+            name = absolute + ws + 1;
+            length = absoluteLen - ws - 1;
+        }
+    }
+    unsigned need = length + (directory ? 1 : 0) + 1;
+    if (need > walker->nameCap) {
+        unsigned cap = walker->nameCap ? walker->nameCap : 256;
+        while (cap < need) cap *= 2;
+        char *grown = realloc(walker->nameBuf, cap);
+        if (!grown) return 0;
+        walker->nameBuf = grown;
+        walker->nameCap = cap;
+    }
+    memcpy(walker->nameBuf, name, length);
+    unsigned at = length;
+    if (directory && (at == 0 || walker->nameBuf[at - 1] != '/')) walker->nameBuf[at++] = '/';
+    walker->nameBuf[at] = 0;
+    return at;
+}
+
+// Entries that fit a plain ustar header are written natively. Everything the
+// JS encoder owns (PAX extensions, hardlink identity) stays a record.
+// Fallback reasons carried in the record's third byte for the bench.
+enum { REASON_NONE = 0, REASON_ERROR = 1, REASON_TYPE = 2, REASON_HARDLINK = 3, REASON_META = 4, REASON_FD = 5 };
+
+static int nativeEligible(Walker *walker, Pending *slot, unsigned *nameLen) {
+    slot->reason = REASON_NONE;
+    if (slot->error) {
+        slot->reason = REASON_ERROR;
+        return 0;
+    }
+    EntryStat *info = &slot->info;
+    if (!isDir(info->mode) && !isFile(info->mode) && !isLink(info->mode)) {
+        slot->reason = REASON_TYPE;
+        return 0;
+    }
+    if (isFile(info->mode) && info->nlink > 1) {
+        slot->reason = REASON_HARDLINK;
+        return 0;
+    }
+    if (info->size > 077777777777ULL || info->mtime < 0 || info->mtime > 077777777777LL ||
+        info->uid > 07777777 || info->gid > 07777777) {
+        slot->reason = REASON_META;
+        return 0;
+    }
+    if (isFile(info->mode) && slot->fd < 0) {
+        slot->reason = REASON_FD;
+        return 0;
+    }
+    unsigned length = makeName(walker, slot->path, isDir(info->mode));
+    if (!length) {
+        slot->reason = REASON_FD;
+        return 0;
+    }
+    *nameLen = length;
+    return 1;
+}
+
+static void writeUstarMagic(char *block) {
+    block[257] = 'u';
+    block[258] = 's';
+    block[259] = 't';
+    block[260] = 'a';
+    block[261] = 'r';
+    block[263] = '0';
+    block[264] = '0';
+}
+
+static unsigned decimalDigits(unsigned value) {
+    unsigned digits = 1;
+    while (value >= 10) {
+        value /= 10;
+        digits++;
+    }
+    return digits;
+}
+
+// Length of "N key=value\\n", where N counts itself. Mirrors paxRecord in
+// writer.ts.
+static unsigned paxRecordLength(const char *key, unsigned valueLen) {
+    unsigned keyLen = strLen(key);
+    unsigned length = keyLen + valueLen + 3;
+    for (;;) {
+        unsigned next = decimalDigits(length) + keyLen + valueLen + 3;
+        if (next == length) return length;
+        length = next;
+    }
+}
+
+static unsigned paxRecord(char *out, const char *key, const char *value, unsigned valueLen) {
+    unsigned keyLen = strLen(key);
+    unsigned length = paxRecordLength(key, valueLen);
+    unsigned at = 0;
+    char digits[12];
+    unsigned count = 0;
+    unsigned rest = length;
+    while (rest) {
+        digits[count++] = (char)('0' + rest % 10);
+        rest /= 10;
+    }
+    while (count) out[at++] = digits[--count];
+    out[at++] = ' ';
+    memcpy(out + at, key, keyLen);
+    at += keyLen;
+    out[at++] = '=';
+    memcpy(out + at, value, valueLen);
+    at += valueLen;
+    out[at++] = '\\n';
+    return at;
+}
+
+static unsigned baseNameLength(const char *name, unsigned length, const char **out) {
+    unsigned end = length;
+    while (end > 1 && name[end - 1] == '/') end--;
+    unsigned start = end;
+    while (start > 0 && name[start - 1] != '/') start--;
+    *out = name + start;
+    return end - start;
+}
+
+static void encodeNativeHeader(char *block, Walker *walker, Pending *slot, unsigned nameLen) {
+    memset(block, 0, 512);
+    memcpy(block, walker->nameBuf, nameLen < 100 ? nameLen : 100);
+    unsigned mode = isLink(slot->info.mode) ? 0777 : (slot->info.mode & 07777);
+    writeOctalField(block + 100, 8, mode);
+    writeOctalField(block + 108, 8, slot->info.uid);
+    writeOctalField(block + 116, 8, slot->info.gid);
+    writeOctalField(block + 124, 12, isFile(slot->info.mode) ? slot->info.size : 0);
+    writeOctalField(block + 136, 12, (unsigned long long)(slot->info.mtime < 0 ? 0 : slot->info.mtime));
+    block[156] = isDir(slot->info.mode) ? '5' : isLink(slot->info.mode) ? '2' : '0';
+    memcpy(block + 157, slot->link, slot->linkLen < 100 ? slot->linkLen : 100);
+    writeUstarMagic(block);
+    writeOctalField(block + 329, 8, 0);
+    writeOctalField(block + 337, 8, 0);
+    finishChecksum(block);
+}
+
+static void releasePending(Walker *walker) {
+    Pending *slot = &walker->pending[walker->pendingHead % READ_WINDOW];
+    if (slot->fd >= 0) {
+        close(slot->fd);
+        if (walker->timing) walker->counters[COUNTER_CLOSE_CALLS]++;
+        slot->fd = -1;
+    }
+    walker->pendingHead++;
+    if (walker->timing) walker->counters[COUNTER_RECORDS]++;
+}
+
+static int emitFallbackSegment(char *out, int capacity, Pending *slot) {
+    if (capacity < 8) return -ENOBUFS;
+    int need = slot->error
+        ? emitError(out + 8, capacity - 8, slot->path, slot->error)
+        : emitEntry(out + 8, capacity - 8, slot->path, &slot->info, slot->link, slot->linkLen);
+    if (need < 0) return need;
+    out[0] = 1;
+    out[1] = 0;
+    out[2] = (char)slot->reason;
+    out[3] = 0;
+    put32(out + 4, (unsigned)need);
+    return need + 8;
+}
+
+// Close an open raw segment header: store its payload length, or drop the
+// header when nothing follows it.
+static void finishRawSegment(char *out, int *used, int *rawHeader, int rawStart) {
+    if (*rawHeader < 0) return;
+    unsigned length = (unsigned)(*used - rawStart);
+    if (length) {
+        out[*rawHeader] = 0;
+        out[*rawHeader + 1] = 0;
+        out[*rawHeader + 2] = 0;
+        out[*rawHeader + 3] = 0;
+        put32(out + *rawHeader + 4, length);
+    } else {
+        *used = *rawHeader;
+    }
+    *rawHeader = -1;
+}
+
+// Encode one native-eligible pending entry into dst. The header and its PAX
+// records are written atomically or not at all; file payload and padding may
+// be partial and continue on the next call. The pending slot is released once
+// the whole entry has been written.
+static int encodeNativeEntry(Walker *walker, Pending *slot, unsigned nameLen, char *dst, int capacity) {
+    int used = 0;
+    if (!slot->headerWritten) {
+        int needsPax = nameLen > 100 || slot->linkLen > 100;
+        unsigned paxLen = 0;
+        if (needsPax) {
+            if (nameLen > 100) paxLen += paxRecordLength("path", nameLen);
+            if (slot->linkLen > 100) paxLen += paxRecordLength("linkpath", slot->linkLen);
+        }
+        unsigned paxPadded = (paxLen + 511) & ~511u;
+        unsigned total = 512 + (needsPax ? 512 + paxPadded : 0);
+        if (capacity < (int)total) return -ENOBUFS;
+        unsigned long long started = timeStart(walker);
+        if (needsPax) {
+            char *header = dst;
+            memset(header, 0, 512);
+            const char *base = 0;
+            unsigned baseLen = baseNameLength(walker->nameBuf, nameLen, &base);
+            if (baseLen > 80) baseLen = 80;
+            memcpy(header, "PaxHeaders/", 11);
+            memcpy(header + 11, base, baseLen);
+            writeOctalField(header + 100, 8, 0644);
+            writeOctalField(header + 108, 8, slot->info.uid);
+            writeOctalField(header + 116, 8, slot->info.gid);
+            writeOctalField(header + 124, 12, paxLen);
+            writeOctalField(header + 136, 12, (unsigned long long)slot->info.mtime);
+            header[156] = 'x';
+            writeUstarMagic(header);
+            writeOctalField(header + 329, 8, 0);
+            writeOctalField(header + 337, 8, 0);
+            finishChecksum(header);
+            used += 512;
+            char *payload = dst + used;
+            unsigned written = 0;
+            if (nameLen > 100) {
+                written += paxRecord(payload + written, "path", walker->nameBuf, nameLen);
+            }
+            if (slot->linkLen > 100) {
+                written += paxRecord(payload + written, "linkpath", slot->link, slot->linkLen);
+            }
+            used += (int)paxLen;
+            if (paxPadded > paxLen) {
+                memset(dst + used, 0, paxPadded - paxLen);
+                used += (int)(paxPadded - paxLen);
+            }
+            walker->counters[COUNTER_PAX]++;
+            walker->counters[COUNTER_PAX_BYTES] += 512 + paxLen;
+        }
+        encodeNativeHeader(dst + used, walker, slot, nameLen);
+        timeAdd(walker, COUNTER_ENCODE_NS, started);
+        used += 512;
+        slot->headerWritten = 1;
+        if (isFile(slot->info.mode)) {
+            slot->remaining = slot->info.size;
+            slot->padding = (512 - (slot->info.size % 512)) % 512;
+        }
+        walker->counters[COUNTER_SUMMARY_ENTRIES]++;
+        if (isDir(slot->info.mode)) {
+            walker->counters[COUNTER_SUMMARY_DIRS]++;
+        } else if (isFile(slot->info.mode)) {
+            walker->counters[COUNTER_SUMMARY_FILES]++;
+        } else {
+            walker->counters[COUNTER_SUMMARY_SYMLINKS]++;
+        }
+    }
+    if (slot->remaining) {
+        for (;;) {
+            int room = capacity - used;
+            if (room <= 0) return used;
+            unsigned want = slot->remaining < (unsigned long long)room
+                ? (unsigned)slot->remaining
+                : (unsigned)room;
+            unsigned long long started = timeStart(walker);
+            long got = read(slot->fd, dst + used, want);
+            int error = got < 0 ? lastError() : 0;
+            timeAdd(walker, COUNTER_READ_NS, started);
+            if (got < 0 && error == EINTR) continue;
+            if (got <= 0) {
+                // Match the JS writer: a short file leaves zero padding.
+                slot->padding += slot->remaining;
+                slot->remaining = 0;
+            } else {
+                used += (int)got;
+                slot->remaining -= (unsigned long long)got;
+                walker->counters[COUNTER_SUMMARY_BYTES] += (unsigned long long)got;
+            }
+            break;
+        }
+        if (slot->remaining) return used;
+    }
+    if (slot->padding) {
+        unsigned room = (unsigned)(capacity - used);
+        unsigned take = slot->padding < room ? (unsigned)slot->padding : room;
+        if (take) memset(dst + used, 0, take);
+        used += take;
+        slot->padding -= take;
+    }
+    if (slot->padding) return used;
+    releasePending(walker);
+    return used;
+}
+
+// Raw tar bytes (tag 0) and fallback records (tag 1) share one segment stream:
+//   u8 tag, u8 reserved, u16 reserved, u32 length, body
+static int encodeStep(Walker *walker, char *out, int capacity) {
+    int used = 0;
+    int rawHeader = -1;
+    int rawStart = 0;
+    for (;;) {
+        if (walker->pendingHead == walker->pendingTail) {
+            if (pendingRoom(walker) && walkerHasMore(walker)) {
+                if (walkOne(walker) < 0) break;
+                continue;
+            }
+            break;
+        }
+        Pending *slot = &walker->pending[walker->pendingHead % READ_WINDOW];
+        unsigned nameLen = 0;
+        if (!nativeEligible(walker, slot, &nameLen)) {
+            finishRawSegment(out, &used, &rawHeader, rawStart);
+            int need = emitFallbackSegment(out + used, capacity - used, slot);
+            if (need < 0) break;
+            used += need;
+            releasePending(walker);
+            continue;
+        }
+        if (rawHeader < 0) {
+            if (capacity - used < 8) break;
+            rawHeader = used;
+            used += 8;
+            rawStart = used;
+        }
+        unsigned before = walker->pendingHead;
+        int wrote = encodeNativeEntry(walker, slot, nameLen, out + used, capacity - used);
+        if (wrote < 0) break;
+        used += wrote;
+        // The entry did not finish: the output buffer is full for it.
+        if (walker->pendingHead == before) break;
+    }
+    finishRawSegment(out, &used, &rawHeader, rawStart);
+    return used;
+}
+
+int walkNext(int handle, char *out, int capacity) {
+    Walker *walker = getWalker(handle);
+    if (!walker || capacity < 0 || (capacity > 0 && !out)) return -EINVAL;
+    if (walker->encode) return encodeStep(walker, out, capacity);
+    int used = 0;
+    unsigned records = 0;
+    while (records < MAX_RECORDS) {
+        // Keep the pending window full while walking, then emit in order.
+        if (pendingRoom(walker) && walkerHasMore(walker)) {
+            int status = walkOne(walker);
+            if (status < 0) return used ? used : -ENOMEM;
+            continue;
+        }
+        if (walker->pendingTail == walker->pendingHead) break;
+        int need = emitFront(walker, out + used, capacity - used);
+        if (need < 0) {
+            if (used) return used;
+            return need;
+        }
+        used += need;
+        records++;
+    }
+    return used;
+}
+
+unsigned long long walkCounter(int handle, int index) {
+    Walker *walker = getWalker(handle);
+    if (!walker || index < 0 || index >= COUNTER_COUNT) return 0;
+    return walker->counters[index];
+}
+
+void walkWorkspace(int handle, const char *workspace) {
+    Walker *walker = getWalker(handle);
+    if (!walker) return;
+    unsigned length = strLen(workspace);
+    while (length > 1 && workspace[length - 1] == '/') length--;
+    char *copy = malloc(length + 1);
+    if (!copy) return;
+    for (unsigned i = 0; i < length; i++) copy[i] = workspace[i];
+    copy[length] = 0;
+    free(walker->workspace);
+    walker->workspace = copy;
+    walker->workspaceLen = length;
+}
+
+void walkClose(int handle) {
+    Walker *walker = getWalker(handle);
+    if (!walker) return;
+    destroyWalker(walker);
+    walkers[handle] = 0;
+}
+
+`;var ti=()=>{};import{mkdtempSync as Ma,opendirSync as Fa,rmSync as Pa,writeFileSync as Ba}from"node:fs";import{createRequire as Da}from"node:module";import{tmpdir as Ia}from"node:os";import{join as Cr}from"node:path";function Wa(){if(typeof Bun>"u")return!1;if(process.env.FAST_CACHE_NATIVE_WALK==="0")return!1;if(process.platform==="linux"&&(process.arch==="x64"||process.arch==="arm64"))return!0;return process.env.FAST_CACHE_NATIVE_WALK==="1"}function za(e){if(process.env.FAST_CACHE_NATIVE_WALK==="1")return!0;let t=0,r=[...e];while(r.length>0){let n=r.pop(),i;try{i=Fa(n)}catch{continue}try{for(;;){let s=i.readSync();if(!s)break;if(t++,t>ii)return!0;if(s.isDirectory())r.push(Cr(n,s.name))}}catch{}finally{try{i.closeSync()}catch{}}}return t>ii}function ai(e){if(!Wa())return;if(e&&e.length>0&&!za(e))return;if(ht!==void 0)return ht??void 0;let t;try{let{cc:r}=Ua("bun:ffi");t=Ma(Cr(Ia(),"fast-cache-"));let n=Cr(t,"walk.c");Ba(n,ri,{flag:"wx"});let i=r({source:n,symbols:Ha});return ht=$a(i),ht}catch{ht=null;return}finally{if(t)Pa(t,{recursive:!0,force:!0})}}function $a(e){return{symbols:{walkOpen:(t,r,n)=>{let i=e.symbols.walkOpen(Buffer.from(`${t}\x00`),(r?1:0)|(n?2:0));return i},walkWorkspace:(t,r)=>e.symbols.walkWorkspace(t,Buffer.from(`${r}\x00`)),walkNext:e.symbols.walkNext,walkClose:e.symbols.walkClose,walkCounter:(t,r)=>Number(e.symbols.walkCounter(t,r))}}}function xr(e,t){let r=[],n=new DataView(e.buffer,e.byteOffset,t),i=0;while(i+ni<=t){let s=n.getUint8(i),a=n.getUint8(i+2),o=n.getUint32(i+4,!0),c=n.getUint32(i+8,!0),d=n.getUint32(i+12,!0),l=n.getUint32(i+16,!0),u=n.getUint32(i+20,!0),h=n.getUint32(i+24,!0),f=n.getUint32(i+32,!0)*4294967296+n.getUint32(i+28,!0),y=n.getUint32(i+40,!0)*4294967296+n.getUint32(i+36,!0),b=n.getUint32(i+48,!0)*4294967296+n.getUint32(i+44,!0),w=n.getInt32(i+56,!0)*4294967296+n.getUint32(i+52,!0),p=i+ni,g=p+o+1,_=g+h+1;if(_>t)throw Error("Truncated native walk record");let S=e.toString("utf8",p,p+o),R=h?e.toString("utf8",g,g+h):"";r.push({path:S,kind:Ka(s),mode:c,uid:d,gid:l,nlink:u,size:f,ino:y,dev:b,mtime:w,linkname:R,reason:a,errno:s===255?c:0}),i=_}return r}function Ka(e){switch(e){case 0:return"dir";case 1:return"file";case 2:return"symlink";case 3:return"other";case 255:return"error";default:throw Error(`Unknown native walk record kind ${e}`)}}var Ua,ni=64,si,ht,ii=2048,Ha;var oi=pe(()=>{ti();Ua=Da(import.meta.url),si={getdentsNs:0,statNs:1,sortNs:2,pathNs:3,openNs:4,readlinkNs:5,getdentsCalls:6,statCalls:7,openCalls:8,closeCalls:9,readlinkCalls:10,records:11,readNs:12,readWaitNs:13,readCalls:14,readBytes:15,encodeNs:16,summaryEntries:17,summaryFiles:18,summaryDirs:19,summarySymlinks:20,summaryHardlinks:21,summaryBytes:22,fstatNs:23,fstatCalls:24,pax:25,paxBytes:26};Ha={walkOpen:{args:["ptr","i32"],returns:"i32"},walkWorkspace:{args:["i32","ptr"],returns:"void"},walkNext:{args:["i32","ptr","i32"],returns:"i32"},walkClose:{args:["i32"],returns:"void"},walkCounter:{args:["i32","i32"],returns:"u64"}}});import{closeSync as Lr,constants as ci,createReadStream as ui,lstatSync as Xe,mkdtempSync as Va,openSync as Tr,opendirSync as Ga,readFileSync as fi,readdirSync as pt,readlinkSync as hi,readSync as Ya,rmSync as di}from"node:fs";import{spawn as qa}from"node:child_process";import{cpus as Ja,tmpdir as Xa}from"node:os";import{open as ja}from"node:fs/promises";import*as q from"node:path";class mi{depth;items=[];getters=[];putters=[];closed=!1;error;constructor(e){this.depth=e}async push(e){if(this.closed)throw this.error??Error("queue closed");if(this.getters.length>0){this.getters.shift()(e);return}if(this.items.length<this.depth){this.items.push(e);return}await new Promise((t,r)=>{this.putters.push({item:e,resolve:t,reject:r})})}shift(){if(this.items.length>0){let e=this.items.shift(),t=this.putters.shift();if(t)this.items.push(t.item),t.resolve();return Promise.resolve(e)}if(this.closed)return this.error?Promise.reject(this.error):Promise.resolve(void 0);return new Promise((e)=>this.getters.push(e))}close(e){if(this.closed)return;this.closed=!0,this.error=e;for(let t of this.getters.splice(0))t(void 0);for(let t of this.putters.splice(0))t.reject(e??Error("queue closed"))}}function je(e,t){if(q.sep==="/"&&e.startsWith(t)&&e[t.length]==="/")return e.slice(t.length+1);let r=q.relative(t,e),n=r===""?".":r;if(n.startsWith(`..${q.sep}`)||n==="..")n=e;return n.split(q.sep).join("/")}function be(e){return Math.floor(e.mtimeMs/1e3)}function no(e){return(e&Rr)===eo}function Ar(e){return(e&Rr)===to}function io(e){return(e&Rr)===ro}function mt(e,t){let r=-e,n=so[r]??"EWALK",i=Error(`Cannot access ${t}: ${n} (errno ${r})`);return i.code=n,i.errno=r,i.path=t,i}function li(e){let t=Tr(e,It);try{return fi(t)}finally{Lr(t)}}async function ao(e){let t=await ja(e,It);try{return new Uint8Array(await t.readFile())}finally{await t.close()}}function pi(e){let t=Tr(e,It);try{return ui(e,{fd:t,autoClose:!0,highWaterMark:262144})}catch(r){throw Lr(t),r}}async function*gi(e,t=262144){let r=Buffer.allocUnsafe(t),n=0;for await(let i of e){if(n===0&&i.byteLength>=t){yield i;continue}let s=0;while(s<i.byteLength){let a=Math.min(i.byteLength-s,t-n);if(r.set(i.subarray(s,s+a),n),n+=a,s+=a,n===t)yield r,r=Buffer.allocUnsafe(t),n=0}}if(n>0)yield r.subarray(0,n)}async function*oo(e){yield*gi(uo(e))}function yi(){let e=process.env.FAST_CACHE_SYNC_READ;return e===void 0||e==="auto"?process.platform==="linux":e==="1"}function co(e,t){let r=0,n=[...e];while(n.length>0){let i=n.pop(),s;try{s=Ga(i)}catch{continue}try{for(;;){let a=s.readSync();if(!a)break;if(r++,r>t)return!1;if(a.isDirectory())n.push(q.join(i,a.name))}}catch{}finally{try{s.closeSync()}catch{}}}return!0}function Ut(e){if(e.linkedFilesOnly||e.reemitParentDirs)return Dt(e);if(!yi()&&process.platform==="darwin"&&(process.env.FAST_CACHE_SYNC_READ===void 0||process.env.FAST_CACHE_SYNC_READ==="auto")&&co(e.roots,1024))return Dt(e);return oo(e)}function lo(e){return process.env.FAST_CACHE_NATIVE_ENCODE!=="0"&&!e.onEntry&&!e.linkedFilesOnly&&(!e.deferLinkedPath||e.disjointRoots===!0)&&!e.reemitParentDirs&&(e.roots.length===1||e.disjointRoots===!0)}async function*Dt(e){let{workspace:t,roots:r,signal:n}=e,i=new Set,s=new Set,a=new Map,o={entries:0,files:0,directories:0,symlinks:0,hardlinks:0,uncompressedBytes:0},c=Math.max(0,parseInt(process.env.FAST_CACHE_GC_EVERY??"0",10)),d=0,l=ve(),u=0,h=0,f=Math.max(0,parseInt(process.env.FAST_CACHE_SAVE_GC??"0",10))*1024*1024,y=0;function b(E){if(f<=0)return;if(y+=E,y>=f)y=0,globalThis.Bun?.gc?.(!0)}let w=262144,p=Buffer.alloc(w),g=0;function _(){let E=p.subarray(0,g);return b(E.length),p=Buffer.alloc(w),g=0,E}function*S(E){let k=Ge(E,{paxPrefix:q.basename(E.name)||"entry"});for(let v of[...k.preamble,k.header]){if(g&&g+v.length>w)yield _();if(v.length>w)yield v;else p.set(v,g),g+=v.length}}let R;function*x(E){if(!e.reemitParentDirs)return;let k=q.dirname(E);if(k===R)return;R=k;let v;try{v=Xe(k)}catch{return}if(!v.isDirectory())return;let F=je(k,t),A={name:F.endsWith("/")?F:`${F}/`,mode:v.mode&4095,uid:v.uid,gid:v.gid,size:0,mtime:be(v),type:"dir",linkname:"",uname:"",gname:"",devmajor:0,devminor:0};o.entries++,o.directories++,e.onEntry?.(A),yield*S(A)}async function*L(E,k){let v=pi(E),F=v[Symbol.asyncIterator](),A=k;for(;;){let U=l?performance.now():0,C=await F.next();if(l)h+=performance.now()-U;if(C.done)break;let P=C.value;n?.throwIfAborted();let B=Math.min(P.length,A);if(B>0)A-=B,yield B===P.length?P:P.subarray(0,B);if(A<=0)break}if(v.destroy?.(),await v.cancel?.().catch(()=>{return}),A>0){let U=Buffer.alloc(Math.min(A,1048576));while(A>0){let C=Math.min(A,U.length);A-=C,yield U.subarray(0,C)}}}let W=r.length>1&&!e.disjointRoots,K=[],Y,z=0;function V(E,k){if(K.length=0,Y=void 0,z=0,e.linkedFilesOnly&&!Ar(k.mode))throw Error(`Hardlinked file changed type during save: ${E}`);if(e.deferLinkedPath&&k.nlink>1&&Ar(k.mode))return e.deferLinkedPath(E),!1;let v=je(E,t);if(W){if(i.has(v))return!1;i.add(v)}if(no(k.mode)){let C={name:v.endsWith("/")?v:`${v}/`,mode:k.mode&4095,uid:k.uid,gid:k.gid,size:0,mtime:k.mtime,type:"dir",linkname:"",uname:"",gname:"",devmajor:0,devminor:0};o.entries++,o.directories++,e.onEntry?.(C);for(let P of S(C))K.push(P);return!0}if(io(k.mode)){let C={name:v,mode:511,uid:k.uid,gid:k.gid,size:0,mtime:k.mtime,type:"symlink",linkname:k.linkname??hi(E),uname:"",gname:"",devmajor:0,devminor:0};o.entries++,o.symlinks++,e.onEntry?.(C);for(let P of S(C))K.push(P);return!1}if(!Ar(k.mode))return!1;if(k.nlink>1){let C=`${k.dev}:${k.ino}`,P=a.get(C);if(P!==void 0&&P!==v){let B={name:v,mode:k.mode&4095,uid:k.uid,gid:k.gid,size:0,mtime:k.mtime,type:"hardlink",linkname:P,uname:"",gname:"",devmajor:0,devminor:0};for(let X of x(E))K.push(X);o.entries++,o.hardlinks++,e.onEntry?.(B);for(let X of S(B))K.push(X);return!1}a.set(C,v)}let F=k.size,A={name:v,mode:k.mode&4095,uid:k.uid,gid:k.gid,size:F,mtime:k.mtime,type:"file",linkname:"",uname:"",gname:"",devmajor:0,devminor:0};for(let C of x(E))K.push(C);o.entries++,o.files++,e.onEntry?.(A),e.onFileBytes?.(F),o.uncompressedBytes+=F;let U=Math.ceil(F/N)*N;if(!lr(A)){if(g+N>w)K.push(_());dr(A,p.subarray(g,g+N)),g+=N}else for(let C of S(A))K.push(C);if(U<=w){if(g+U>w)K.push(_());if(F){let C=l?performance.now():0,P=Tr(E,It);try{let B=0;while(B<F){let X=Ya(P,p,g+B,F-B,null);if(!X)break;B+=X}}finally{Lr(P)}if(l)u+=performance.now()-C}g+=U}else{if(g)K.push(_());Y=L(E,F),z=U-F}if(c>0&&++d%c===0){let C=globalThis.Bun;if(typeof C?.gc==="function")C.gc(!0)}return!1}let Q=performance.now(),T=ai(r);m("nativeWalk",T!==void 0);let I=0,ae=0,H={},M=Object.entries(si);if(T&&lo(e)){m("nativeWalkEncode",!0);let E=()=>Buffer.allocUnsafe(1048576),k={},v={},F={};for(let C of[...r].sort()){if(n?.throwIfAborted(),W){if(s.has(C))continue;s.add(C)}let P=T.symbols.walkOpen(C,l,!0);if(P<0){if(P===-2||P===-20)continue;throw mt(P,C)}T.symbols.walkWorkspace(P,t);try{for(;;){let B=E(),X=T.symbols.walkNext(P,B,B.length);if(X===0)break;if(X<0)throw mt(X,C);b(X);let me=0;while(me+8<=X){let Ae=B[me],Pe=B.readUInt32LE(me+4),Be=me+8;if(Be+Pe>X)throw Error("Truncated native encode segment");if(Ae===0){if(Pe)yield B.subarray(Be,Be+Pe)}else for(let Et of xr(B.subarray(Be,Be+Pe),Pe)){let De=Et.reason,Es=l?performance.now():0;V(Et.path,Et);for(let er of K)yield er;if(Y){for await(let er of Y)yield er;if(z)yield Buffer.alloc(z)}if(g)yield _();if(k[De]=(k[De]??0)+1,v[De]=(v[De]??0)+Et.size,l)F[De]=(F[De]??0)+performance.now()-Es}me=Be+Pe}}}finally{for(let[B,X]of M){let me=T.symbols.walkCounter(P,X);H[B]=(H[B]??0)+me}T.symbols.walkClose(P)}}let A=H.summaryBytes??0;if(A)e.onFileBytes?.(A);o.entries+=H.summaryEntries??0,o.files+=H.summaryFiles??0,o.directories+=H.summaryDirs??0,o.symlinks+=H.summarySymlinks??0,o.hardlinks+=H.summaryHardlinks??0,o.uncompressedBytes+=A;let U=["none","error","type","hardlink","meta","fd"];for(let[C,P]of Object.entries(k)){let B=U[Number(C)]??`reason${C}`;m(`fallback.${B}.count`,P),m(`fallback.${B}.bytes`,v[Number(C)]??0),m(`fallback.${B}.ms`,F[Number(C)]??0)}}else if(T){let E=Buffer.allocUnsafe(262144);for(let k of[...r].sort()){if(n?.throwIfAborted(),W){if(s.has(k))continue;s.add(k)}let v=T.symbols.walkOpen(k,l);if(v<0){if(v===-2||v===-20)continue;throw mt(v,k)}try{for(;;){let F=l?performance.now():0,A=T.symbols.walkNext(v,E,E.length);if(l)I+=performance.now()-F;if(A===0)break;if(A<0)throw mt(A,k);let U=l?performance.now():0,C=xr(E,A);if(l)ae+=performance.now()-U;for(let P of C){if(n?.throwIfAborted(),P.kind==="error")throw mt(-P.errno,P.path);V(P.path,P);for(let B of K)yield B;if(Y){if(yield*Y,z)yield Buffer.alloc(z)}}}}finally{if(l)for(let[F,A]of M)H[F]=(H[F]??0)+T.symbols.walkCounter(v,A);T.symbols.walkClose(v)}}}else{let E=[...r].sort().reverse();while(E.length>0){n?.throwIfAborted();let k=E.pop();if(W){if(s.has(k))continue;s.add(k)}let v;try{v=Xe(k)}catch(U){let C=U.code;if(C==="ENOENT"||C==="ENOTDIR")continue;throw U}let F=V(k,{mode:v.mode,size:v.size,uid:v.uid,gid:v.gid,mtime:be(v),nlink:v.nlink,ino:v.ino,dev:v.dev});for(let U of K)yield U;if(Y){if(yield*Y,z)yield Buffer.alloc(z)}if(!F)continue;let A;try{A=pt(k)}catch(U){let C=U.code;if(C==="ENOENT"||C==="ENOTDIR"||C==="EACCES")continue;throw U}A.sort();for(let U=A.length-1;U>=0;U--)E.push(q.sep==="/"&&k!=="/"?`${k}/${A[U]}`:q.join(k,A[U]))}}if(l){m("nativeWalkFfiMs",I),m("nativeWalkDecodeMs",ae),m("saveReadMs",u),m("saveLargeReadMs",h);for(let[E,k]of Object.entries(H))m(`nativeWalk.${E}`,k)}if(g)yield p.subarray(0,g);if(e.emitEnd!==!1)yield Ye;if(ve())m("iterativeWalkMs",performance.now()-Q);e.onStats?.(o)}async function*uo(e){let{workspace:t,roots:r,signal:n}=e,i=new mi(Math.max(1,parseInt(process.env.FAST_CACHE_PREFETCH??String(Qa),10))),s={entries:0,files:0,directories:0,symlinks:0,hardlinks:0,uncompressedBytes:0},a=Math.max(0,parseInt(process.env.FAST_CACHE_GC_EVERY??"0",10)),o=yi(),c=ve();if(o){yield*Dt(e);return}let d=0,l=performance.now(),u=0,h=(async()=>{let p=new Set,g=new Set,_=new Map,S=async(R)=>{n?.throwIfAborted();let x=q.resolve(R);if(g.has(x))return;g.add(x);let L;try{L=Xe(x)}catch(z){let V=z.code;if(V==="ENOENT"||V==="ENOTDIR")return;throw z}if(e.linkedFilesOnly&&!L.isFile())throw Error(`Hardlinked file changed type during save: ${x}`);if(e.deferLinkedPath&&L.nlink>1&&L.isFile()){e.deferLinkedPath(x);return}let W=je(x,t);if(p.has(W))return;if(p.add(W),L.isDirectory()){let V={name:W.endsWith("/")?W:`${W}/`,mode:L.mode&4095,uid:L.uid,gid:L.gid,size:0,mtime:be(L),type:"dir",linkname:"",uname:"",gname:"",devmajor:0,devminor:0};s.entries++,s.directories++,e.onEntry?.(V),await i.push(V);let Q;try{Q=pt(x)}catch(T){let I=T.code;if(I==="ENOENT"||I==="ENOTDIR"||I==="EACCES")return;throw T}Q.sort();for(let T of Q)await S(q.join(x,T));return}if(L.isSymbolicLink()){let z=hi(x),V={name:W,mode:511,uid:L.uid,gid:L.gid,size:0,mtime:be(L),type:"symlink",linkname:z,uname:"",gname:"",devmajor:0,devminor:0};s.entries++,s.symlinks++,e.onEntry?.(V),await i.push(V);return}if(!L.isFile())return;if(L.nlink>1){let z=`${L.dev}:${L.ino}`,V=_.get(z);if(V!==void 0){let Q={name:W,mode:L.mode&4095,uid:L.uid,gid:L.gid,size:0,mtime:be(L),type:"hardlink",linkname:V,uname:"",gname:"",devmajor:0,devminor:0};s.entries++,s.hardlinks++,e.onEntry?.(Q),await i.push(Q);return}_.set(z,W)}let K=L.size,Y={name:W,mode:L.mode&4095,uid:L.uid,gid:L.gid,size:K,mtime:be(L),type:"file",linkname:"",uname:"",gname:"",devmajor:0,devminor:0,absolute:x};if(K<=Za)if(o)if(c){let z=performance.now();Y.data=li(x),u+=performance.now()-z}else Y.data=li(x);else Y.prefetch=ao(x),Y.prefetch.catch(()=>{return});s.entries++,s.files++,e.onEntry?.(Y),await i.push(Y)};try{let R=[...r].sort();for(let x of R)await S(x);i.close(),m("producerMs",performance.now()-l),m("producerReadMs",u)}catch(R){throw i.close(R),R}})();function*f(p){let g=Ge(p,{paxPrefix:q.basename(p.name)||"entry"});for(let _ of g.preamble)yield _;yield g.header}let y=async function*(p,g){if(g===0)return;let _=pi(p),S=g;for await(let R of _){n?.throwIfAborted();let x=R,L=Math.min(x.length,S);if(L>0)S-=L,yield L===x.length?x:x.subarray(0,L);if(S<=0)break}if(_.destroy?.(),await _.cancel?.().catch(()=>{return}),S>0){let R=Buffer.alloc(Math.min(S,1048576));while(S>0){let x=Math.min(S,R.length);S-=x,yield R.subarray(0,x)}}},b=0,w=performance.now();try{while(!0){let p=await i.shift();if(!p)break;n?.throwIfAborted();for(let S of f(p))yield S;if(p.type!=="file")continue;e.onFileBytes?.(p.size),s.uncompressedBytes+=p.size;let g=0;if(p.data){let S=p.data,R=Math.min(S.byteLength,p.size);if(R>0)g=R,yield R===S.byteLength?S:S.subarray(0,R)}else if(p.prefetch){let S=c?performance.now():0,R=await p.prefetch;if(c)b+=performance.now()-S;let x=Math.min(R.byteLength,p.size);if(x>0)g=x,yield x===R.byteLength?R:R.subarray(0,x)}else if(p.absolute)for await(let S of y(p.absolute,p.size))g+=S.byteLength,yield S;if(g<p.size){let S=p.size-g,R=Buffer.alloc(Math.min(S,1048576));while(S>0){let x=Math.min(S,R.length);S-=x,yield R.subarray(0,x)}}let _=p.size%N;if(_!==0)yield Buffer.alloc(N-_);if(a>0&&++d%a===0){let S=globalThis.Bun;if(typeof S?.gc==="function")S.gc(!0)}}if(e.emitEnd!==!1)yield Ye;m("consumerMs",performance.now()-w),m("consumerReadMs",b),e.onStats?.(s)}finally{i.close(),await h.catch(()=>{return})}}function Nr(e,t,r){return Dt({workspace:e.workspace,roots:t,signal:e.signal,disjointRoots:!0,linkedFilesOnly:!0,reemitParentDirs:!0,emitEnd:!1,onEntry:e.onEntry,onStats:(n)=>Wt(r,n)})}function fo(){return{entries:0,files:0,directories:0,symlinks:0,hardlinks:0,uncompressedBytes:0}}function Or(e){try{let t=JSON.parse(fi(e,"utf8"));if(!Array.isArray(t.linkedPaths)||!t.stats)throw Error("Invalid fragment sidecar");return t}catch(t){throw Error(`Cannot read fragment metadata: ${e}`,{cause:t})}}function Wt(e,t){e.entries+=t.entries,e.files+=t.files,e.directories+=t.directories,e.symlinks+=t.symlinks,e.hardlinks+=t.hardlinks,e.uncompressedBytes+=t.uncompressedBytes}function ho(e){let t=0,r=[e];while(r.length>0){let n=r.pop(),i;try{i=Xe(n)}catch{continue}if(i.isDirectory()){let s;try{s=pt(n)}catch{continue}for(let a of s)r.push(q.join(n,a))}else if(i.isFile())t+=i.size}return t}function wi(e,t){let r=0,n=[...e];while(n.length>0){let i=n.pop(),s;try{s=Xe(i)}catch{continue}if(r+=1024,r>t)return!1;if(s.isDirectory()){let a;try{a=pt(i)}catch{continue}for(let o of a)n.push(q.join(i,o))}else if(s.isFile()){if(r+=s.size,r>t)return!1}}return!0}function mo(e,t,r,n){let i=[],s=0;for(let a=0;a<r;a++){let o=r-a;if(o===1){i.push(e.slice(s));break}let c=0;for(let y=s;y<e.length;y++)c+=t[y]??0;let d=c/o,l=a===0&&n>0?d*Math.min(1,n):d,u=[],h=0,f=e.length-(o-1);while(s<f)if(u.push(e[s]),h+=t[s]??0,s++,h>=l)break;i.push(u)}return i}function gt(e){let t=e.roots[0];if(process.env.FAST_CACHE_FRAGMENT_READY!=="1")return null;if(process.env.FAST_CACHE_PARALLEL_SAVE==="0")return null;if(!t||process.platform!=="linux"&&process.platform!=="darwin"||e.roots.length!==1)return null;let r;try{r=Xe(t)}catch{return null}if(!r.isDirectory())return null;let n=pt(t).sort(),i=Math.max(2,parseInt(process.env.FAST_CACHE_PARALLEL_MIN_CHILDREN??"64",10));if(n.length<i)return null;let s=parseInt(process.env.FAST_CACHE_PARALLEL_WORKERS??"0",10),a=Math.min(s>0?s:Math.min(4,Math.max(1,Ja().length-1)),n.length);if(a<2)return null;let o=n.map((h)=>q.join(t,h)),c=Math.max(0,parseFloat(process.env.FAST_CACHE_FIRST_FRAME_FRACTION??"0.5")||0),d=process.env.FAST_CACHE_PARALLEL_BALANCE!=="0",l,u=[];if(d){let h=o.map(ho);l=mo(o,h,a,c);let f=new Map;o.forEach((y,b)=>f.set(y,h[b])),u=l.map((y)=>y.reduce((b,w)=>b+(f.get(w)??0),0))}else{let h=Math.ceil(n.length/a);l=[];for(let f=0;f<n.length;f+=h)l.push(o.slice(f,f+h))}return{root:t,rootStat:r,children:n,groups:l,estimatedBytes:u}}async function*po(e,t){let r=t===void 0?gt(e):t;if(!r){yield*Ut(e);return}let{root:n,rootStat:i,groups:s}=r,a=Va(q.join(Xa(),"fast-cache-frag-")),o=process.env.FAST_CACHE_FRAGMENT_SCRIPT||"",c=o?[o,"--write-fragment"]:["--write-fragment"],d=s.map((l,u)=>{let h=q.join(a,`${u}.tar`),f=q.join(a,`${u}.hardlinks.json`),y=qa(process.execPath,[...c,h,e.workspace,...l],{env:{...process.env,FAST_CACHE_DEFERRED_HARDLINKS:f},stdio:["ignore","ignore","pipe"]}),b=[];y.stderr?.on("data",(p)=>b.push(p));let w=new Promise((p,g)=>{y.on("error",g),y.on("exit",(_)=>p(_??1))});return{child:y,output:h,sidecar:f,exited:w,stderr:b}});try{let l=je(n,e.workspace),u={name:l.endsWith("/")?l:`${l}/`,mode:i.mode&4095,uid:i.uid,gid:i.gid,size:0,mtime:be(i),type:"dir",linkname:"",uname:"",gname:"",devmajor:0,devminor:0},h=Ge(u,{paxPrefix:q.basename(u.name)||"entry"});for(let b of h.preamble)yield b;yield h.header;for(let b of d){let w=await b.exited;if(w!==0)throw Error(`Save fragment failed (${w}): ${Buffer.concat(b.stderr).toString("utf8").slice(-2e3)}`);let p=ui(b.output);for await(let g of p)yield g;di(b.output,{force:!0})}let f=[],y=fo();for(let b of d){let w=Or(b.sidecar);Wt(y,w.stats);for(let p of w.linkedPaths)f.push(p)}if(f.length)yield*Nr(e,f,y);if(y.entries++,y.directories+=1,e.emitEnd!==!1)yield Ye;m("parallelFragments",s.length),m("deferredHardlinks",y.hardlinks),e.onStats?.(y)}finally{for(let l of d)if(l.child.exitCode===null)l.child.kill("SIGKILL");di(a,{recursive:!0,force:!0})}}function bi(e,t){if((process.platform==="linux"||process.platform==="darwin")&&e.roots.length===1&&process.env.FAST_CACHE_PARALLEL_SAVE!=="0")return gi(po(e,t));return Ut(e)}var Za=1048576,Qa=64,Rr=61440,eo=16384,to=32768,ro=40960,so,It;var zt=pe(()=>{oe();oi();Ot();so=process.platform==="darwin"?{2:"ENOENT",12:"ENOMEM",13:"EACCES",20:"ENOTDIR",22:"EINVAL",24:"EMFILE",55:"ENOBUFS",62:"ELOOP",63:"ENAMETOOLONG"}:{2:"ENOENT",12:"ENOMEM",13:"EACCES",20:"ENOTDIR",22:"EINVAL",24:"EMFILE",36:"ENAMETOOLONG",40:"ELOOP",105:"ENOBUFS"};It=ci.O_RDONLY|(ci.O_NOFOLLOW??0)});import{createWriteStream as Uc,writeFileSync as Wc}from"node:fs";async function bs(e,t,r){let n=performance.now(),i=process.cpuUsage(),s=Uc(e,{highWaterMark:1048576}),a=process.env.FAST_CACHE_DEFERRED_HARDLINKS,o=[],c,d={workspace:t,roots:r,disjointRoots:!0,deferLinkedPath:a?(f)=>o.push(f):void 0,emitEnd:!1,onStats:(f)=>{c=f}},l=process.env.FAST_CACHE_FRAGMENT_COMPRESSION,u=Ut(d),h=l==="zstd"||l==="gzip"?Ne(u,l==="gzip"?"gzip":"zstd-without-long"):u;try{for await(let f of h)if(!s.write(f))await new Promise((y,b)=>{s.once("drain",y),s.once("error",b)})}finally{await new Promise((f,y)=>s.end((b)=>b?y(b):f()))}if(a){let f=process.cpuUsage(i);Wc(a,JSON.stringify({linkedPaths:o,cpuUserMs:f.user/1e3,cpuSystemMs:f.system/1e3,wallMs:performance.now()-n,stats:c??{entries:0,files:0,directories:0,symlinks:0,hardlinks:0,uncompressedBytes:0}}))}}var ks=pe(()=>{zt();Ke();le()});ye();oe();ye();oe();function Cs(){let e=process.env.GITHUB_SERVER_URL;if(!e)return!1;let t=new URL(e).hostname.toLowerCase();return t!=="github.com"&&![".ghe.com",".localhost"].some((r)=>t.endsWith(r))}function We(){if(Cs())return"v1";return process.env.ACTIONS_CACHE_SERVICE_V2?"v2":"v1"}function xt(){if(We()==="v2")return process.env.ACTIONS_RESULTS_URL||"";return process.env.ACTIONS_CACHE_URL||process.env.ACTIONS_RESULTS_URL||""}function At(e=process.env,t=process.platform){return t==="linux"&&e.GITHUB_ACTIONS==="true"&&e.RUNNER_ENVIRONMENT==="github-hosted"}function ln(e=process.env,t=process.platform){return t==="darwin"&&e.GITHUB_ACTIONS==="true"&&e.RUNNER_ENVIRONMENT==="github-hosted"}function un(e=process.env,t=process.platform){return t==="win32"&&e.GITHUB_ACTIONS==="true"&&e.RUNNER_ENVIRONMENT==="github-hosted"}function nr(){if(We()==="v2")return!!process.env.ACTIONS_RESULTS_URL;return!!process.env.ACTIONS_CACHE_URL}var fn=["none","read","write","write-only"];function ze(){return(process.env.ACTIONS_CACHE_MODE||"").trim().toLowerCase()}function hn(e=ze()){if(!fn.includes(e))return!0;return e==="read"||e==="write"}function mn(e=ze()){if(!fn.includes(e))return!0;return e==="write"||e==="write-only"}function _e(){let e=process.env.ACTIONS_RUNTIME_TOKEN;if(!e)throw Error("Unable to get the ACTIONS_RUNTIME_TOKEN env variable");return e}ye();le();ue();oe();Ke();import*as Xt from"node:path";ue();Ot();import{spawnSync as ra}from"node:child_process";import{chmodSync as na,closeSync as Un,constants as we,fchmodSync as Wn,futimesSync as zn,lstatSync as mr,mkdirSync as ia,openSync as Ft,realpathSync as Hn,unlinkSync as sa,utimesSync as aa,writeSync as $n,writevSync as oa}from"node:fs";import{link as ca,lstat as qe,lutimes as da,mkdir as la,open as pr,realpath as gr,symlink as ua,unlink as ut}from"node:fs/promises";import{availableParallelism as fa,cpus as ha}from"node:os";import*as D from"node:path";import{mkdtempSync as $s,rmSync as Ks,writeFileSync as Vs}from"node:fs";import{createRequire as Gs}from"node:module";import{tmpdir as Ys}from"node:os";import{join as On}from"node:path";import{Worker as qs}from"node:worker_threads";var ur=`// Linux x86-64 ABI. Compiled in memory by Bun's bundled TCC; no system
 // development headers required. Only exclusive creation is handled here.
 extern int open(const char *, int, ...);
 extern long write(int, const void *, unsigned long);
@@ -21,7 +1748,7 @@ extern int fchmod(int, unsigned);
 extern int close(int);
 extern int *__errno_location(void);
 
-enum { WRONLY = 1, CREAT = 64, EXCL = 128, CLOEXEC = 524288, INTERRUPTED = 4 };
+enum { WRONLY = 1, CREAT = 64, EXCL = 128, CLOEXEC = 524288, NOFOLLOW = 0x20000, INTERRUPTED = 4 };
 
 // Batch layout, little-endian, mirrored by writePool.ts:
 //   u32 count, u32 dataOffset, u32 resultOffset, u32 reserved
@@ -54,7 +1781,7 @@ static unsigned load32(const char *p) {
 // Return 1 to use the normal existing-path/error handling. Once created,
 // never retry via the path: report errors on this descriptor to the caller.
 static int writeNew(const char *name, const char *data, int len, int mode, double stamp) {
-    int fd = open(name, WRONLY | CREAT | EXCL | CLOEXEC, mode);
+    int fd = open(name, WRONLY | CREAT | EXCL | CLOEXEC | NOFOLLOW, mode);
     if (fd < 0) return 1;
     int error = 0;
     while (len) {
@@ -136,9 +1863,128 @@ int writeBatch(const char *packed, int length) {
     }
     return failures;
 }
-`;var Ni=Li(import.meta.url),Fi=`
+`;var Nn=`// macOS implementation of the batched small-file writer. The batch layout is
+// shared with write-linux.c and writePool.ts; only the syscall surface differs.
+#include <errno.h>
+#include <fcntl.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+enum {
+    HEADER_BYTES = 16,
+    RECORD_BYTES = 16,
+    NATIVE_JOB = 1,
+    EXTENDED = 2,
+    FALLBACK = 1,
+    INVALID_LAYOUT = -1000000
+};
+
+static unsigned load16(const char *p) {
+    const unsigned char *b = (const unsigned char *)p;
+    return (unsigned)b[0] | ((unsigned)b[1] << 8);
+}
+
+static unsigned load32(const char *p) {
+    const unsigned char *b = (const unsigned char *)p;
+    return (unsigned)b[0] | ((unsigned)b[1] << 8) |
+        ((unsigned)b[2] << 16) | ((unsigned)b[3] << 24);
+}
+
+// Return 1 to use the normal existing-path/error handling. Once created,
+// never retry via the path: report errors on this descriptor to the caller.
+static int writeNew(const char *name, const char *data, int len, int mode, double stamp) {
+    int fd = open(name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, mode);
+    if (fd < 0) return 1;
+    int error = 0;
+    while (len) {
+        ssize_t n = write(fd, data, (size_t)len);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            error = n ? errno : 5; // EIO on no progress
+            break;
+        }
+        data += n;
+        len -= (int)n;
+    }
+    struct timespec ts[2];
+    ts[0].tv_sec = (time_t)stamp;
+    ts[0].tv_nsec = 0;
+    ts[1] = ts[0];
+    if (!error && (mode & 07000) && fchmod(fd, (mode_t)mode)) error = errno;
+    if (!error && futimens(fd, ts)) error = errno;
+    if (close(fd) && !error) error = errno;
+    return -error;
+}
+
+// One FFI call and one packed buffer per batch. Records marked FALLBACK, and
+// files whose exclusive create lost a race, are finished by the JS path.
+// The whole layout is validated before any file is touched, so a negative
+// return is fatal and must not be replayed through the JS writer.
+int writeBatch(const char *packed, int length) {
+    if (length < HEADER_BYTES) return INVALID_LAYOUT;
+    unsigned limit = (unsigned)length;
+    unsigned count = load32(packed);
+    unsigned dataOffset = load32(packed + 4);
+    unsigned resultOffset = load32(packed + 8);
+    if (count > (limit - HEADER_BYTES) / RECORD_BYTES) return INVALID_LAYOUT;
+    unsigned pathsOffset = HEADER_BYTES + count * RECORD_BYTES;
+    if (dataOffset < pathsOffset || dataOffset > limit) return INVALID_LAYOUT;
+    if (resultOffset < dataOffset || resultOffset > limit) return INVALID_LAYOUT;
+    if ((resultOffset & 3) || count > (limit - resultOffset) / 4) return INVALID_LAYOUT;
+
+    // Validate every path, payload range and record flag before writing.
+    unsigned payload = resultOffset - dataOffset;
+    unsigned extendedStart = (resultOffset + count * 4 + 7) & ~7u;
+    unsigned offset = 0;
+    for (unsigned i = 0; i < count; i++) {
+        const char *record = packed + HEADER_BYTES + i * RECORD_BYTES;
+        unsigned pathOffset = load32(record);
+        unsigned size = load32(record + 4);
+        unsigned flags = load16(record + 10);
+        if (pathOffset < pathsOffset || pathOffset >= dataOffset) return INVALID_LAYOUT;
+        unsigned end = pathOffset;
+        while (end < dataOffset && packed[end]) end++;
+        if (end >= dataOffset) return INVALID_LAYOUT;
+        if (offset > payload || size > payload - offset) return INVALID_LAYOUT;
+        offset += size;
+        // Native and extended records are mutually exclusive. Extended
+        // stamps point at aligned f64 side data after the results.
+        if (flags != 0 && flags != NATIVE_JOB && flags != EXTENDED) {
+            return INVALID_LAYOUT;
+        }
+        if (flags & EXTENDED) {
+            unsigned stamp = load32(record + 12);
+            if ((stamp & 7) || stamp < extendedStart || stamp > limit - 8) {
+                return INVALID_LAYOUT;
+            }
+        }
+    }
+
+    const char *data = packed + dataOffset;
+    int *results = (int *)(packed + resultOffset);
+    offset = 0;
+    int failures = 0;
+    for (unsigned i = 0; i < count; i++) {
+        const char *record = packed + HEADER_BYTES + i * RECORD_BYTES;
+        unsigned size = load32(record + 4);
+        int result = FALLBACK;
+        if (load16(record + 10) & NATIVE_JOB) {
+            result = writeNew(packed + load32(record), data + offset, (int)size,
+                              (int)load16(record + 8), (double)load32(record + 12));
+            if (result < 0) failures++;
+        }
+        results[i] = result;
+        offset += size;
+    }
+    return failures;
+}
+`;var Js=Gs(import.meta.url),Xs=`
 const { parentPort, workerData } = require("node:worker_threads");
 const fs = require("node:fs");
+const diagOn = process.env.FAST_CACHE_WRITE_DIAG === "1";
+let batchDiag = null;
+const now = () => performance.now();
 
 function loadNative() {
     if (!workerData) return;
@@ -160,11 +2006,8 @@ function loadNative() {
 }
 const native = loadNative();
 
-// Avoid a second path lookup on macOS.
-const useFd = process.platform === "darwin";
-function create(target, data, mode) {
-    if (useFd) return fs.openSync(target, "wx", mode);
-    fs.writeFileSync(target, data, { mode, flag: "wx" });
+function create(target, mode) {
+    return fs.openSync(target, "wx", mode);
 }
 
 function writeJs(job, data) {
@@ -172,8 +2015,9 @@ function writeJs(job, data) {
     // A negative numeric timestamp means "now" to fs.utimes.
     const stamp = job.mtime < 0 ? new Date(job.mtime * 1000) : job.mtime;
     let fd;
+    const tCreate = diagOn ? now() : 0;
     try {
-        fd = create(target, data, job.mode);
+        fd = create(target, job.mode);
     } catch (error) {
         if (error.code !== "EEXIST" && error.code !== "ELOOP") {
             throw error;
@@ -184,25 +2028,34 @@ function writeJs(job, data) {
         }
         // Do not follow an existing symlink or keep an unrelated hardlink.
         fs.unlinkSync(target);
-        fd = create(target, data, job.mode);
+        fd = create(target, job.mode);
+        if (diagOn) { batchDiag.overwrites++; batchDiag.unlinks++; }
     }
-    if (useFd) {
-        try {
-            fs.writeFileSync(fd, data);
-            if ((job.mode & 0o7000) !== 0) fs.fchmodSync(fd, job.mode);
-            fs.futimesSync(fd, stamp, stamp);
-        } finally {
-            fs.closeSync(fd);
+    if (diagOn) batchDiag.createMs += now() - tCreate;
+    try {
+        const tWrite = diagOn ? now() : 0;
+        fs.writeFileSync(fd, data);
+        if (diagOn) batchDiag.writeMs += now() - tWrite;
+        const tMeta = diagOn ? now() : 0;
+        if ((job.mode & 0o7000) !== 0) {
+            fs.fchmodSync(fd, job.mode);
+            if (diagOn) batchDiag.chmods++;
         }
-        return;
+        fs.futimesSync(fd, stamp, stamp);
+        if (diagOn) { batchDiag.futimens++; batchDiag.metaMs += now() - tMeta; }
+    } finally {
+        const tClose = diagOn ? now() : 0;
+        fs.closeSync(fd);
+        if (diagOn) batchDiag.closeMs += now() - tClose;
     }
-    if ((job.mode & 0o7000) !== 0) {
-        fs.chmodSync(target, job.mode);
-    }
-    fs.utimesSync(target, stamp, stamp);
+    if (diagOn) batchDiag.jsFiles++;
 }
 
 parentPort.on("message", packed => {
+    const batchStart = diagOn ? now() : 0;
+    if (diagOn) {
+        batchDiag = { files: 0, jsFiles: 0, nativeFiles: 0, overwrites: 0, unlinks: 0, chmods: 0, futimens: 0, createMs: 0, writeMs: 0, metaMs: 0, closeMs: 0, batchMs: 0 };
+    }
     const errors = {};
     const buffer = Buffer.from(packed);
     const view = new DataView(packed);
@@ -240,9 +2093,13 @@ parentPort.on("message", packed => {
         const flags = view.getUint16(record + 10, true);
         const start = dataOffset + offset;
         offset += size;
+        if (diagOn) batchDiag.files++;
         const result = results[i];
         if (!nativeFailed && (flags & 1)) {
-            if (result === 0) continue;
+            if (result === 0) {
+                if (diagOn) batchDiag.nativeFiles++;
+                continue;
+            }
             if (result < 0) {
                 errors[i] = "Cannot write " + pathAt(view.getUint32(record, true)) +
                     " (errno " + -result + ")";
@@ -263,11 +2120,15 @@ parentPort.on("message", packed => {
             errors[i] = String(error && error.message ? error.message : error);
         }
     }
+    if (diagOn) {
+        batchDiag.batchMs = now() - batchStart;
+        errors.__diag = batchDiag;
+    }
     parentPort.postMessage(errors);
 });
-`,Kr=16,jr=16,Oi=1,Di=2,$t=2147483647;function lt(e,t){if(!Number.isSafeInteger(e)||e<0||e>$t-(t-1))throw Error("write batch too large");return e+t-1&~(t-1)}function Yr(e){return Number.isInteger(e)&&e>=0&&e<=4294967295}function Xr(){if(process.platform!=="linux"||process.arch!=="x64"||typeof Bun>"u")return;let e;try{let{cc:t}=Ni("bun:ffi");e=_i(qr(Mi(),"fast-cache-"));let r=qr(e,"write.c");return Pi(r,zt,{flag:"wx"}),t({source:r,symbols:{writeBatch:{args:["ptr","i32"],returns:"i32"}}})}catch{return}finally{if(e)Bi(e,{recursive:!0,force:!0})}}function Zr(e,t){let r=Qr(t),n=Buffer.from(r),i=new DataView(r),s;try{s=e.symbols.writeBatch(n,r.byteLength)}catch{s=void 0}return{buffer:n,dataOffset:i.getUint32(4,!0),results:new Int32Array(r,i.getUint32(8,!0),t.length),status:s}}function Qr(e){let t=e.length,r=0,n=0,i=0;for(let m of e){if(m.path.includes("\x00"))throw Error("write path contains NUL");if(!Number.isSafeInteger(m.size)||m.size<0||m.size>$t)throw Error("invalid write job size");if(!Number.isInteger(m.mode)||m.mode<0||m.mode>65535)throw Error("invalid write job mode");let S=0;for(let C of m.chunks)if(S+=C.length,!Number.isSafeInteger(S)||S>m.size)throw Error("write job chunk size mismatch");if(S!==m.size)throw Error("write job chunk size mismatch");if(r+=Buffer.byteLength(m.path)+1,n+=m.size,n>$t)throw Error("write batch too large");if(!Yr(m.mtime))i++}let s=Kr+t*jr,o=lt(s+r,8),a=lt(o+n,4),c=lt(a+t*4,8),d=new ArrayBuffer(lt(c+i*8,8)),l=new DataView(d),u=new Uint8Array(d),h=Buffer.from(d);l.setUint32(0,t,!0),l.setUint32(4,o,!0),l.setUint32(8,a,!0);let f=s,g=o,w=c;for(let m=0;m<t;m++){let S=e[m],C=Kr+m*jr,E=Buffer.byteLength(S.path),_=Yr(S.mtime);if(h.write(S.path,f,E,"utf8"),u[f+E]=0,l.setUint32(C,f,!0),l.setUint32(C+4,S.size,!0),l.setUint16(C+8,S.mode,!0),_)l.setUint16(C+10,S.size>0?Oi:0,!0),l.setUint32(C+12,S.mtime,!0);else l.setUint16(C+10,Di,!0),l.setUint32(C+12,w,!0),l.setFloat64(w,S.mtime,!0),w+=8;f+=E+1;for(let x of S.chunks)u.set(x,g),g+=x.length;S.chunks.length=0}return d}var Ui=1048576,zi=67108864,$i=256;class Ht{workers=[];queue=[];batchSize;maxPending;maxPendingBytes;capacityWaiters=[];pending=0;pendingBytes=0;closed=!1;constructor(e,t={}){let r=t.wide===!0,n=Math.max(1,e);this.batchSize=Math.max(1,t.batchSize??(r?$i:process.platform==="linux"?64:32)),this.maxPending=Math.max(1,t.maxPending??(r?1024:256)),this.maxPendingBytes=r?zi:Number.POSITIVE_INFINITY;for(let i=0;i<n;i++)try{let s=new Ii(Fi,{eval:!0,workerData:process.platform==="linux"&&process.arch==="x64"&&typeof Bun<"u"?zt:void 0}),o={worker:s,busy:!1,dead:!1,jobs:[]};s.on("message",(c)=>{let d=o.jobs;o.jobs=[],o.busy=!1;for(let l=0;l<d.length;l++){let u=c[l];d[l].onDone(u===void 0?void 0:Error(u)),this.pending--,this.pendingBytes-=d[l].job.size}this.wakeCapacity(),this.dispatch()});let a=(c)=>{o.dead=!0;for(let d of o.jobs)d.onDone(c),this.pending--,this.pendingBytes-=d.job.size;if(o.jobs=[],o.busy=!1,!this.available)this.failQueued(c);this.wakeCapacity(),this.dispatch()};s.on("error",a),s.on("exit",()=>a(Error("write worker exited"))),this.workers.push(o)}catch{break}}get available(){return!this.closed&&this.workers.some((e)=>!e.dead)}enqueue(e,t){if(!this.available){t(Error("write pool unavailable"));return}if(!this.hasCapacity(e.size))return this.waitForCapacity(e,t);this.pending++,this.pendingBytes+=e.size,this.queue.push({job:e,onDone:t}),this.dispatch()}hasCapacity(e){if(this.pending>=this.maxPending)return!1;return this.pending===0||this.pendingBytes+e<=this.maxPendingBytes}async waitForCapacity(e,t){while(this.available&&!this.hasCapacity(e.size))await new Promise((r)=>this.capacityWaiters.push({size:e.size,resolve:r}));return this.enqueue(e,t)}wakeCapacity(){while(this.capacityWaiters.length>0&&this.hasCapacity(this.capacityWaiters[0].size))this.capacityWaiters.shift().resolve()}dispatch(){if(this.closed)return;for(let e of this.workers){if(e.busy||e.dead)continue;if(this.queue.length===0)return;let t=Math.min(this.batchSize,this.queue.length),r=0;for(let i=0;i<t;i++){let s=this.queue[i].job.size;if(i&&r+s>Ui){t=i;break}r+=s}if(process.platform==="linux"&&t<this.queue.length){let i=this.queue[t].job.path,s=i.slice(0,i.lastIndexOf("/")+1),o=t;while(o>t/2&&this.queue[o-1].job.path.startsWith(s))o--;if(o>t/2)t=o}let n=this.queue.splice(0,t);e.busy=!0,e.jobs=n;try{let i=Qr(n.map((s)=>s.job));e.worker.postMessage(i,[i])}catch(i){e.busy=!1,e.jobs=[];for(let s of n)s.onDone(i),this.pending--,this.pendingBytes-=s.job.size;this.wakeCapacity()}}}failQueued(e){for(let t of this.queue.splice(0))t.onDone(e),this.pending--,this.pendingBytes-=t.job.size}async close(){this.closed=!0,this.failQueued(Error("write pool closed")),this.wakeCapacity(),await Promise.allSettled(this.workers.map((e)=>e.worker.terminate())),this.workers.length=0}}var Gt=new Map,nn=!1;function mt(e){if(!nn)nn=!0,process.on("exit",()=>{for(let[n,i]of Gt)process.stderr.write(`leaked FileHandle fd=${n}
+`,Mn=16,Fn=16,js=1,Zs=2,fr=2147483647;function Mt(e,t){if(!Number.isSafeInteger(e)||e<0||e>fr-(t-1))throw Error("write batch too large");return e+t-1&~(t-1)}function Pn(e){return Number.isInteger(e)&&e>=0&&e<=4294967295}function Bn(){if(process.platform!=="linux"||process.arch!=="x64"||typeof Bun>"u")return;let e;try{let{cc:t}=Js("bun:ffi");e=$s(On(Ys(),"fast-cache-"));let r=On(e,"write.c");return Vs(r,ur,{flag:"wx"}),t({source:r,symbols:{writeBatch:{args:["ptr","i32"],returns:"i32"}}})}catch{return}finally{if(e)Ks(e,{recursive:!0,force:!0})}}function Dn(e,t){let r=In(t),n=Buffer.from(r),i=new DataView(r),s;try{s=e.symbols.writeBatch(n,r.byteLength)}catch{s=void 0}return{buffer:n,dataOffset:i.getUint32(4,!0),results:new Int32Array(r,i.getUint32(8,!0),t.length),status:s}}function In(e){let t=e.length,r=0,n=0,i=0;for(let w of e){if(w.path.includes("\x00"))throw Error("write path contains NUL");if(!Number.isSafeInteger(w.size)||w.size<0||w.size>fr)throw Error("invalid write job size");if(!Number.isInteger(w.mode)||w.mode<0||w.mode>65535)throw Error("invalid write job mode");let p=0;for(let g of w.chunks)if(p+=g.length,!Number.isSafeInteger(p)||p>w.size)throw Error("write job chunk size mismatch");if(p!==w.size)throw Error("write job chunk size mismatch");if(r+=Buffer.byteLength(w.path)+1,n+=w.size,n>fr)throw Error("write batch too large");if(!Pn(w.mtime))i++}let s=Mn+t*Fn,a=Mt(s+r,8),o=Mt(a+n,4),c=Mt(o+t*4,8),d=new ArrayBuffer(Mt(c+i*8,8)),l=new DataView(d),u=new Uint8Array(d),h=Buffer.from(d);l.setUint32(0,t,!0),l.setUint32(4,a,!0),l.setUint32(8,o,!0);let f=s,y=a,b=c;for(let w=0;w<t;w++){let p=e[w],g=Mn+w*Fn,_=Buffer.byteLength(p.path),S=Pn(p.mtime);if(h.write(p.path,f,_,"utf8"),u[f+_]=0,l.setUint32(g,f,!0),l.setUint32(g+4,p.size,!0),l.setUint16(g+8,p.mode,!0),S)l.setUint16(g+10,p.size>0?js:0,!0),l.setUint32(g+12,p.mtime,!0);else l.setUint16(g+10,Zs,!0),l.setUint32(g+12,b,!0),l.setFloat64(b,p.mtime,!0),b+=8;f+=_+1;for(let R of p.chunks)u.set(R,y),y+=R.length;p.chunks.length=0}return d}var Qs=1048576,ea=67108864,ta=256;class hr{workers=[];queue=[];batchSize;maxPending;maxPendingBytes;capacityWaiters=[];pending=0;pendingBytes=0;closed=!1;diag;constructor(e,t={}){let r=t.wide===!0,n=Math.max(1,e);if(this.diag=process.env.FAST_CACHE_WRITE_DIAG==="1"?{workers:n,batchSize:0,enqueuedJobs:0,queueDepthMax:0,pendingMax:0,capacityWaits:0,capacityWaitMs:0,dispatchBatches:0,workerBatchCount:0,workerBatchMs:0,workerBatchMaxMs:0,workerFiles:0,workerJsFiles:0,workerNativeFiles:0,workerOverwrites:0,workerUnlinks:0,workerChmods:0,workerFutimens:0,workerCreateMs:0,workerWriteMs:0,workerMetaMs:0,workerCloseMs:0,postMessageMs:0,closeWaitMs:0}:void 0,this.batchSize=Math.max(1,t.batchSize??(r?ta:process.platform==="linux"?64:32)),this.maxPending=Math.max(1,t.maxPending??(r?1024:256)),this.maxPendingBytes=r?ea:Number.POSITIVE_INFINITY,this.diag)this.diag.batchSize=this.batchSize;for(let i=0;i<n;i++)try{let s=process.env.FAST_CACHE_NATIVE_WRITE,a=new qs(Xs,{eval:!0,workerData:typeof Bun>"u"?void 0:process.platform==="linux"&&process.arch==="x64"?s==="0"?void 0:ur:process.platform==="darwin"&&s==="1"?Nn:void 0}),o={worker:a,busy:!1,dead:!1,jobs:[]};a.on("message",(d)=>{if(this.diag){if(o.dispatchStartedAt!==void 0){let h=performance.now()-o.dispatchStartedAt;this.diag.workerBatchCount++,this.diag.workerBatchMs+=h,this.diag.workerBatchMaxMs=Math.max(this.diag.workerBatchMaxMs,h),o.dispatchStartedAt=void 0}let u=d.__diag;if(u)this.diag.workerFiles+=u.files??0,this.diag.workerJsFiles+=u.jsFiles??0,this.diag.workerNativeFiles+=u.nativeFiles??0,this.diag.workerOverwrites+=u.overwrites??0,this.diag.workerUnlinks+=u.unlinks??0,this.diag.workerChmods+=u.chmods??0,this.diag.workerFutimens+=u.futimens??0,this.diag.workerCreateMs+=u.createMs??0,this.diag.workerWriteMs+=u.writeMs??0,this.diag.workerMetaMs+=u.metaMs??0,this.diag.workerCloseMs+=u.closeMs??0}let l=o.jobs;o.jobs=[],o.busy=!1;for(let u=0;u<l.length;u++){let h=d[u];l[u].onDone(h===void 0?void 0:Error(h)),this.pending--,this.pendingBytes-=l[u].job.size}this.wakeCapacity(),this.dispatch()});let c=(d)=>{o.dead=!0;for(let l of o.jobs)l.onDone(d),this.pending--,this.pendingBytes-=l.job.size;if(o.jobs=[],o.busy=!1,!this.available)this.failQueued(d);this.wakeCapacity(),this.dispatch()};a.on("error",c),a.on("exit",()=>c(Error("write worker exited"))),this.workers.push(o)}catch{break}}get available(){return!this.closed&&this.workers.some((e)=>!e.dead)}enqueue(e,t){if(!this.available){t(Error("write pool unavailable"));return}if(!this.hasCapacity(e.size))return this.waitForCapacity(e,t);if(this.pending++,this.pendingBytes+=e.size,this.queue.push({job:e,onDone:t}),this.diag)this.diag.enqueuedJobs++,this.diag.queueDepthMax=Math.max(this.diag.queueDepthMax,this.queue.length),this.diag.pendingMax=Math.max(this.diag.pendingMax,this.pending);this.dispatch()}hasCapacity(e){if(this.pending>=this.maxPending)return!1;return this.pending===0||this.pendingBytes+e<=this.maxPendingBytes}async waitForCapacity(e,t){while(this.available&&!this.hasCapacity(e.size))if(this.diag){let r=performance.now();this.diag.capacityWaits++,await new Promise((n)=>this.capacityWaiters.push({size:e.size,resolve:n})),this.diag.capacityWaitMs+=performance.now()-r}else await new Promise((r)=>this.capacityWaiters.push({size:e.size,resolve:r}));return this.enqueue(e,t)}wakeCapacity(){while(this.capacityWaiters.length>0&&this.hasCapacity(this.capacityWaiters[0].size))this.capacityWaiters.shift().resolve()}dispatch(){if(this.closed)return;for(let e of this.workers){if(e.busy||e.dead)continue;if(this.queue.length===0)return;let t=Math.min(this.batchSize,this.queue.length),r=0;for(let i=0;i<t;i++){let s=this.queue[i].job.size;if(i&&r+s>Qs){t=i;break}r+=s}if(process.platform==="linux"&&t<this.queue.length){let i=this.queue[t].job.path,s=i.slice(0,i.lastIndexOf("/")+1),a=t;while(a>t/2&&this.queue[a-1].job.path.startsWith(s))a--;if(a>t/2)t=a}let n=this.queue.splice(0,t);if(e.busy=!0,e.jobs=n,this.diag)this.diag.dispatchBatches++,e.dispatchStartedAt=performance.now();try{let i=In(n.map((s)=>s.job));if(this.diag){let s=performance.now();e.worker.postMessage(i,[i]),this.diag.postMessageMs+=performance.now()-s}else e.worker.postMessage(i,[i])}catch(i){if(this.diag)e.dispatchStartedAt=void 0;e.busy=!1,e.jobs=[];for(let s of n)s.onDone(i),this.pending--,this.pendingBytes-=s.job.size;this.wakeCapacity()}}}failQueued(e){for(let t of this.queue.splice(0))t.onDone(e),this.pending--,this.pendingBytes-=t.job.size}diagnostics(){return this.diag?{...this.diag}:void 0}async close(){let e=this.diag?performance.now():0;if(this.closed=!0,this.failQueued(Error("write pool closed")),this.wakeCapacity(),await Promise.allSettled(this.workers.map((t)=>t.worker.terminate())),this.diag)this.diag.closeWaitMs=performance.now()-e;this.workers.length=0}}var yr=new Map,Kn=!1;function wr(e){if(!Kn)Kn=!0,process.on("exit",()=>{for(let[n,i]of yr)process.stderr.write(`leaked FileHandle fd=${n}
 ${i}
-`)});let t=e.fd;Gt.set(t,Error(`opened fd ${t}`).stack??"");let r=e.close.bind(e);return e.close=async()=>(Gt.delete(t),r()),e}var is=16777216,pt=Promise.resolve(),sn=64,ss=128,on=40000,os=1048576,gt=4194304,as=4194304,cs=/(?:^|\/)\.{1,2}(?:\/|$)|^\/|\/\/|\/$|\0/,yt=se.O_NOFOLLOW??0,ds=8,ls="/usr/bin/chattr";function fs(e,t){if(process.platform!=="linux")return{status:null,error:Error("chattr is only available on Linux")};let r=Hi(e,t,{stdio:"ignore",windowsHide:!0});return{status:r.status,error:r.error}}function wt(){return process.platform==="win32"}function us(e){let t=L.resolve(e);if(wt())t=t.toLowerCase();return t}function de(e,t){let r=e,n=t;if(wt())r=r.toLowerCase(),n=n.toLowerCase();if(r===n)return!0;let i=n.endsWith(L.sep)?n:`${n}${L.sep}`;return r.startsWith(i)}class Jt{destination;allowedRoots;concurrency;maxBuffered;umask;signal;onEntry;onWarning;deferDirectoryMetadata;blockedSymlinks;fastTar;onDeferredHardlink;state="header";remainder=Buffer.alloc(0);parsedBytes=0;currentFile;remainingData=0;remainingPadding=0;fileWritten=0;meta;pendingPax;globalPax=new Map;pendingLongName;pendingLongLink;activeFiles=0;pendingFiles=0;completedFiles=0;gcEvery=Math.max(0,parseInt(process.env.FAST_CACHE_GC_EVERY??"10000",10));bufferedBytes=0;slotWaiters=[];bufferWaiters=[];drainWaiters=[];firstError;dirSafe=new Set;lastDir="";lastDirSync="";dirPromises=new Map;symlinkParents=new Set;canonicalRootsPromise;canonicalRootsSyncCache;syncLimit;writeWorkers;writeWorkersAuto;wide=!1;archiveBytes;smallFiles=0;writePool;pendingHardlinks=[];openHandles=0;dirMeta=new Map;inlineJobs=[];inlineNative;inlineNativeChecked=!1;inlineFiles=0;inlineBytes=0;inlineHostCache;noatimeRoots;noatimeSpawn;onDirectoryCreated;noatimeCalls=0;noatimeWarned=!1;stats={entries:0,files:0,directories:0,symlinks:0,hardlinks:0,skipped:0,fileBytes:0,maxBufferedBytes:0,maxActiveFiles:0,inlineNativeFiles:0,noatimeRoots:0};constructor(e){this.destination=L.resolve(e.destination);let t=[this.destination,...e.allowedRoots??[]].map(us);this.allowedRoots=[...new Set(t)],this.concurrency=Math.max(1,e.concurrency??64),this.maxBuffered=Math.max(1048576,e.maxBufferedBytes??134217728),this.umask=e.umask??process.umask(),this.signal=e.signal,this.onEntry=e.onEntry,this.onWarning=e.onWarning,this.deferDirectoryMetadata=e.deferDirectoryMetadata===!0,this.blockedSymlinks=(e.blockedSymlinks??[]).map((a)=>L.isAbsolute(a)?L.normalize(a):L.resolve(this.destination,a)),this.fastTar=e.fastTar===!0,this.onDeferredHardlink=e.onDeferredHardlink;let r=e.noatimeRoots;this.noatimeRoots=r&&r.length>0?new Set(r.map((a)=>L.resolve(a))):void 0,this.noatimeSpawn=e.noatimeSpawn??fs,this.onDirectoryCreated=e.onDirectoryCreated;let n=process.platform==="darwin"?4:process.platform==="linux"?2:0,i=process.env.FAST_CACHE_WRITE_WORKERS;this.writeWorkersAuto=i===void 0||i==="auto";let s=Math.max(0,parseInt(i&&i!=="auto"?i:String(n),10));this.writeWorkers=s;let o=process.env.FAST_CACHE_SYNC_EXTRACT_LIMIT;this.syncLimit=o!==void 0?Math.max(0,parseInt(o,10)):s>0?262144:0}checkAllowedResolved(e,t){if(e.includes("\x00"))throw new T(`Tar entry contains a NUL byte: ${JSON.stringify(t)}`);if(wt()){if(/^[a-zA-Z]:/.test(t)||t.startsWith("//")||t.startsWith("\\\\")){if(!this.allowedRoots.some((r)=>de(e,r)))throw new T(`Tar entry escapes allowed roots: ${t}`)}}if(!this.allowedRoots.some((r)=>de(e,r)))throw new T(`Tar entry escapes allowed roots: ${t}`)}resolveEntryTarget(e){if(!e)throw new T("Tar entry has an empty name");let t;if(L.sep==="/"&&this.destination!=="/"&&!cs.test(e))t=`${this.destination}/${e}`;else{let r=wt()?e.replace(/\//g,"\\"):e;t=L.isAbsolute(r)?L.normalize(r):L.resolve(this.destination,r),this.checkAllowedResolved(t,e)}for(let r of this.blockedSymlinks)if(t!==r&&de(t,r))throw new T(`Tar entry is below an archive symlink: ${e}`);return t}isBoundaryOrAncestor(e){if(de(this.destination,e))return!0;for(let t of this.allowedRoots)if(de(t,e))return!0;return!1}get openFileHandles(){return this.openHandles}setFastTar(e){this.fastTar=e,this.refreshWide()}setArchiveBytes(e){this.archiveBytes=e,this.refreshWide()}adaptiveLargeFramed(){return this.writeWorkersAuto&&this.fastTar&&this.archiveBytes!==void 0&&this.archiveBytes>=as&&process.platform==="linux"&&process.arch==="x64"&&typeof Bun<"u"&&rs()>=4}refreshWide(){this.wide=this.adaptiveLargeFramed()}workerCount(){if(!this.adaptiveLargeFramed())return this.writeWorkers;return Math.max(this.writeWorkers,4)}canonicalRoots(){return this.canonicalRootsPromise??=(async()=>{let e=[];for(let t of this.allowedRoots)try{e.push(await Wt(t))}catch{e.push(t)}return e})(),this.canonicalRootsPromise}canonicalRootsSync(){if(!this.canonicalRootsSyncCache){let e=[];for(let t of this.allowedRoots)try{e.push(tn(t))}catch{e.push(t)}this.canonicalRootsSyncCache=e}return this.canonicalRootsSyncCache}ensureParentSync(e){if(!this.wide||L.sep!=="/"){this.ensureDirSync(L.dirname(e));return}let t=e.lastIndexOf("/");if(t<=0){this.ensureDirSync(L.dirname(e));return}let r=e.slice(0,t);if(r===this.lastDirSync)return;if(this.dirSafe.has(r)&&!this.symlinkParents.has(r)){this.lastDirSync=r;return}this.ensureDirSync(r)}maybeApplyNoatime(e){if(!this.noatimeRoots?.has(e))return;if(this.noatimeCalls>=ds)return;this.noatimeCalls++;let t;try{t=this.noatimeSpawn(ls,["+A",e])}catch(r){t={status:null,error:r}}if(t.error||t.status!==0){if(!this.noatimeWarned){this.noatimeWarned=!0;let r=t.error?.message??`chattr exited with ${t.status}`;this.onWarning?.(`Could not set no-atime on ${e}: ${r}`)}return}this.stats.noatimeRoots++}notifyDirectoryCreated(e){if(!this.onDirectoryCreated)return;try{this.onDirectoryCreated(e)}catch{}}ensureDirSync(e){if(e===this.lastDirSync)return;let t=L.resolve(e);if(this.dirSafe.has(t)){this.lastDirSync=e;return}if(t===L.parse(t).root){this.dirSafe.add(t),this.lastDirSync=e;return}if(this.symlinkParents.has(t))throw new T(`Refusing to write through archive-created symlink: ${t}`);let r=L.dirname(t);if(r!==t)this.ensureDirSync(r);try{qi(t),this.dirSafe.add(t),this.lastDirSync=e,this.maybeApplyNoatime(t),this.notifyDirectoryCreated(t);return}catch(i){if(i.code!=="EEXIST")throw i}let n=en(t);if(n.isSymbolicLink()){if(!this.isBoundaryOrAncestor(t)){let i=tn(t);if(!this.canonicalRootsSync().some((s)=>de(i,s)))throw new T(`Directory symlink points outside allowed roots: ${t}`)}}else if(!n.isDirectory())throw new T(`Expected a directory at ${t}`);this.dirSafe.add(t),this.lastDirSync=e}async ensureDir(e){if(e===this.lastDir)return;let t=L.resolve(e);if(this.dirSafe.has(t)){this.lastDir=e;return}if(t===L.parse(t).root){this.dirSafe.add(t),this.lastDir=e;return}if(this.symlinkParents.has(t))throw new T(`Refusing to write through archive-created symlink: ${t}`);let r=this.dirPromises.get(t);if(r)return r;let n=L.dirname(t),i=(async()=>{if(n!==t)await this.ensureDir(n);try{await Qi(t),this.dirSafe.add(t),this.lastDir=e,this.maybeApplyNoatime(t),this.notifyDirectoryCreated(t);return}catch(o){if(o.code!=="EEXIST")throw o}let s=await ut(t);if(s.isSymbolicLink()){if(!this.isBoundaryOrAncestor(t)){let o=await Wt(t);if(!(await this.canonicalRoots()).some((c)=>de(o,c)))throw new T(`Directory symlink points outside allowed roots: ${t}`)}}else if(!s.isDirectory())throw new T(`Expected a directory at ${t}`);this.dirSafe.add(t),this.lastDir=e})();this.dirPromises.set(t,i);try{await i}finally{this.dirPromises.delete(t)}}async acquireSlot(){while(this.activeFiles>=this.concurrency)await new Promise((e)=>this.slotWaiters.push(e));if(this.activeFiles++,this.activeFiles>this.stats.maxActiveFiles)this.stats.maxActiveFiles=this.activeFiles}releaseSlot(){this.activeFiles--,this.slotWaiters.shift()?.()}async throttle(){while(this.bufferedBytes>this.maxBuffered)await new Promise((e)=>this.bufferWaiters.push(e))}notifyWrite(e){if(this.bufferedBytes-=e,this.bufferedBytes>this.stats.maxBufferedBytes)this.stats.maxBufferedBytes=this.bufferedBytes;if(this.bufferedBytes<=this.maxBuffered){let t=this.bufferWaiters.splice(0);for(let r of t)r()}}fail(e){if(!this.firstError)this.firstError=e}pendingFileDone(){if(this.pendingFiles--,this.completedFiles++,this.gcEvery>0&&this.completedFiles%this.gcEvery===0&&typeof globalThis.Bun?.gc==="function")globalThis.Bun.gc(!0);if(this.pendingFiles===0){let e=this.drainWaiters.splice(0);for(let t of e)t()}}startFile(e,t){let r=(e.mode||420)&~this.umask,n={target:t,mode:r,mtime:e.mtime,size:e.size,chunks:[],buffered:0,written:0,needsChmod:!1,done:!1,sync:!1,ready:pt,flushing:pt};this.currentFile=n,this.fileWritten=0,this.remainingData=e.size,this.remainingPadding=(A-e.size%A)%A,this.pendingFiles++;let i=this.syncLimit>0&&e.size<=this.syncLimit;if(n.sync=i,i)return;let s=(async()=>{await this.ensureDir(L.dirname(t)),await this.acquireSlot();let o=se.O_WRONLY|se.O_CREAT|se.O_EXCL|yt;try{try{n.handle=mt(await ht(t,o,r)),this.openHandles++}catch(a){let c=a.code;if(c==="EEXIST"||c==="ELOOP"){let d=await ut(t).catch(()=>{return});if(d?.isDirectory()&&!d.isSymbolicLink())throw new T(`Cannot replace directory with file: ${t}`);if(d?.isSymbolicLink())await Vt(t),n.handle=mt(await ht(t,o,r)),this.openHandles++;else if(d)n.handle=mt(await ht(t,se.O_WRONLY|se.O_TRUNC|yt,r)),this.openHandles++,n.needsChmod=!0;else n.handle=mt(await ht(t,o,r)),this.openHandles++}else throw a}if((r&3584)!==0)n.needsChmod=!0}catch(a){throw this.fail(a),this.releaseSlot(),this.pendingFileDone(),a}})();n.ready=s,s.catch(()=>{})}async flushJob(e){if(e.chunks.length===0)return;if(await e.ready,!e.handle)throw new T(`Failed to open ${e.target}`);let t=e.chunks;e.chunks=[];let r=e.buffered;e.buffered=0;try{if(t.length===1){let n=t[0];await e.handle.write(n,0,n.byteLength,null)}else{let n=e.handle;if(typeof n.writev==="function")await n.writev(t);else for(let i of t)await e.handle.write(i,0,i.byteLength,null)}}finally{this.notifyWrite(r)}}writeData(e){let t=this.currentFile;if(!t)throw new T("Tar data appeared without a file header");if(t.sync){t.chunks.push(e),t.buffered+=e.byteLength,t.written+=e.byteLength;return}return this.writeDataAsync(t,e)}async writeDataAsync(e,t){if(e.chunks.push(t),e.buffered+=t.byteLength,e.written+=t.byteLength,this.bufferedBytes+=t.byteLength,this.bufferedBytes>this.stats.maxBufferedBytes)this.stats.maxBufferedBytes=this.bufferedBytes;if(e.buffered>=4194304)e.flushing=e.flushing.then(()=>this.flushJob(e)),await e.flushing;if(this.bufferedBytes>this.maxBuffered)await this.throttle()}endFileData(){let e=this.currentFile;if(!e)return;if(this.currentFile=void 0,e.sync){if(e.written!==e.size){this.fail(new T(`Truncated data for ${e.target}: expected ${e.size}, got ${e.written}`)),this.pendingFileDone();return}if(this.writePool?.available){e.done=!0;try{return this.ensureParentSync(e.target),this.writePool.enqueue({path:e.target,chunks:e.chunks,size:e.size,mode:e.mode,mtime:e.mtime},this.workerDone)?.catch(this.workerDone)}catch(r){this.fail(r),this.pendingFileDone()}return}try{this.finishSyncFile(e)}catch(r){this.fail(r)}finally{this.pendingFileDone()}return}let t=(async()=>{await e.ready;try{if(await e.flushing,await this.flushJob(e),e.written!==e.size)throw new T(`Truncated data for ${e.target}: expected ${e.size}, got ${e.written}`);if(e.handle){if(e.needsChmod)await e.handle.chmod(e.mode);let r=e.mtime<0?new Date(e.mtime*1000):e.mtime;await e.handle.utimes(r,r)}}finally{if(e.handle){let r=e.handle;e.handle=void 0,await r.close().catch(()=>{return}),this.openHandles--}}})().catch((r)=>{this.fail(r)}).finally(()=>{this.releaseSlot(),this.pendingFileDone()})}workerDone=(e)=>{if(e)this.fail(e);this.pendingFileDone()};finishSyncFile(e){if(e.done)return;if(e.done=!0,e.written!==e.size)throw new T(`Truncated data for ${e.target}: expected ${e.size}, got ${e.written}`);this.ensureParentSync(e.target);let t=se.O_WRONLY|se.O_CREAT|se.O_EXCL|yt,r,n=!1;try{try{r=ft(e.target,t,e.mode)}catch(i){let s=i.code;if(s!=="EEXIST"&&s!=="ELOOP")throw i;let o=(()=>{try{return en(e.target)}catch{return}})();if(o?.isDirectory()&&!o.isSymbolicLink())throw new T(`Cannot replace directory with file: ${e.target}`);if(o&&(this.writeWorkers>0||o.isSymbolicLink()))Ki(e.target),r=ft(e.target,t,e.mode);else if(o)r=ft(e.target,se.O_WRONLY|se.O_TRUNC|yt,e.mode),n=!0;else r=ft(e.target,t,e.mode)}if((e.mode&3584)!==0)n=!0;try{if(e.chunks.length===1)rn(r,e.chunks[0]);else if(e.chunks.length>1)try{Yi(r,e.chunks)}catch(s){let o=s.code;if(o!=="ENOSYS"&&o!=="EINVAL"&&o!=="ENOTSUP")throw s;for(let a of e.chunks)rn(r,a)}if(n)Gi(r,e.mode);let i=e.mtime<0?new Date(e.mtime*1000):e.mtime;Ji(r,i,i)}finally{Vi(r)}}catch(i){throw i}}inlineHost(){if(this.inlineHostCache===void 0)this.inlineHostCache=process.platform==="linux"&&process.arch==="x64"&&typeof Bun<"u"&&/intel/i.test(ns()[0]?.model??"");return this.inlineHostCache}inlineEligible(){if(!this.fastTar||this.inlineFiles>=on)return!1;let e=this.archiveBytes;if(e===void 0||e<=0||e>os)return!1;if(!this.writeWorkersAuto||this.syncLimit<=0)return!1;return this.inlineHost()}inlineNativeReady(){if(!this.inlineNativeChecked)this.inlineNativeChecked=!0,this.inlineNative=Xr();return this.inlineNative!==void 0}inlineEntry(e){return!this.onEntry&&e<=gt&&this.inlineEligible()&&this.inlineNativeReady()}enqueueInline(e){if(this.inlineBytes>0&&this.inlineBytes+e.size>gt)this.flushInline();if(this.inlineJobs.push(e),this.inlineBytes+=e.size,this.inlineFiles++,this.inlineBytes>=gt||this.inlineJobs.length>=ss||this.inlineFiles>=on)this.flushInline()}finishInlineJob(e,t){this.finishSyncFile({target:e.path,mode:e.mode,mtime:e.mtime,size:e.size,chunks:[t],buffered:t.byteLength,written:e.size,needsChmod:!1,done:!1,sync:!0,ready:pt,flushing:pt})}flushInline(){let e=this.inlineJobs;if(e.length===0)return;this.inlineJobs=[],this.inlineBytes=0;let t;try{t=Zr(this.inlineNative,e)}catch(n){for(let i=0;i<e.length;i++)this.fail(n),this.pendingFileDone();return}if(t.status!==void 0&&t.status<0){let n=Error(`Invalid write batch layout (${t.status})`);for(let i=0;i<e.length;i++)this.fail(n),this.pendingFileDone();return}let r=t.dataOffset;for(let n=0;n<e.length;n++){let i=e[n],s=t.buffer.subarray(r,r+i.size);r+=i.size;let o=t.status===void 0?1:t.results[n];if(o===0){this.stats.inlineNativeFiles++,this.pendingFileDone();continue}if(o<0){this.fail(Error(`Cannot write ${i.path} (errno ${-o})`)),this.pendingFileDone();continue}try{this.finishInlineJob(i,s)}catch(a){this.fail(a)}this.pendingFileDone()}}async handleDirectory(e,t){if(this.syncLimit>0)this.ensureDirSync(t);else await this.ensureDir(t);if(this.stats.directories++,!this.deferDirectoryMetadata)this.dirMeta.set(t,{mode:e.mode,mtime:e.mtime})}async handleSymlink(e,t){await this.ensureDir(L.dirname(t));try{let r=await ut(t);if(r.isDirectory()&&!r.isSymbolicLink())throw new T(`Cannot replace directory with symlink: ${t}`);await Vt(t)}catch(r){if(r.code!=="ENOENT")throw r}await ts(e.linkname,t);try{await Zi(t,e.mtime,e.mtime)}catch(r){let n=r.code;if(n!=="ENOSYS"&&n!=="EPERM"&&n!=="ENOTSUP")throw r}this.symlinkParents.add(t),this.stats.symlinks++}async handleHardlink(e,t){let r=this.resolveEntryTarget(e.linkname);await this.ensureDir(L.dirname(t)),this.pendingHardlinks.push({target:t,linkTarget:r}),this.stats.hardlinks++}async handleEntry(e){if(this.stats.entries++,this.onEntry?.(e),!this.fastTar&&e.sparse)throw new T(`Sparse tar entries are not supported: ${e.name}`);if(e.type==="pax"||e.type==="globalPax"||e.type==="longname"||e.type==="longlink")return;let t;try{t=this.resolveEntryTarget(e.name)}catch(r){throw r}switch(e.type){case"dir":await this.handleDirectory(e,t);return;case"symlink":await this.handleSymlink(e,t);return;case"hardlink":await this.handleHardlink(e,t);return;case"fifo":case"char":case"block":this.stats.skipped++,this.onWarning?.(`Skipping special file in cache archive: ${e.name}`);return;case"file":this.startFile(e,t),this.stats.files++;return}}beginMeta(e){if(e.size>is)throw new T(`Tar metadata entry is too large (${e.size} bytes)`);if(this.meta={entry:e,remaining:e.size,padding:(A-e.size%A)%A,chunks:[],collected:0},this.state=e.size===0?"header":"meta",e.size===0)this.applyMeta()}applyMeta(){let e=this.meta;if(!e)return;this.meta=void 0;let t=Buffer.concat(e.chunks,e.collected);switch(e.entry.type){case"globalPax":{for(let[r,n]of Ot(t))this.globalPax.set(r,n);break}case"pax":{let r=new Map(this.globalPax);for(let[n,i]of Ot(t))r.set(n,i);this.pendingPax=r;break}case"longname":this.pendingLongName=t.toString("utf8").replace(/\0.*$/s,"");break;case"longlink":this.pendingLongLink=t.toString("utf8").replace(/\0.*$/s,"");break}}consumeMeta(e){let t=this.meta,r=Math.min(t.remaining,e.byteLength);if(r>0)t.chunks.push(Buffer.from(e.subarray(0,r))),t.collected+=r,t.remaining-=r;if(t.remaining===0)this.applyMeta(),this.remainingPadding=(A-t.collected%A)%A,this.state=this.remainingPadding>0?"padding":"header"}beginEntryFromHeader(e,t){let n=Gr(e,this.parsedBytes-A,!this.fastTar).entry;if(this.fastTar){if(n.type==="globalPax"||n.type==="longname"||n.type==="longlink")throw new T(`Fast archive contains unsupported metadata entry: ${n.type}`)}if(n.type==="pax"||n.type==="globalPax"||n.type==="longname"||n.type==="longlink"){this.beginMeta(n);return}if(this.pendingLongName!==void 0)n.name=this.pendingLongName;if(this.pendingLongLink!==void 0)n.linkname=this.pendingLongLink;if(this.pendingPax)n=Jr(n,this.pendingPax);if(this.pendingLongName=void 0,this.pendingLongLink=void 0,this.pendingPax=void 0,!this.fastTar&&n.type==="file"&&n.sparse)throw new T(`Sparse tar entries are not supported: ${n.name}`);if(this.remainingData=n.size,this.fileWritten=0,this.remainingPadding=(A-n.size%A)%A,n.type==="file"){this.startFile(n,this.resolveEntryTarget(n.name));let i=t-n.size-this.remainingPadding;if(!this.inlineEntry(n.size)&&!this.writePool&&this.writeWorkers>0&&this.currentFile?.sync&&(this.fastTar||++this.smallFiles>sn||i>sn*1024))this.writePool=new Ht(this.workerCount(),this.wide?{wide:!0}:void 0);if(this.stats.entries++,this.onEntry?.(n),this.stats.files++,this.state=n.size>0?"data":"padding",n.size===0)return this.endFileData()}else return this.state="padding",this.handleEntry(n)}async write(e){if(this.firstError)throw this.firstError;if(this.state==="done")return;this.signal?.throwIfAborted();try{let t=Buffer.isBuffer(e)?e:Buffer.from(e.buffer,e.byteOffset,e.byteLength),r=0;if(this.remainder.length>0){let n=A-this.remainder.length;if(t.length<n){this.remainder=Buffer.concat([this.remainder,t]);return}let i=Buffer.concat([this.remainder,t.subarray(0,n)]);if(this.remainder=Buffer.alloc(0),r=n,this.parsedBytes+=A,Ft(i)){this.state="done";return}if(this.inlineJobs.length>0)this.flushInline();let s=this.beginEntryFromHeader(i,t.length-r);if(s)await s}while(r<t.length){if(this.firstError)throw this.firstError;switch(this.state){case"header":{if(t.length-r<A){this.remainder=Buffer.from(t.subarray(r)),r=t.length;break}let i=!this.onEntry&&this.inlineEligible()&&this.inlineNativeReady();if(this.fastTar&&!this.onEntry&&!this.pendingPax&&(i||this.writePool?.available)&&t[r+156]===48&&!t[r+345]){let a=Q(t,r+124,12),c=r+A+Math.ceil(a/A)*A,d=i&&a<=gt;if(a>=0&&a<=this.syncLimit&&c<=t.length&&(d||this.writePool?.available)){let l=t.indexOf(0,r),u=t.toString("utf8",r,l<0?r+100:Math.min(r+100,l)),h=this.resolveEntryTarget(u);this.ensureParentSync(h);let f=Q(t,r+100,8)&4095||420,g=Q(t,r+136,12),w=t.subarray(r+A,r+A+a);if(this.stats.entries++,this.stats.files++,this.stats.fileBytes+=a,this.parsedBytes+=A,this.pendingFiles++,r=c,d){this.enqueueInline({path:h,chunks:[w],size:a,mode:f&~this.umask,mtime:g});break}let m=this.writePool.enqueue({path:h,chunks:[w],size:a,mode:f&~this.umask,mtime:g},this.workerDone);if(m)await m.catch(this.workerDone);break}}let s=t.subarray(r,r+A);if(r+=A,this.parsedBytes+=A,Ft(s)){this.state="done";break}if(this.inlineJobs.length>0)this.flushInline();let o=this.beginEntryFromHeader(s,t.length-r);if(o)await o;break}case"meta":{let n=this.meta.remaining;this.consumeMeta(t.subarray(r));let i=n-(this.meta?.remaining??0);if(r+=i,i===0&&this.state==="meta")r=t.length;break}case"data":{let n=t.length-r,i=Math.min(n,this.remainingData);if(i>0){if(this.currentFile){let s=this.writeData(t.subarray(r,r+i));if(s)await s;this.stats.fileBytes+=i}this.remainingData-=i,this.fileWritten+=i,r+=i}if(this.bufferedBytes>this.maxBuffered)await this.throttle();if(this.remainingData===0){if(this.state=this.remainingPadding>0?"padding":"header",this.state==="header"){let s=this.endFileData();if(s)await s}}break}case"padding":{let n=Math.min(t.length-r,this.remainingPadding);if(r+=n,this.remainingPadding-=n,this.remainingPadding===0){if(this.state="header",this.currentFile){let i=this.endFileData();if(i)await i}}break}case"done":r=t.length;break}}if(this.remainder.length>0);}catch(t){throw await this.closeCurrentAndWait().catch(()=>{return}),t}}async closeCurrentAndWait(){if(this.flushInline(),this.currentFile)await this.endFileData();while(this.pendingFiles>0)await new Promise((e)=>this.drainWaiters.push(e));await this.writePool?.close()}async finish(){let e=this.remainder.length>0&&this.state!=="done",t=this.state==="data"&&this.remainingData>0,r=this.state==="padding"&&this.remainingPadding>0,n=this.state==="meta"&&this.meta&&this.meta.remaining>0;if(e||t||r||n){if(await this.closeCurrentAndWait(),e)throw new T(`Truncated tar header (${this.remainder.length} trailing bytes)`);if(t)throw new T(`Truncated tar data (${this.remainingData} bytes missing)`);if(r)throw new T(`Truncated tar padding (${this.remainingPadding} bytes missing)`);throw new T(`Truncated tar metadata (${this.meta?.remaining??0} bytes missing)`)}if(await this.closeCurrentAndWait(),await this.resolveHardlinks(),this.applyDirectoryMetadata(),this.firstError)throw this.firstError;return this.stats}async checkHardlinkSource(e){for(let n of[...this.blockedSymlinks,...this.symlinkParents])if(e!==n&&de(e,n))throw new T(`Hardlink target is below an archive symlink: ${e}`);let t;try{t=await Wt(e)}catch(n){if(n.code==="ENOENT")return"missing";throw n}if(!(await this.canonicalRoots()).some((n)=>de(t,n)))throw new T(`Hardlink target escapes allowed roots: ${e}`);return"ok"}async resolveHardlinks(){let e=this.pendingHardlinks,t=!0;while(e.length>0&&t){t=!1;let r=[];for(let n of e)try{if(await this.checkHardlinkSource(n.linkTarget)==="missing"){r.push(n);continue}await this.ensureDir(L.dirname(n.target));try{let i=await ut(n.target);if(i.isSymbolicLink()||i.isFile())await Vt(n.target);else if(i.isDirectory())await es(n.target)}catch(i){if(i.code!=="ENOENT")throw i}await Xi(n.linkTarget,n.target),t=!0}catch(i){if(i.code==="ENOENT")r.push(n);else throw i}e=r}if(e.length>0){if(this.onDeferredHardlink){for(let r of e)this.onDeferredHardlink(r.target,r.linkTarget);return}throw new T(`Unresolved hardlink targets: ${e.map((r)=>r.target).join(", ")}`)}}applyDirectoryMetadata(){let e=[...this.dirMeta].sort((t,r)=>r[0].length-t[0].length);for(let[t,r]of e)try{let n=(r.mode||493)&~this.umask;Wi(t,n);let i=new Date(r.mtime*1000);ji(t,i,i)}catch(n){if(n.code!=="ENOENT")throw n}}}ie();import{constants as qt}from"node:fs";import{readdir as hs,realpath as ms,stat as an}from"node:fs/promises";import*as jt from"node:os";import*as F from"node:path";var ps=/[*?[]/;function Ie(){let e=process.env.GITHUB_WORKSPACE;return e?F.resolve(e):process.cwd()}function gs(e){if(e==="~")return jt.homedir();if(e.startsWith("~/")||e.startsWith("~\\"))return F.join(jt.homedir(),e.slice(2));return e}function cn(e){let t=e.trim();if(!t)return t;t=gs(t);let r=t.split(/[\\/]+/);for(let n=0;n<r.length;n++){if(r[n]==="..")throw new j(`Invalid pattern '${e}'. Relative pathing '.' and '..' is not allowed.`);if(r[n]==="."&&n!==0)throw new j(`Invalid pattern '${e}'. Relative pathing '.' and '..' is not allowed.`)}return t}function dn(e){let t=e.trim(),r=!1;while(t.startsWith("!"))r=!r,t=t.slice(1).trim();return{negate:r,value:t}}function ln(e,t){return F.isAbsolute(e)?F.normalize(e):F.resolve(t,e)}function fn(e){return ps.test(e)}function ys(e,t){let r=ln(cn(e),t),n=F.parse(r),s=r.slice(n.root.length).split(F.sep).filter(Boolean),o=[];for(let a of s){if(fn(a))break;o.push(a)}return o.length>0?F.join(n.root,...o):n.root}function Yt(e,t=Ie()){let r=new Set([F.resolve(t)]);for(let n of e){let{negate:i,value:s}=dn(n);if(i||!s||s.startsWith("#"))continue;try{r.add(F.resolve(ys(s,t)))}catch{}}return[...r]}function ws(e){let t=e.replace(/\\/g,"/"),r="";for(let n=0;n<t.length;n++){let i=t[n];if(i==="*")if(t[n+1]==="*")if(n++,t[n+1]==="/")n++,r+="(?:.*/)?";else r+=".*";else r+="[^/]*";else if(i==="?")r+="[^/]";else if(i==="["){let s=n+1;if(t[s]==="!"||t[s]==="^")s++;if(t[s]==="]")s++;while(s<t.length&&t[s]!=="]")s++;if(s>=t.length)r+="\\[";else{let o=t.slice(n+1,s);if(o.startsWith("!"))o=`^${o.slice(1)}`;r+=`[${o}]`,n=s}}else if("\\^$+.|(){}".includes(i))r+=`\\${i}`;else r+=i}return new RegExp(`^${r}$`)}function un(e,t){let r=e.replace(/\\/g,"/"),n=t.replace(/\\/g,"/"),i=globalThis.Bun;if(i?.Glob)try{return new i.Glob(r).match(n)}catch{}return ws(r).test(n)}async function bs(e,t){let r=globalThis.Bun;if(!r?.Glob)return vs(e,t);let n=[],i=new r.Glob(e);for await(let s of i.scan({cwd:t,dot:!0,onlyFiles:!1,followSymlinks:!0,absolute:!1}))n.push(s);return n}async function hn(e,t,r,n,i){i?.throwIfAborted();let s;try{s=await ms(e)}catch{s=e}if(n.has(s))return;n.add(s);let o;try{o=await hs(e,{withFileTypes:!0})}catch{return}for(let a of o){let c=F.join(e,a.name),d=F.relative(e,c).split(F.sep).join("/");if(un(t,d))r.push(c);if(a.isDirectory()||a.isSymbolicLink())await hn(c,t,r,n,i)}}async function vs(e,t){let r=[];return await hn(t,e.split(F.sep).join("/"),r,new Set),r}async function Kt(e){try{return await an(e),!0}catch{return!1}}async function mn(e,t=Ie(),r){let n=[],i=[];for(let c of e){if(!c)continue;let d=c.trim();if(!d||d.startsWith("#"))continue;let{negate:l,value:u}=dn(d);if(!u)continue;let h=cn(u),f=ln(h,t);if(l)i.push(f);else n.push(f)}let s=new Set;for(let c of n){r?.throwIfAborted();let d=F.parse(c),u=c.slice(d.root.length).split(F.sep).filter(Boolean),h=0;for(let S of u){if(fn(S))break;h++}let f=h>0?F.join(d.root,...u.slice(0,h)):d.root;if(h===u.length){if(await Kt(f))s.add(f);continue}let g=u.slice(h).join("/")||"**",w;try{w=await an(f)}catch{continue}if(!w.isDirectory())continue;let m=await bs(g,f);for(let S of m){let C=F.resolve(f,S);if(await Kt(C))s.add(C)}if(/(^|\/)\*\*$/.test(g)&&await Kt(f))s.add(f)}let o=[];for(let c of[...s].sort()){let d=!1;for(let l of i)if(un(l,c)){d=!0;break}if(!d)o.push(c)}let a=o.map((c)=>{let d=F.relative(t,c);return d===""?".":d.split(F.sep).join("/")});return{roots:o,names:a,workspace:t}}var za=qt.S_IXUSR|qt.S_IXGRP|qt.S_IXOTH;ne();oe();Be();dt();Et();import{createReadStream as kn,createWriteStream as Ns,mkdtempSync as Fs,rmSync as Cn,statSync as xn}from"node:fs";import{pipeline as Os}from"node:stream/promises";import{spawn as Ds}from"node:child_process";import*as ke from"node:path";import{tmpdir as Us}from"node:os";function zs(){return{entries:0,files:0,directories:0,symlinks:0,hardlinks:0,uncompressedBytes:0}}function $s(e){let t=Buffer.allocUnsafe(8+e.byteLength);return t.writeUInt32LE(407710288,0),t.writeUInt32LE(e.byteLength,4),Buffer.from(e).copy(t,8),t}function Fe(e){return $s(Buffer.from(JSON.stringify(e),"utf8"))}function Tn(e){return e.byteLength>=4&&e[0]>=80&&e[0]<=95&&e[1]===42&&e[2]===77&&e[3]===24}async function An(e,t){async function*r(){yield*e}let n=[];for await(let i of Ee(r(),t))n.push(Buffer.from(i));return Buffer.concat(n)}function Hs(e,t){let r=Ne(t.root,e.workspace);return{name:r.endsWith("/")?r:`${r}/`,mode:t.rootStat.mode&4095,uid:t.rootStat.uid,gid:t.rootStat.gid,size:0,mtime:ee(t.rootStat),type:"dir",linkname:"",uname:"",gname:"",devmajor:0,devminor:0}}function Ws(e){let t=Le(e,{paxPrefix:ke.basename(e.name)||"entry"});return[...t.preamble,t.header]}function Rn(e,t){if(t==="gzip")return;let r=tr(e);if(!r)return;return Vs(e,r)}async function*Vs(e,t){let r=Hs(e,t),n=Fs(ke.join(Us(),"fast-cache-frame-")),i=process.env.FAST_CACHE_FRAGMENT_SCRIPT||"",s=i?[i,"--write-fragment"]:["--write-fragment"],o=t.groups.map((d,l)=>{let u=ke.join(n,`${l}.zst`),h=ke.join(n,`${l}.json`),f=Ds(process.execPath,[...s,u,e.workspace,...d],{env:{...process.env,FAST_CACHE_FRAGMENT_COMPRESSION:"zstd",FAST_CACHE_ZSTD_WORKERS:"0",FAST_CACHE_DEFERRED_HARDLINKS:h},stdio:["ignore","ignore","pipe"]}),g=[];f.stderr?.on("data",(m)=>g.push(m));let w=new Promise((m,S)=>{f.on("error",S),f.on("exit",(C)=>m(C??1))});return w.catch(()=>{return}),{child:f,output:u,sidecar:h,exited:w,stderr:g}}),a=zs(),c=[];try{yield Fe({t:"FCA",v:1});let l=await An(Ws(r),"zstd-without-long");yield Fe({t:"f",k:"root",n:l.byteLength}),yield l;for(let g of o){let w=await g.exited;if(w!==0)throw Error(`Save fragment failed (${w}): ${Buffer.concat(g.stderr).toString("utf8").slice(-2000)}`);let m=er(g.sidecar);vt(a,m.stats);for(let _ of m.linkedPaths)c.push(_);let S=xn(g.output).size;yield Fe({t:"f",k:"fragment",n:S});let E=kn(g.output);for await(let _ of E)yield _;Cn(g.output,{force:!0})}if(c.length){let g=Qt(e,c,a),w=ke.join(n,"linked.zst");await Os(Ee(g,"zstd-without-long"),Ns(w)),yield Fe({t:"f",k:"links",n:xn(w).size}),yield*kn(w)}let h=await An([Me],"zstd-without-long");yield Fe({t:"f",k:"tail",n:h.byteLength}),yield h,a.entries++,a.directories+=1,V("archive.uncompressed",a.uncompressedBytes),e.onFileBytes?.(a.uncompressedBytes),yield Fe({t:"end"}),v("parallelFragments",t.groups.length),v("deferredHardlinks",a.hardlinks),v("framedArchive",!0),e.onStats?.(a)}finally{for(let d of o)if(d.child.exitCode===null)d.child.kill("SIGKILL");Cn(n,{recursive:!0,force:!0})}}oe();Be();class _n{buffer=Buffer.alloc(0);iterator;constructor(e,t){this.iterator=async function*(){if(e.byteLength>0)yield e;yield*t}()[Symbol.asyncIterator]()}async read(e){while(this.buffer.byteLength<e){let r=await this.iterator.next();if(r.done)throw Error(`Framed archive ended ${e-this.buffer.byteLength} bytes early`);this.buffer=Buffer.concat([this.buffer,Buffer.from(r.value)])}let t=this.buffer.subarray(0,e);return this.buffer=this.buffer.subarray(e),t}async*take(e){let t=e;while(t>0){if(this.buffer.byteLength===0){let n=await this.iterator.next();if(n.done)throw Error(`Framed archive ended ${t} bytes early`);this.buffer=Buffer.from(n.value)}let r=Math.min(t,this.buffer.byteLength);yield this.buffer.subarray(0,r),this.buffer=this.buffer.subarray(r),t-=r}}async drain(){this.buffer=Buffer.alloc(0);while(!(await this.iterator.next()).done);}}async function Gs(e){let t=await e.read(8),r=t.readUInt32LE(0);if(r<407710288||r>407710303)throw Error(`Expected a skippable frame, got magic 0x${r.toString(16)}`);let n=t.readUInt32LE(4);if(n>16777216)throw Error(`Framed archive metadata is too large: ${n} bytes`);let i=await e.read(n);return JSON.parse(i.toString("utf8"))}async function Js(e,t){let r=ot("zstd");if(!r)throw Error("Frame is not zstd compressed");let n=(async()=>{for await(let i of r)V("decompressed",i.byteLength),await t.write(i)})();n.catch((i)=>r.destroy(i));try{for await(let i of e)if(!r.write(i))await _e(r);r.end(),await n}catch(i){throw r.destroy(i),await n.catch(()=>{return}),i}}async function Bn(e,t,r){let n=new _n(e,t);while(!0){let i=await Gs(n);if(i.t==="f"){if(typeof i.n!=="number"||i.n<0)throw Error("Framed archive has an invalid frame length");await Js(n.take(i.n),r);continue}if(i.t==="FCA")continue;await n.drain();return}}ne();import{createHash as qs}from"node:crypto";import{accessSync as Ks,constants as js,statSync as Ys}from"node:fs";import*as Pn from"node:path";function Xs(e){let t=globalThis.Bun?.CryptoHasher;if(t)try{return new t("sha256").update(e).digest("hex")}catch{}return qs("sha256").update(e).digest("hex")}function Oe(e,t,r=!1,n=process.platform){let i=e.slice();if(t)i.push(t);if(n==="win32"&&!r)i.push("windows-only");return i.push(Mr),Xs(i.join("|"))}function Zs(e){let t=process.env.PATH??"",r=process.platform==="win32"?";":":",n=process.platform==="win32"?(process.env.PATHEXT??".EXE;.CMD;.BAT;.COM").split(";"):[""];for(let i of t.split(r)){if(!i)continue;for(let s of n){let o=Pn.join(i,`${e}${s}`);try{if(!Ys(o).isFile())continue;if(process.platform!=="win32")Ks(o,js.X_OK);return o}catch{}}}return}function St(){let e=(process.env.FAST_CACHE_COMPRESSION??"").trim().toLowerCase();if(e==="gzip")return"gzip";if(e==="zstd"||e==="zstd-without-long")return"zstd-without-long";let t=globalThis.Bun?.which;if(typeof t==="function")try{if(t("zstd"))return"zstd-without-long";return"gzip"}catch{}return Zs("zstd")?"zstd-without-long":"gzip"}ne();ie();ce();ce();ne();ie();oe();import{spawn as Mn}from"node:child_process";import*as Qs from"node:http";import*as eo from"node:https";function De(e){return new Promise((t)=>setTimeout(t,e))}function kt(e){return e===429||e===502||e===503||e===504||e>=500}function In(e,t){return`${e.endsWith("/")?e:`${e}/`}${t}`}async function Ue(e,t,r={}){let n=r.attempts??Fr,i=r.delayMs??Or,s;for(let o=1;o<=n;o++){let a=new Headers(t.headers);if(a.set("User-Agent",ve),r.token)a.set("Authorization",`Bearer ${r.token}`);for(let[c,d]of Object.entries(r.headers??{}))a.set(c,d);try{let c=await fetch(e,{...t,headers:a,signal:r.signal}),d=await c.text(),l;try{l=d?JSON.parse(d):{}}catch{l={}}if(c.ok)return{status:c.status,headers:c.headers,body:l,text:d};let u=l.message??l.msg??d??`Cache service responded with ${c.status}`;if(o<n&&kt(c.status)){H(`HTTP ${c.status} from ${e}; retrying in ${i} ms`),await De(i),s=new U(u,c.status);continue}throw new U(u,c.status)}catch(c){if(c instanceof U&&!kt(c.statusCode??0))throw c;if(s=c,o<n){H(`Request to ${e} failed: ${c.message}; retrying`),await De(i);continue}throw c}}throw s instanceof Error?s:Error(String(s))}function to(e,t,r,n){return{async*[Symbol.asyncIterator](){let i=!1;try{while(!0){let s,o=new Promise((d,l)=>{s=setTimeout(()=>{r.abort(),l(Error(`Download made no progress for ${t} ms`))},t)}),a;try{a=await Promise.race([e.next(),o])}finally{if(s)clearTimeout(s)}if(a.done){i=!0;return}let c=a.value instanceof Uint8Array?a.value:new Uint8Array(a.value);if(c.byteLength===0)continue;n(c),yield c}}finally{if(!i){r.abort();try{await e.return?.()}catch{}}}}}}async function Ye(e,t,r,n={}){let i=t.headers.get("content-length"),s=i?parseInt(i,10):void 0,o=t.body;if(!o)throw new U("Download response has no body",t.status);let a=o[Symbol.asyncIterator](),c=n.idleTimeoutMs??30000,d=n.onChunk??(()=>{return}),l=0,u=new Uint8Array(0);while(u.byteLength<4){let f,g=new Promise((S,C)=>{f=setTimeout(()=>{r.abort(),C(Error(`Download made no progress for ${c} ms`))},c)}),w;try{w=await Promise.race([a.next(),g])}finally{if(f)clearTimeout(f)}if(w.done)break;let m=w.value instanceof Uint8Array?w.value:new Uint8Array(w.value);if(m.byteLength===0)continue;l+=m.byteLength,d(m),u=u.byteLength?Buffer.concat([u,m]):m}let h=to(a,c,r,(f)=>{l+=f.byteLength,d(f)});return{status:t.status,contentLength:s,first:u,rest:h,bytesRead:()=>l,url:e}}async function nr(e,t,r,n,i){let s=n[Symbol.asyncIterator](),o=new Uint8Array(0);while(o.byteLength<4){let d=await s.next();if(d.done)break;let l=d.value;i(l),o=o.byteLength?Buffer.concat([o,l]):l}let a=new AbortController,c={[Symbol.asyncIterator](){return async function*(){try{while(!0){let d=await s.next();if(d.done)return;i(d.value),yield d.value}}finally{await s.return?.()}}()}};return{status:t,contentLength:r,first:o,rest:c,bytesRead:()=>0,url:e}}async function ro(e,t){let r=e.startsWith("https:")?eo:Qs;return new Promise((n,i)=>{let s=r.get(e,{headers:{"User-Agent":ve}},(o)=>{let a=o.headers["content-length"]?parseInt(String(o.headers["content-length"]),10):void 0;nr(e,o.statusCode??0,a,o,(c)=>V("download",c.byteLength)).then(n,i)});s.on("error",i),s.setTimeout(t,()=>s.destroy(Error("download idle timeout")))})}async function no(e,t){let r=process.env.FAST_CACHE_NATIVE_HTTP_BIN??"";if(!r)throw Error("FAST_CACHE_NATIVE_HTTP_BIN is required for the native HTTP client");let n=Mn(r,[process.env.FAST_CACHE_NATIVE_HTTP_PARALLEL??"16",process.env.FAST_CACHE_NATIVE_HTTP_BLOCK_MIB??"8"],{stdio:["ignore","pipe","inherit"],env:{...process.env,FAST_CACHE_URL:e}}),i;n.on("error",(o)=>i=o);let s=await nr(e,200,void 0,n.stdout,(o)=>V("download",o.byteLength));return{...s,rest:{[Symbol.asyncIterator](){let o=s.rest[Symbol.asyncIterator]();return{async next(){let a=await o.next();if(a.done&&i)throw i;return a},async return(){return n.kill("SIGTERM"),o.return?.()??{done:!0,value:void 0}}}}}}}async function io(e,t){let r=Mn("curl",["-sSL","--http1.1",e],{stdio:["ignore","pipe","inherit"]}),n;r.on("error",(s)=>n=s);let i=await nr(e,200,void 0,r.stdout,(s)=>V("download",s.byteLength));return{...i,rest:{[Symbol.asyncIterator](){let s=i.rest[Symbol.asyncIterator]();return{async next(){let o=await s.next();if(o.done&&n)throw n;return o},async return(){return r.kill("SIGTERM"),s.return?.()??{done:!0,value:void 0}}}}}}}async function Ct(e,t={}){let r=(process.env.FAST_CACHE_HTTP_CLIENT??"bun").toLowerCase();if(r==="node")return ro(e,t.idleTimeoutMs??30000);if(r==="curl")return io(e,t.idleTimeoutMs??30000);if(r==="native")return no(e,t.idleTimeoutMs??30000);let n=new AbortController,i=()=>n.abort();t.signal?.addEventListener("abort",i,{once:!0});let s=new Headers(t.headers);s.set("User-Agent",ve);let o;try{o=await fetch(e,{method:"GET",headers:s,redirect:"follow",signal:n.signal})}catch(a){throw t.signal?.removeEventListener("abort",i),a}if(!o.ok){let a=await o.text().catch(()=>"");throw t.signal?.removeEventListener("abort",i),new U(a||`Download failed with ${o.status}`,o.status)}return Ye(e,o,n,{idleTimeoutMs:t.idleTimeoutMs,onChunk:(a)=>V("download",a.byteLength)})}async function rr(e,t,r,n){let s;for(let o=1;o<=4;o++)try{let a=await fetch(e,{method:"PUT",headers:{...r,"Content-Length":String(t.byteLength)},body:t,signal:n.signal});if(a.ok){V("upload",t.byteLength),n.onUploaded?.(t.byteLength),await a.arrayBuffer().catch(()=>{return});return}let c=await a.text().catch(()=>"");if(o<4&&kt(a.status)){await De(250*o),s=new U(c||`Upload failed with ${a.status}`,a.status);continue}throw new U(c||`Upload failed with ${a.status}`,a.status)}catch(a){if(s=a,o<4){await De(250*o);continue}throw a}throw s instanceof Error?s:Error(String(s))}function so(e){return Buffer.from(e.toString(16).padStart(16,"0"),"ascii").toString("base64")}function Ln(e,t){let r=new URL(e);for(let[n,i]of Object.entries(t))r.searchParams.set(n,i);return r.toString()}class ir{url;blockSize;concurrency;signal;buffer;used=0;index=0;ids=[];inflight=new Set;startedBlocks=!1;totalSize=0;uploadRequestMs=0;constructor(e,t={}){this.url=e,this.blockSize=Math.max(4194304,t.blockSize??33554432),this.concurrency=Math.max(1,t.concurrency??6),this.signal=t.signal,this.buffer=Buffer.allocUnsafe(this.blockSize)}async write(e){this.totalSize+=e.byteLength;let t=0;while(t<e.byteLength){let r=Math.min(e.byteLength-t,this.blockSize-this.used);if(this.buffer.set(e.subarray(t,t+r),this.used),this.used+=r,t+=r,this.used===this.blockSize)await this.flushBlock()}}async flushBlock(){if(this.used===0)return;this.startedBlocks=!0;let e=this.index++,t=so(e);this.ids.push(t);let r=this.used,n=this.buffer.subarray(0,r);this.buffer=Buffer.allocUnsafe(this.blockSize),this.used=0;let i=Ln(this.url,{comp:"block",blockid:t}),s=performance.now(),o=rr(i,n,{"x-ms-blob-type":"BlockBlob","x-ms-version":"2023-11-03","Content-Type":"application/octet-stream"},{signal:this.signal}).finally(()=>{this.uploadRequestMs+=performance.now()-s,this.inflight.delete(o)});if(this.inflight.add(o),this.inflight.size>=this.concurrency)await Promise.race(this.inflight)}async finish(){if(!this.startedBlocks){let e=this.buffer.subarray(0,this.used),t=performance.now();await rr(this.url,e,{"x-ms-blob-type":"BlockBlob","x-ms-version":"2023-11-03","Content-Type":"application/octet-stream"},{signal:this.signal}),this.uploadRequestMs+=performance.now()-t}else{await this.flushBlock();while(this.inflight.size>0){let n=(await Promise.allSettled([...this.inflight])).find((i)=>i.status==="rejected");if(n)throw n.reason}let e='<?xml version="1.0" encoding="utf-8"?><BlockList>'+this.ids.map((r)=>`<Latest>${r}</Latest>`).join("")+"</BlockList>",t=Ln(this.url,{comp:"blocklist"});await rr(t,Buffer.from(e,"utf8"),{"x-ms-version":"2023-11-03","Content-Type":"application/xml"},{signal:this.signal})}return v("uploadRequestMs",this.uploadRequestMs),v("uploadBytes",this.totalSize),{size:this.totalSize}}}class sr{url;chunkSize;concurrency;token;signal;buffer;used=0;offset=0;inflight=new Set;totalSize=0;uploadRequestMs=0;constructor(e,t={}){this.url=e,this.chunkSize=Math.max(1,t.uploadChunkSize??t.blockSize??33554432),this.concurrency=Math.max(1,t.concurrency??4),this.token=t.token,this.signal=t.signal,this.buffer=Buffer.allocUnsafe(this.chunkSize)}async write(e){this.totalSize+=e.byteLength;let t=0;while(t<e.byteLength){let r=Math.min(e.byteLength-t,this.chunkSize-this.used);if(this.buffer.set(e.subarray(t,t+r),this.used),this.used+=r,t+=r,this.used===this.chunkSize)await this.flush()}}async flush(){if(this.used===0)return;let e=this.buffer,t=this.used,r=this.offset,n=r+t-1;this.offset+=t,this.used=0,this.buffer=Buffer.allocUnsafe(this.chunkSize);let i={"Content-Type":"application/octet-stream","Content-Range":`bytes ${r}-${n}/*`};if(this.token)i.Authorization=`Bearer ${this.token}`;let s=(async()=>{let o=performance.now(),a;for(let c=1;c<=3;c++){let d;try{d=await fetch(this.url,{method:"PATCH",headers:{...i,"User-Agent":ve},body:e.subarray(0,t),signal:this.signal})}catch(u){if(a=u,c===3)throw u;await De(250*c);continue}if(d.ok){V("upload",t),await d.arrayBuffer().catch(()=>{return}),this.uploadRequestMs+=performance.now()-o;return}let l=await d.text().catch(()=>"");if(a=new U(l||`Cache service responded with ${d.status} during upload chunk`,d.status),!kt(d.status)||c===3)throw a;await De(250*c)}throw a instanceof Error?a:Error(String(a))})().finally(()=>this.inflight.delete(s));if(this.inflight.add(s),this.inflight.size>=this.concurrency)await Promise.race(this.inflight)}async finish(){await this.flush();while(this.inflight.size>0){let t=(await Promise.allSettled([...this.inflight])).find((r)=>r.status==="rejected");if(t)throw t.reason}return v("uploadRequestMs",this.uploadRequestMs),v("uploadBytes",this.totalSize),{size:this.totalSize}}}function xt(e){let t=it();if(!t)throw Error("Cache Service Url not found, unable to restore cache.");return In(t,`_apis/artifactcache/${e}`)}var or="application/json;api-version=6.0-preview.1",Nn={version:"v1",async getCacheEntry(e,t,r,n,i){let s=[e,...t],o=Oe(r,n,i),a=`cache?keys=${encodeURIComponent(s.join(","))}&version=${o}`,c=await Ue(xt(a),{method:"GET"},{token:me(),headers:{Accept:or},attempts:2});if(c.status===204)return null;let d=c.body.archiveLocation;if(!d){let l=`Cache service responded with ${c.status}`;if(c.status===403&&c.text.includes("cache read denied:"))throw new U(c.text,c.status);throw Error(l)}return We(d),{cacheKey:c.body.cacheKey??"",archiveLocation:d,version:o}}};async function Fn(e,t,r,n,i){let s=Oe(t,r,n),o={key:e,version:s};if(i!==void 0)o.cacheSize=i;let a;try{a=await Ue(xt("caches"),{method:"POST",headers:{"Content-Type":"application/json",Accept:or},body:JSON.stringify(o)},{token:me(),attempts:2})}catch(c){if(c instanceof U&&c.message.includes(Ur))throw new pe(`Unable to reserve cache with key ${e}. More details: ${c.message}`);if(c instanceof U&&c.statusCode===400)throw new Y(c.message);if(c instanceof U&&c.statusCode!==void 0)throw new Y(`Unable to reserve cache with key ${e}, another job may be creating this cache.`);throw c}if(!a.body.cacheId)throw new Y(`Unable to reserve cache with key ${e}, another job may be creating this cache. More details: ${a.body.message??""}`);return{cacheId:a.body.cacheId,version:s}}async function On(e,t){let r=await Ue(xt(`caches/${e}`),{method:"POST",headers:{"Content-Type":"application/json",Accept:or},body:JSON.stringify({size:t})},{token:me(),attempts:2});if(r.status<200||r.status>=300)throw Error(`Cache service responded with ${r.status} during commit cache.`)}function Dn(e){return xt(`caches/${e}`)}ne();ie();ce();function oo(e){let t=it();if(!t)throw Error("Cache Service Url not found, unable to restore cache.");return new URL(`/twirp/${Nr}/${e}`,t).href}async function ar(e,t){return(await Ue(oo(e),{method:"POST",headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify(t)},{token:me(),attempts:5,delayMs:3000})).body}var Un={version:"v2",async getCacheEntry(e,t,r,n,i){let s=Oe(r,n,i),o={key:e,version:s};if(t.length>0)o.restore_keys=t;let a;try{a=await ar("GetCacheEntryDownloadURL",o)}catch(c){if(c instanceof U&&c.statusCode===403&&c.message.includes("cache read denied:"))throw c;throw c}if(!a.ok)return H(`Cache not found for version ${s} of keys: ${[e,...t].join(", ")}`),null;if(!a.signed_download_url)throw Error("Cache not found.");return We(a.signed_download_url),{cacheKey:a.matched_key||e,archiveLocation:a.signed_download_url,version:s}}};async function zn(e,t,r,n){let i=Oe(t,r,n),s;try{s=await ar("CreateCacheEntry",{key:e,version:i})}catch(o){let a=o.message??"";if(a.includes("cache write denied:"))throw new pe(`Unable to reserve cache with key ${e}. More details: ${a}`);if(o instanceof U)throw new Y(`Unable to reserve cache with key ${e}, another job may be creating this cache.`);throw new Y(`Unable to reserve cache with key ${e}.`)}if(!s.ok){let o=s.message??"";if(o.startsWith("cache write denied:"))throw new pe(`Unable to reserve cache with key ${e}. More details: ${o}`);if(o)K(`Cache reservation failed: ${o}`);throw new Y(`Unable to reserve cache with key ${e}, another job may be creating this cache.`)}if(!s.signed_upload_url)throw new Y(`Unable to reserve cache with key ${e}.`);return We(s.signed_upload_url),{uploadUrl:s.signed_upload_url,version:i}}async function $n(e,t,r){let n=await ar("FinalizeCacheEntryUpload",{key:e,version:t,size_bytes:String(r)});if(!n.ok){if(n.message)throw new qe(n.message);throw Error(`Unable to finalize cache with key ${e}, another job may be finalizing this cache.`)}let i=parseInt(n.entry_id??"0",10);return Number.isFinite(i)?i:0}ne();ie();oe();var Xe=1048576,ao=256*Xe,Vn=32;function Hn(e){let t=e?/^bytes\s+(\d+)-(\d+)\/(\d+)$/.exec(e.trim()):null;if(!t)throw Error("Range response has a missing or malformed Content-Range header");let r=Number(t[1]),n=Number(t[2]),i=Number(t[3]);if(!Number.isSafeInteger(r)||!Number.isSafeInteger(n)||!Number.isSafeInteger(i))throw Error("Range response has a non-numeric Content-Range header");if(n<r||i<=n)throw Error(`Range response has an invalid Content-Range ${r}-${n}/${i}`);return{start:r,end:n,total:i}}function co(e,t,r,n){if(n>50)return Math.min(t,e+1);if(r>100&&r>n*2)return Math.max(2,e-1);return e}function lo(e){let t=Number(process.env.FAST_CACHE_RANGE_BLOCK_BYTES);if(Number.isInteger(t)&&t>=65536&&t<=128*Xe)return t;return e>=8?8*Xe:4*Xe}function fo(e){if(e===void 0)return 1;let t=Number(e);return Number.isInteger(t)&&t>=1&&t<=Vn?t:1}function Gn(e=process.env,t=process.platform,r=typeof Bun<"u"){if(t!=="linux"||!r)return 1;let n=e.FAST_CACHE_DOWNLOAD_CONCURRENCY;if(n!==void 0)return fo(n);return st(e,t)?16:1}function Jn(e){try{let t=new URL(e);return t.protocol==="https:"&&t.hostname.endsWith(".blob.core.windows.net")}catch{return!1}}function Wn(e,t,r,n,i,s){let o={Range:`bytes=${t}-${r}`,"Accept-Encoding":"identity","User-Agent":ve};if(n)o["If-Match"]=n;let a=setTimeout(()=>i.abort(),s);return fetch(e,{method:"GET",headers:o,redirect:"follow",signal:i.signal}).finally(()=>clearTimeout(a))}async function qn(e,t={}){let r=t.idleTimeoutMs??30000,n=Math.min(Vn,Math.max(1,Math.floor(t.concurrency??1))),i=Math.max(1,Math.floor(t.blockBytes??lo(n))),s=(()=>{let P=Number(process.env.FAST_CACHE_RANGE_WINDOW_BYTES);if(Number.isInteger(P)&&P>=i&&P<=1024*Xe)return P;return Math.min(ao,Math.max(i,n*i))})(),o=new AbortController,a=()=>o.abort();t.signal?.throwIfAborted(),t.signal?.addEventListener("abort",a,{once:!0});let c=0,d=(P)=>{c+=P.byteLength,V("download",P.byteLength)},l=async()=>(t.signal?.removeEventListener("abort",a),o.abort(),Ct(e,{idleTimeoutMs:r,signal:t.signal})),u=await Wn(e,0,i-1,void 0,o,r);if(u.status===200)return Ye(e,u,o,{idleTimeoutMs:r,onChunk:d});if(u.status!==206)return l();let h;try{h=Hn(u.headers.get("content-range"))}catch(P){throw o.abort(),t.signal?.removeEventListener("abort",a),P}let f=h.total,g=Math.min(i,f)-1;if(h.start!==0||h.end!==g)throw o.abort(),t.signal?.removeEventListener("abort",a),Error(`Range response ${h.start}-${h.end} does not match 0-${g}/${f}`);let w=u.headers.get("content-length");if(w!==null&&Number(w)!==h.end-h.start+1)throw o.abort(),t.signal?.removeEventListener("abort",a),Error("Range response Content-Length does not match Content-Range");let m=u.headers.get("etag");if(!m||m.startsWith("W/"))return l();let S=Math.ceil(f/i),C=g+1,E=(()=>{let P=f-C;if(P<=0||S>=n)return i;let W=Math.ceil(P/n),G=65536;return Math.max(G,Math.min(i,Math.ceil(W/G)*G))})(),_=C>=f?0:Math.ceil((f-C)/E),x=Math.max(1,Math.min(n,_||1,Math.floor(s/E)||1)),p=new Map,b=1,y,k=!1,M=(P)=>{if(y!==void 0||k)return;let W=P===1?C:C+(P-1)*E,G=Math.min(W+E,f)-1,J=G-W+1,ae=(async()=>{let q=await Wn(e,W,G,m,o,r);if(q.status===412)throw Error("ETag changed while downloading; range request rejected");if(q.status===200)throw Error("Server ignored the Range header on a subsequent request");if(q.status!==206)throw new U(`Range request failed with ${q.status}`,q.status);let fe=Hn(q.headers.get("content-range"));if(fe.start!==W||fe.end!==G)throw Error(`Range response ${fe.start}-${fe.end} does not match requested ${W}-${G}`);if(fe.total!==f)throw Error(`Range response total ${fe.total} does not match ${f}`);if(q.headers.get("etag")!==m)throw Error("ETag changed while downloading");let Qe=q.headers.get("content-length");if(Qe!==null&&Number(Qe)!==J)throw Error("Range response Content-Length does not match Content-Range");let Bt=await Ye(e,q,o,{idleTimeoutMs:r}),gr=new Uint8Array(J),ze=0,yr=($e)=>{if(ze+$e.byteLength>J)throw Error(`Range ${P} exceeded the expected ${J} bytes`);gr.set($e,ze),ze+=$e.byteLength};if(Bt.first.byteLength>0)yr(Bt.first);for await(let $e of Bt.rest)yr($e);if(ze!==J)throw Error(`Range ${P} ended after ${ze} of ${J} bytes`);return gr})();ae.catch((q)=>{if(y===void 0)y=q;o.abort()}),p.set(P,ae)},N=(P)=>{while(y===void 0&&!k&&b<=_&&p.size<P)M(b++)},R;try{R=await Ye(e,u,o,{idleTimeoutMs:r,onChunk:d})}catch(P){throw o.abort(),t.signal?.removeEventListener("abort",a),y??P}let B=h.end-h.start+1;if(R.first.byteLength>B)throw o.abort(),t.signal?.removeEventListener("abort",a),Error(`Initial range exceeded the expected ${B} bytes`);let I=process.env.FAST_CACHE_ADAPTIVE_DOWNLOAD!=="0",O=x;N(O-1);let te=async function*(P,W,G){let J=0;for await(let ae of P){if(J+=ae.byteLength,J>W)throw Error(`${G} exceeded the expected ${W} bytes`);yield ae}if(J!==W)throw Error(`${G} ended after ${J} of ${W} bytes`)},re={[Symbol.asyncIterator](){return async function*(){try{try{yield*te(R.rest,B-R.first.byteLength,"Initial range")}catch(W){throw y??W}N(O);let P=performance.now();for(let W=1;W<=_;W++){let G=p.get(W);if(!G)throw y??Error("Range request was not started");let J=performance.now(),ae;try{ae=await G}catch(Qe){throw y??Qe}let q=performance.now()-J,fe=J-P;if(I)O=co(O,x,fe,q);p.delete(W),N(O),d(ae),P=performance.now(),yield ae}}finally{if(v("downloadWindowFinal",O),k=!0,t.signal?.removeEventListener("abort",a),p.size)o.abort(),await Promise.allSettled(p.values()),p.clear()}}()}};return{status:206,contentLength:f,first:R.first,rest:re,bytesRead:()=>c,url:e,concurrency:x}}import{spawn as ho}from"node:child_process";import{lstatSync as mo,statSync as po}from"node:fs";import*as At from"node:path";var Kn=`#!/usr/bin/env python3
+`)});let t=e.fd;yr.set(t,Error(`opened fd ${t}`).stack??"");let r=e.close.bind(e);return e.close=async()=>(yr.delete(t),r()),e}var ma=16777216,Pt=Promise.resolve(),Vn=64,pa=128,Gn=4e4,ga=1048576,Bt=4194304,ya=4194304,wa=/(?:^|\/)\.{1,2}(?:\/|$)|^\/|\/\/|\/$|\0/,br=we.O_NOFOLLOW??0,ba=8,ka="/usr/bin/chattr";function Ea(e,t){if(process.platform!=="linux")return{status:null,error:Error("chattr is only available on Linux")};let r=ra(e,t,{stdio:"ignore",windowsHide:!0});return{status:r.status,error:r.error}}function ft(){return process.platform==="win32"}function va(e){let t=e.replace(/\//g,"\\");if(/^(\\\\[?.]\\)/.test(t)||t.includes("\\\\.\\"))return"Unsafe Windows device path";let r=t.split("\\");for(let n=0;n<r.length;n++){let i=r[n];if(!i||i==="."||i==="..")continue;if(i.endsWith(".")||i.endsWith(" "))return"Unsafe Windows path component";let s=n===0&&/^[a-zA-Z]:$/.test(i);if(!s&&i.includes(":"))return"Unsafe Windows path component";if(s)continue;let a=i.split(".")[0].toLowerCase();if(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(a))return"Reserved Windows device name"}return}function Sa(e){let t=D.resolve(e);if(ft())t=t.toLowerCase();return t}function fe(e,t){let r=e,n=t;if(ft())r=r.toLowerCase(),n=n.toLowerCase();if(r===n)return!0;let i=n.endsWith(D.sep)?n:`${n}${D.sep}`;return r.startsWith(i)}class kr{destination;allowedRoots;concurrency;maxBuffered;umask;signal;onEntry;onWarning;deferDirectoryMetadata;blockedSymlinks;fastTar;onDeferredHardlink;state="header";remainder=Buffer.alloc(0);parsedBytes=0;currentFile;remainingData=0;remainingPadding=0;fileWritten=0;meta;pendingPax;globalPax=new Map;pendingLongName;pendingLongLink;activeFiles=0;pendingFiles=0;completedFiles=0;gcEvery=Math.max(0,parseInt(process.env.FAST_CACHE_GC_EVERY??"10000",10));bufferedBytes=0;slotWaiters=[];bufferWaiters=[];drainWaiters=[];firstError;dirSafe=new Set;lastDir="";lastDirSync="";dirPromises=new Map;symlinkParents=new Set;canonicalRootsPromise;canonicalRootsSyncCache;syncLimit;writeWorkers;writeWorkersAuto;wide=!1;archiveBytes;smallFiles=0;writePool;pendingHardlinks=[];openHandles=0;dirMeta=new Map;inlineJobs=[];inlineNative;inlineNativeChecked=!1;inlineFiles=0;inlineBytes=0;inlineHostCache;noatimeRoots;noatimeSpawn;onDirectoryCreated;noatimeCalls=0;noatimeWarned=!1;stats={entries:0,files:0,directories:0,symlinks:0,hardlinks:0,skipped:0,fileBytes:0,maxBufferedBytes:0,maxActiveFiles:0,inlineNativeFiles:0,noatimeRoots:0};constructor(e){this.destination=D.resolve(e.destination);let t=[this.destination,...e.allowedRoots??[]].map(Sa);this.allowedRoots=[...new Set(t)],this.concurrency=Math.max(1,e.concurrency??64),this.maxBuffered=Math.max(1048576,e.maxBufferedBytes??134217728),this.umask=e.umask??process.umask(),this.signal=e.signal,this.onEntry=e.onEntry,this.onWarning=e.onWarning,this.deferDirectoryMetadata=e.deferDirectoryMetadata===!0,this.blockedSymlinks=(e.blockedSymlinks??[]).map((o)=>D.isAbsolute(o)?D.normalize(o):D.resolve(this.destination,o)),this.fastTar=e.fastTar===!0,this.onDeferredHardlink=e.onDeferredHardlink;let r=e.noatimeRoots;this.noatimeRoots=r&&r.length>0?new Set(r.map((o)=>D.resolve(o))):void 0,this.noatimeSpawn=e.noatimeSpawn??Ea,this.onDirectoryCreated=e.onDirectoryCreated;let n=process.platform==="win32"?4:process.platform==="darwin"?4:process.platform==="linux"?2:0,i=process.env.FAST_CACHE_WRITE_WORKERS;this.writeWorkersAuto=i===void 0||i==="auto";let s=Math.max(0,parseInt(i&&i!=="auto"?i:String(n),10));this.writeWorkers=s;let a=process.env.FAST_CACHE_SYNC_EXTRACT_LIMIT;this.syncLimit=a!==void 0?Math.max(0,parseInt(a,10)):s>0?262144:0}checkAllowedResolved(e,t){if(e.includes("\x00"))throw new O(`Tar entry contains a NUL byte: ${JSON.stringify(t)}`);if(ft()){if(/^[a-zA-Z]:/.test(t)||t.startsWith("//")||t.startsWith("\\\\")){if(!this.allowedRoots.some((r)=>fe(e,r)))throw new O(`Tar entry escapes allowed roots: ${t}`)}}if(!this.allowedRoots.some((r)=>fe(e,r)))throw new O(`Tar entry escapes allowed roots: ${t}`)}resolveEntryTarget(e){if(!e)throw new O("Tar entry has an empty name");if(ft()){let r=va(e);if(r)throw new O(`${r}: ${e}`)}let t;if(D.sep==="/"&&this.destination!=="/"&&!wa.test(e))t=`${this.destination}/${e}`;else{let r=ft()?e.replace(/\//g,"\\"):e;t=D.isAbsolute(r)?D.normalize(r):D.resolve(this.destination,r),this.checkAllowedResolved(t,e)}for(let r of this.blockedSymlinks)if(t!==r&&fe(t,r))throw new O(`Tar entry is below an archive symlink: ${e}`);return t}isBoundaryOrAncestor(e){if(fe(this.destination,e))return!0;for(let t of this.allowedRoots)if(fe(t,e))return!0;return!1}get openFileHandles(){return this.openHandles}writePoolDiagnostics(){return this.writePool?.diagnostics()}setFastTar(e){this.fastTar=e,this.refreshWide()}setArchiveBytes(e){this.archiveBytes=e,this.refreshWide()}adaptiveLargeFramed(){return this.writeWorkersAuto&&this.fastTar&&this.archiveBytes!==void 0&&this.archiveBytes>=ya&&process.platform==="linux"&&process.arch==="x64"&&typeof Bun<"u"&&fa()>=4}refreshWide(){this.wide=this.adaptiveLargeFramed()}workerCount(){if(!this.adaptiveLargeFramed())return this.writeWorkers;return Math.max(this.writeWorkers,4)}canonicalRoots(){return this.canonicalRootsPromise??=(async()=>{let e=[];for(let t of this.allowedRoots)try{e.push(await gr(t))}catch{e.push(t)}return e})(),this.canonicalRootsPromise}canonicalRootsSync(){if(!this.canonicalRootsSyncCache){let e=[];for(let t of this.allowedRoots)try{e.push(Hn(t))}catch{e.push(t)}this.canonicalRootsSyncCache=e}return this.canonicalRootsSyncCache}ensureParentSync(e){if(!this.wide||D.sep!=="/"){this.ensureDirSync(D.dirname(e));return}let t=e.lastIndexOf("/");if(t<=0){this.ensureDirSync(D.dirname(e));return}let r=e.slice(0,t);if(this.hasSymlinkAncestor(r))throw new O(`Refusing to write through archive-created symlink: ${r}`);if(r===this.lastDirSync)return;if(this.dirSafe.has(r)){this.lastDirSync=r;return}this.ensureDirSync(r)}hasSymlinkAncestor(e){if(this.symlinkParents.size===0)return!1;for(let t of this.symlinkParents)if(fe(e,t))return!0;return!1}invalidateDirectoryState(e){let t=D.resolve(e),r=(n)=>{let i=D.resolve(n);return i===t||fe(i,t)};for(let n of[...this.dirSafe])if(r(n))this.dirSafe.delete(n);if(this.lastDirSync&&r(this.lastDirSync))this.lastDirSync="";if(this.lastDir&&r(this.lastDir))this.lastDir="";for(let n of[...this.dirPromises.keys()])if(r(n))this.dirPromises.delete(n);for(let n of[...this.dirMeta.keys()])if(r(n))this.dirMeta.delete(n)}async drainPendingFiles(){this.flushInline();while(this.pendingFiles>0)await new Promise((e)=>this.drainWaiters.push(e))}maybeApplyNoatime(e){if(!this.noatimeRoots?.has(e))return;if(this.noatimeCalls>=ba)return;this.noatimeCalls++;let t;try{t=this.noatimeSpawn(ka,["+A",e])}catch(r){t={status:null,error:r}}if(t.error||t.status!==0){if(!this.noatimeWarned){this.noatimeWarned=!0;let r=t.error?.message??`chattr exited with ${t.status}`;this.onWarning?.(`Could not set no-atime on ${e}: ${r}`)}return}this.stats.noatimeRoots++}notifyDirectoryCreated(e){if(!this.onDirectoryCreated)return;try{this.onDirectoryCreated(e)}catch{}}ensureDirSync(e){if(e===this.lastDirSync&&!this.hasSymlinkAncestor(D.resolve(e)))return;let t=D.resolve(e);if(t===D.parse(t).root){this.dirSafe.add(t),this.lastDirSync=e;return}if(this.hasSymlinkAncestor(t))throw new O(`Refusing to write through archive-created symlink: ${t}`);if(this.dirSafe.has(t)){this.lastDirSync=e;return}let r=D.dirname(t);if(r!==t)this.ensureDirSync(r);try{ia(t),this.dirSafe.add(t),this.lastDirSync=e,this.maybeApplyNoatime(t),this.notifyDirectoryCreated(t);return}catch(i){if(i.code!=="EEXIST")throw i}let n=mr(t);if(n.isSymbolicLink()){if(!this.isBoundaryOrAncestor(t)){let i=Hn(t);if(!this.canonicalRootsSync().some((s)=>fe(i,s)))throw new O(`Directory symlink points outside allowed roots: ${t}`)}}else if(!n.isDirectory())throw new O(`Expected a directory at ${t}`);this.dirSafe.add(t),this.lastDirSync=e}async ensureDir(e){if(e===this.lastDir&&!this.hasSymlinkAncestor(D.resolve(e)))return;let t=D.resolve(e);if(t===D.parse(t).root){this.dirSafe.add(t),this.lastDir=e;return}if(this.hasSymlinkAncestor(t))throw new O(`Refusing to write through archive-created symlink: ${t}`);if(this.dirSafe.has(t)){this.lastDir=e;return}let r=this.dirPromises.get(t);if(r)return r;let n=D.dirname(t),i=(async()=>{if(n!==t)await this.ensureDir(n);try{await la(t),this.dirSafe.add(t),this.lastDir=e,this.maybeApplyNoatime(t),this.notifyDirectoryCreated(t);return}catch(a){if(a.code!=="EEXIST")throw a}let s=await qe(t);if(s.isSymbolicLink()){if(!this.isBoundaryOrAncestor(t)){let a=await gr(t);if(!(await this.canonicalRoots()).some((c)=>fe(a,c)))throw new O(`Directory symlink points outside allowed roots: ${t}`)}}else if(!s.isDirectory())throw new O(`Expected a directory at ${t}`);this.dirSafe.add(t),this.lastDir=e})();this.dirPromises.set(t,i);try{await i}finally{this.dirPromises.delete(t)}}async acquireSlot(){while(this.activeFiles>=this.concurrency)await new Promise((e)=>this.slotWaiters.push(e));if(this.activeFiles++,this.activeFiles>this.stats.maxActiveFiles)this.stats.maxActiveFiles=this.activeFiles}releaseSlot(){this.activeFiles--,this.slotWaiters.shift()?.()}async throttle(){while(this.bufferedBytes>this.maxBuffered)await new Promise((e)=>this.bufferWaiters.push(e))}notifyWrite(e){if(this.bufferedBytes-=e,this.bufferedBytes>this.stats.maxBufferedBytes)this.stats.maxBufferedBytes=this.bufferedBytes;if(this.bufferedBytes<=this.maxBuffered){let t=this.bufferWaiters.splice(0);for(let r of t)r()}}fail(e){if(!this.firstError)this.firstError=e}pendingFileDone(){if(this.pendingFiles--,this.completedFiles++,this.gcEvery>0&&this.completedFiles%this.gcEvery===0&&typeof globalThis.Bun?.gc==="function")globalThis.Bun.gc(!0);if(this.pendingFiles===0){let e=this.drainWaiters.splice(0);for(let t of e)t()}}startFile(e,t){let r=(e.mode||420)&~this.umask,n={target:t,mode:r,mtime:e.mtime,size:e.size,chunks:[],buffered:0,written:0,needsChmod:!1,done:!1,sync:!1,ready:Pt,flushing:Pt};this.currentFile=n,this.fileWritten=0,this.remainingData=e.size,this.remainingPadding=(N-e.size%N)%N,this.pendingFiles++;let i=this.syncLimit>0&&e.size<=this.syncLimit;if(n.sync=i,i)return;let s=(async()=>{await this.ensureDir(D.dirname(t)),await this.acquireSlot();let a=we.O_WRONLY|we.O_CREAT|we.O_EXCL|br;try{try{n.handle=wr(await pr(t,a,r)),this.openHandles++}catch(o){let c=o.code;if(c==="EEXIST"||c==="ELOOP"){let d=await qe(t).catch(()=>{return});if(d?.isDirectory()&&!d.isSymbolicLink())throw new O(`Cannot replace directory with file: ${t}`);if(d)await ut(t),this.invalidateDirectoryState(t),n.handle=wr(await pr(t,a,r)),this.openHandles++;else n.handle=wr(await pr(t,a,r)),this.openHandles++}else throw o}if((r&3584)!==0)n.needsChmod=!0}catch(o){throw this.fail(o),this.releaseSlot(),this.pendingFileDone(),o}})();n.ready=s,s.catch(()=>{})}async flushJob(e){if(e.chunks.length===0)return;if(await e.ready,!e.handle)throw new O(`Failed to open ${e.target}`);let t=e.chunks;e.chunks=[];let r=e.buffered;e.buffered=0;try{if(t.length===1){let n=t[0];await e.handle.write(n,0,n.byteLength,null)}else{let n=e.handle;if(typeof n.writev==="function")await n.writev(t);else for(let i of t)await e.handle.write(i,0,i.byteLength,null)}}finally{this.notifyWrite(r)}}writeData(e){let t=this.currentFile;if(!t)throw new O("Tar data appeared without a file header");if(t.sync){t.chunks.push(e),t.buffered+=e.byteLength,t.written+=e.byteLength;return}return this.writeDataAsync(t,e)}async writeDataAsync(e,t){if(e.chunks.push(t),e.buffered+=t.byteLength,e.written+=t.byteLength,this.bufferedBytes+=t.byteLength,this.bufferedBytes>this.stats.maxBufferedBytes)this.stats.maxBufferedBytes=this.bufferedBytes;if(e.buffered>=4194304)e.flushing=e.flushing.then(()=>this.flushJob(e)),await e.flushing;if(this.bufferedBytes>this.maxBuffered)await this.throttle()}endFileData(){let e=this.currentFile;if(!e)return;if(this.currentFile=void 0,e.sync){if(e.written!==e.size){this.fail(new O(`Truncated data for ${e.target}: expected ${e.size}, got ${e.written}`)),this.pendingFileDone();return}if(this.writePool?.available){e.done=!0;try{return this.ensureParentSync(e.target),this.writePool.enqueue({path:e.target,chunks:e.chunks,size:e.size,mode:e.mode,mtime:e.mtime},this.workerDone)?.catch(this.workerDone)}catch(r){this.fail(r),this.pendingFileDone()}return}try{this.finishSyncFile(e)}catch(r){this.fail(r)}finally{this.pendingFileDone()}return}let t=(async()=>{await e.ready;try{if(await e.flushing,await this.flushJob(e),e.written!==e.size)throw new O(`Truncated data for ${e.target}: expected ${e.size}, got ${e.written}`);if(e.handle){if(e.needsChmod)await e.handle.chmod(e.mode);let r=e.mtime<0?new Date(e.mtime*1e3):e.mtime;await e.handle.utimes(r,r)}}finally{if(e.handle){let r=e.handle;e.handle=void 0,await r.close().catch(()=>{return}),this.openHandles--}}})().catch((r)=>{this.fail(r)}).finally(()=>{this.releaseSlot(),this.pendingFileDone()})}workerDone=(e)=>{if(e)this.fail(e);this.pendingFileDone()};finishSyncFile(e){if(e.done)return;if(e.done=!0,e.written!==e.size)throw new O(`Truncated data for ${e.target}: expected ${e.size}, got ${e.written}`);this.ensureParentSync(e.target);let t=we.O_WRONLY|we.O_CREAT|we.O_EXCL|br,r,n=!1;try{try{r=Ft(e.target,t,e.mode)}catch(i){let s=i.code;if(s!=="EEXIST"&&s!=="ELOOP")throw i;let a=(()=>{try{return mr(e.target)}catch{return}})();if(a?.isDirectory()&&!a.isSymbolicLink())throw new O(`Cannot replace directory with file: ${e.target}`);if(a)sa(e.target),this.invalidateDirectoryState(e.target),r=Ft(e.target,t,e.mode);else r=Ft(e.target,t,e.mode)}if((e.mode&3584)!==0)n=!0;try{if(e.chunks.length===1)$n(r,e.chunks[0]);else if(e.chunks.length>1)try{oa(r,e.chunks)}catch(s){let a=s.code;if(a!=="ENOSYS"&&a!=="EINVAL"&&a!=="ENOTSUP")throw s;for(let o of e.chunks)$n(r,o)}if(n)Wn(r,e.mode);let i=e.mtime<0?new Date(e.mtime*1e3):e.mtime;zn(r,i,i)}finally{Un(r)}}catch(i){throw i}}inlineHost(){if(this.inlineHostCache===void 0)this.inlineHostCache=process.platform==="linux"&&process.arch==="x64"&&typeof Bun<"u"&&/intel/i.test(ha()[0]?.model??"");return this.inlineHostCache}inlineEligible(){if(!this.fastTar||this.inlineFiles>=Gn)return!1;let e=this.archiveBytes;if(e===void 0||e<=0||e>ga)return!1;if(!this.writeWorkersAuto||this.syncLimit<=0)return!1;return this.inlineHost()}inlineNativeReady(){if(!this.inlineNativeChecked)this.inlineNativeChecked=!0,this.inlineNative=Bn();return this.inlineNative!==void 0}inlineEntry(e){return!this.onEntry&&e<=Bt&&this.inlineEligible()&&this.inlineNativeReady()}enqueueInline(e){if(this.inlineBytes>0&&this.inlineBytes+e.size>Bt)this.flushInline();if(this.inlineJobs.push(e),this.inlineBytes+=e.size,this.inlineFiles++,this.inlineBytes>=Bt||this.inlineJobs.length>=pa||this.inlineFiles>=Gn)this.flushInline()}finishInlineJob(e,t){this.finishSyncFile({target:e.path,mode:e.mode,mtime:e.mtime,size:e.size,chunks:[t],buffered:t.byteLength,written:e.size,needsChmod:!1,done:!1,sync:!0,ready:Pt,flushing:Pt})}flushInline(){let e=this.inlineJobs;if(e.length===0)return;this.inlineJobs=[],this.inlineBytes=0;let t;try{t=Dn(this.inlineNative,e)}catch(n){for(let i=0;i<e.length;i++)this.fail(n),this.pendingFileDone();return}if(t.status!==void 0&&t.status<0){let n=Error(`Invalid write batch layout (${t.status})`);for(let i=0;i<e.length;i++)this.fail(n),this.pendingFileDone();return}let r=t.dataOffset;for(let n=0;n<e.length;n++){let i=e[n],s=t.buffer.subarray(r,r+i.size);r+=i.size;let a=t.status===void 0?1:t.results[n];if(a===0){this.stats.inlineNativeFiles++,this.pendingFileDone();continue}if(a<0){this.fail(Error(`Cannot write ${i.path} (errno ${-a})`)),this.pendingFileDone();continue}try{this.finishInlineJob(i,s)}catch(o){this.fail(o)}this.pendingFileDone()}}async handleDirectory(e,t){if(this.syncLimit>0)this.ensureDirSync(t);else await this.ensureDir(t);if(this.stats.directories++,!this.deferDirectoryMetadata)this.dirMeta.set(t,{mode:e.mode,mtime:e.mtime})}async handleSymlink(e,t){await this.ensureDir(D.dirname(t)),await this.drainPendingFiles();try{let r=await qe(t);if(r.isDirectory()&&!r.isSymbolicLink())throw new O(`Cannot replace directory with symlink: ${t}`);await ut(t),this.invalidateDirectoryState(t)}catch(r){if(r.code!=="ENOENT")throw r}await ua(e.linkname,t);try{await da(t,e.mtime,e.mtime)}catch(r){let n=r.code;if(n!=="ENOSYS"&&n!=="EPERM"&&n!=="ENOTSUP")throw r}this.invalidateDirectoryState(t),this.symlinkParents.add(t),this.stats.symlinks++}async handleHardlink(e,t){let r=this.resolveEntryTarget(e.linkname);await this.ensureDir(D.dirname(t)),this.pendingHardlinks.push({target:t,linkTarget:r}),this.stats.hardlinks++}async handleEntry(e){if(this.stats.entries++,this.onEntry?.(e),!this.fastTar&&e.sparse)throw new O(`Sparse tar entries are not supported: ${e.name}`);if(e.type==="pax"||e.type==="globalPax"||e.type==="longname"||e.type==="longlink")return;let t;try{t=this.resolveEntryTarget(e.name)}catch(r){throw r}switch(e.type){case"dir":await this.handleDirectory(e,t);return;case"symlink":await this.handleSymlink(e,t);return;case"hardlink":await this.handleHardlink(e,t);return;case"fifo":case"char":case"block":this.stats.skipped++,this.onWarning?.(`Skipping special file in cache archive: ${e.name}`);return;case"file":this.startFile(e,t),this.stats.files++;return}}beginMeta(e){if(e.size>ma)throw new O(`Tar metadata entry is too large (${e.size} bytes)`);if(this.meta={entry:e,remaining:e.size,padding:(N-e.size%N)%N,chunks:[],collected:0},this.state=e.size===0?"header":"meta",e.size===0)this.applyMeta()}applyMeta(){let e=this.meta;if(!e)return;this.meta=void 0;let t=Buffer.concat(e.chunks,e.collected);switch(e.entry.type){case"globalPax":{for(let[r,n]of cr(t))this.globalPax.set(r,n);break}case"pax":{let r=new Map(this.globalPax);for(let[n,i]of cr(t))r.set(n,i);this.pendingPax=r;break}case"longname":this.pendingLongName=t.toString("utf8").replace(/\0.*$/s,"");break;case"longlink":this.pendingLongLink=t.toString("utf8").replace(/\0.*$/s,"");break}}consumeMeta(e){let t=this.meta,r=Math.min(t.remaining,e.byteLength);if(r>0)t.chunks.push(Buffer.from(e.subarray(0,r))),t.collected+=r,t.remaining-=r;if(t.remaining===0)this.applyMeta(),this.remainingPadding=(N-t.collected%N)%N,this.state=this.remainingPadding>0?"padding":"header"}beginEntryFromHeader(e,t){let n=Tn(e,this.parsedBytes-N,!this.fastTar).entry;if(this.fastTar){if(n.type==="globalPax"||n.type==="longname"||n.type==="longlink")throw new O(`Fast archive contains unsupported metadata entry: ${n.type}`)}if(n.type==="pax"||n.type==="globalPax"||n.type==="longname"||n.type==="longlink"){this.beginMeta(n);return}if(this.pendingLongName!==void 0)n.name=this.pendingLongName;if(this.pendingLongLink!==void 0)n.linkname=this.pendingLongLink;if(this.pendingPax)n=Rn(n,this.pendingPax);if(this.pendingLongName=void 0,this.pendingLongLink=void 0,this.pendingPax=void 0,!this.fastTar&&n.type==="file"&&n.sparse)throw new O(`Sparse tar entries are not supported: ${n.name}`);if(this.remainingData=n.size,this.fileWritten=0,this.remainingPadding=(N-n.size%N)%N,n.type==="file"){this.startFile(n,this.resolveEntryTarget(n.name));let i=t-n.size-this.remainingPadding;if(!this.inlineEntry(n.size)&&!this.writePool&&this.writeWorkers>0&&this.currentFile?.sync&&(this.fastTar||++this.smallFiles>Vn||i>Vn*1024))this.writePool=new hr(this.workerCount(),this.wide?{wide:!0}:void 0);if(this.stats.entries++,this.onEntry?.(n),this.stats.files++,this.state=n.size>0?"data":"padding",n.size===0)return this.endFileData()}else return this.state="padding",this.handleEntry(n)}async write(e){if(this.firstError)throw this.firstError;if(this.state==="done")return;this.signal?.throwIfAborted();try{let t=Buffer.isBuffer(e)?e:Buffer.from(e.buffer,e.byteOffset,e.byteLength),r=0;if(this.remainder.length>0){let n=N-this.remainder.length;if(t.length<n){this.remainder=Buffer.concat([this.remainder,t]);return}let i=Buffer.concat([this.remainder,t.subarray(0,n)]);if(this.remainder=Buffer.alloc(0),r=n,this.parsedBytes+=N,or(i)){this.state="done";return}if(this.inlineJobs.length>0)this.flushInline();let s=this.beginEntryFromHeader(i,t.length-r);if(s)await s}while(r<t.length){if(this.firstError)throw this.firstError;switch(this.state){case"header":{if(t.length-r<N){this.remainder=Buffer.from(t.subarray(r)),r=t.length;break}let i=!this.onEntry&&this.inlineEligible()&&this.inlineNativeReady();if(this.fastTar&&!this.onEntry&&!this.pendingPax&&(i||this.writePool?.available)&&t[r+156]===48&&!t[r+345]){let o=ce(t,r+124,12),c=r+N+Math.ceil(o/N)*N,d=i&&o<=Bt;if(o>=0&&o<=this.syncLimit&&c<=t.length&&(d||this.writePool?.available)){let l=t.indexOf(0,r),u=t.toString("utf8",r,l<0?r+100:Math.min(r+100,l)),h=this.resolveEntryTarget(u);this.ensureParentSync(h);let f=ce(t,r+100,8)&4095||420,y=ce(t,r+136,12),b=t.subarray(r+N,r+N+o);if(this.stats.entries++,this.stats.files++,this.stats.fileBytes+=o,this.parsedBytes+=N,this.pendingFiles++,r=c,d){this.enqueueInline({path:h,chunks:[b],size:o,mode:f&~this.umask,mtime:y});break}let w=this.writePool.enqueue({path:h,chunks:[b],size:o,mode:f&~this.umask,mtime:y},this.workerDone);if(w)await w.catch(this.workerDone);break}}let s=t.subarray(r,r+N);if(r+=N,this.parsedBytes+=N,or(s)){this.state="done";break}if(this.inlineJobs.length>0)this.flushInline();let a=this.beginEntryFromHeader(s,t.length-r);if(a)await a;break}case"meta":{let n=this.meta.remaining;this.consumeMeta(t.subarray(r));let i=n-(this.meta?.remaining??0);if(r+=i,i===0&&this.state==="meta")r=t.length;break}case"data":{let n=t.length-r,i=Math.min(n,this.remainingData);if(i>0){if(this.currentFile){let s=this.writeData(t.subarray(r,r+i));if(s)await s;this.stats.fileBytes+=i}this.remainingData-=i,this.fileWritten+=i,r+=i}if(this.bufferedBytes>this.maxBuffered)await this.throttle();if(this.remainingData===0){if(this.state=this.remainingPadding>0?"padding":"header",this.state==="header"){let s=this.endFileData();if(s)await s}}break}case"padding":{let n=Math.min(t.length-r,this.remainingPadding);if(r+=n,this.remainingPadding-=n,this.remainingPadding===0){if(this.state="header",this.currentFile){let i=this.endFileData();if(i)await i}}break}case"done":r=t.length;break}}if(this.remainder.length>0);}catch(t){throw await this.closeCurrentAndWait().catch(()=>{return}),t}}async closeCurrentAndWait(){if(this.flushInline(),this.currentFile)await this.endFileData();while(this.pendingFiles>0)await new Promise((e)=>this.drainWaiters.push(e));await this.writePool?.close()}async finish(){let e=this.remainder.length>0&&this.state!=="done",t=this.state==="data"&&this.remainingData>0,r=this.state==="padding"&&this.remainingPadding>0,n=this.state==="meta"&&this.meta&&this.meta.remaining>0;if(e||t||r||n){if(await this.closeCurrentAndWait(),e)throw new O(`Truncated tar header (${this.remainder.length} trailing bytes)`);if(t)throw new O(`Truncated tar data (${this.remainingData} bytes missing)`);if(r)throw new O(`Truncated tar padding (${this.remainingPadding} bytes missing)`);throw new O(`Truncated tar metadata (${this.meta?.remaining??0} bytes missing)`)}if(await this.closeCurrentAndWait(),await this.resolveHardlinks(),this.applyDirectoryMetadata(),this.firstError)throw this.firstError;return this.stats}async checkHardlinkSource(e){for(let i of[...this.blockedSymlinks,...this.symlinkParents])if(fe(e,i))throw new O(`Hardlink target is below an archive symlink: ${e}`);let t;try{t=await gr(e)}catch(i){if(i.code==="ENOENT")return{status:"missing"};throw i}if(!(await this.canonicalRoots()).some((i)=>fe(t,i)))throw new O(`Hardlink target escapes allowed roots: ${e}`);let n;try{n=await qe(e,{bigint:!0})}catch(i){if(i.code==="ENOENT")return{status:"missing"};throw i}if(n.isSymbolicLink()||!n.isFile())throw new O(`Hardlink source is not a regular file: ${e}`);return{status:"ok",dev:n.dev,ino:n.ino}}async resolveHardlinks(){let e=this.pendingHardlinks,t=!0;while(e.length>0&&t){t=!1;let r=[];for(let n of e)try{let i=await this.checkHardlinkSource(n.linkTarget);if(i.status==="missing"){r.push(n);continue}await this.ensureDir(D.dirname(n.target));try{let a=await qe(n.target);if(a.isDirectory()&&!a.isSymbolicLink())throw new O(`Cannot replace directory with hardlink: ${n.target}`);await ut(n.target),this.invalidateDirectoryState(n.target)}catch(a){if(a.code!=="ENOENT")throw a}await ca(n.linkTarget,n.target);let s;try{s=await qe(n.target,{bigint:!0})}catch(a){throw await ut(n.target).catch(()=>{return}),a}if(s.isSymbolicLink()||!s.isFile()||s.dev!==i.dev||s.ino!==i.ino)throw await ut(n.target).catch(()=>{return}),new O(`Hardlink source changed while linking: ${n.linkTarget}`);t=!0}catch(i){if(i.code==="ENOENT")r.push(n);else throw i}e=r}if(e.length>0){if(this.onDeferredHardlink){for(let r of e)this.onDeferredHardlink(r.target,r.linkTarget);return}throw new O(`Unresolved hardlink targets: ${e.map((r)=>r.target).join(", ")}`)}}applyDirectoryMetadata(){let e=[...this.dirMeta].sort((t,r)=>r[0].length-t[0].length);for(let[t,r]of e)try{let n=(r.mode||493)&~this.umask,i=new Date(r.mtime*1e3),s=mr(t);if(s.isSymbolicLink())continue;if(D.sep!=="/"||!s.isDirectory()){if(D.sep!=="/"){na(t,n),aa(t,i,i);continue}throw new O(`Expected a directory at ${t}`)}let a=Ft(t,we.O_RDONLY|(we.O_DIRECTORY??0)|br);try{Wn(a,n),zn(a,i,i)}finally{Un(a)}}catch(n){if(n.code!=="ENOENT")throw n}}}ue();import{constants as Er}from"node:fs";import{readdir as _a,realpath as Ca,stat as Yn}from"node:fs/promises";import*as Sr from"node:os";import*as G from"node:path";var xa=/[*?[]/;function Je(){let e=process.env.GITHUB_WORKSPACE;return e?G.resolve(e):process.cwd()}function Aa(e){if(e==="~")return Sr.homedir();if(e.startsWith("~/")||e.startsWith("~\\"))return G.join(Sr.homedir(),e.slice(2));return e}function qn(e){let t=e.trim();if(!t)return t;t=Aa(t);let r=t.split(/[\\/]+/);for(let n=0;n<r.length;n++){if(r[n]==="..")throw new ie(`Invalid pattern '${e}'. Relative pathing '.' and '..' is not allowed.`);if(r[n]==="."&&n!==0)throw new ie(`Invalid pattern '${e}'. Relative pathing '.' and '..' is not allowed.`)}return t}function Jn(e){let t=e.trim(),r=!1;while(t.startsWith("!"))r=!r,t=t.slice(1).trim();return{negate:r,value:t}}function Xn(e,t){return G.isAbsolute(e)?G.normalize(e):G.resolve(t,e)}function jn(e){return xa.test(e)}function La(e,t){let r=Xn(qn(e),t),n=G.parse(r),s=r.slice(n.root.length).split(G.sep).filter(Boolean),a=[];for(let o of s){if(jn(o))break;a.push(o)}return a.length>0?G.join(n.root,...a):n.root}function _r(e,t=Je()){let r=new Set([G.resolve(t)]);for(let n of e){let{negate:i,value:s}=Jn(n);if(i||!s||s.startsWith("#"))continue;try{r.add(G.resolve(La(s,t)))}catch{}}return[...r]}function Ta(e){let t=e.replace(/\\/g,"/"),r="";for(let n=0;n<t.length;n++){let i=t[n];if(i==="*")if(t[n+1]==="*")if(n++,t[n+1]==="/")n++,r+="(?:.*/)?";else r+=".*";else r+="[^/]*";else if(i==="?")r+="[^/]";else if(i==="["){let s=n+1;if(t[s]==="!"||t[s]==="^")s++;if(t[s]==="]")s++;while(s<t.length&&t[s]!=="]")s++;if(s>=t.length)r+="\\[";else{let a=t.slice(n+1,s);if(a.startsWith("!"))a=`^${a.slice(1)}`;r+=`[${a}]`,n=s}}else if("\\^$+.|(){}".includes(i))r+=`\\${i}`;else r+=i}return new RegExp(`^${r}$`)}function Zn(e,t){let r=e.replace(/\\/g,"/"),n=t.replace(/\\/g,"/"),i=globalThis.Bun;if(i?.Glob)try{return new i.Glob(r).match(n)}catch{}return Ta(r).test(n)}async function Ra(e,t){let r=globalThis.Bun;if(!r?.Glob)return Na(e,t);let n=[],i=new r.Glob(e);for await(let s of i.scan({cwd:t,dot:!0,onlyFiles:!1,followSymlinks:!1,absolute:!1}))n.push(s);return n}async function Qn(e,t,r,n,i){i?.throwIfAborted();let s;try{s=await Ca(e)}catch{s=e}if(n.has(s))return;n.add(s);let a;try{a=await _a(e,{withFileTypes:!0})}catch{return}for(let o of a){let c=G.join(e,o.name),d=G.relative(e,c).split(G.sep).join("/");if(Zn(t,d))r.push(c);if(o.isDirectory())await Qn(c,t,r,n,i)}}async function Na(e,t){let r=[];return await Qn(t,e.split(G.sep).join("/"),r,new Set),r}async function vr(e){try{return await Yn(e),!0}catch{return!1}}async function ei(e,t=Je(),r){let n=[],i=[];for(let c of e){if(!c)continue;let d=c.trim();if(!d||d.startsWith("#"))continue;let{negate:l,value:u}=Jn(d);if(!u)continue;let h=qn(u),f=Xn(h,t);if(l)i.push(f);else n.push(f)}let s=new Set;for(let c of n){r?.throwIfAborted();let d=G.parse(c),u=c.slice(d.root.length).split(G.sep).filter(Boolean),h=0;for(let p of u){if(jn(p))break;h++}let f=h>0?G.join(d.root,...u.slice(0,h)):d.root;if(h===u.length){if(await vr(f))s.add(f);continue}let y=u.slice(h).join("/")||"**",b;try{b=await Yn(f)}catch{continue}if(!b.isDirectory())continue;let w=await Ra(y,f);for(let p of w){let g=G.resolve(f,p);if(await vr(g))s.add(g)}if(/(^|\/)\*\*$/.test(y)&&await vr(f))s.add(f)}let a=[];for(let c of[...s].sort()){let d=!1;for(let l of i)if(Zn(l,c)){d=!0;break}if(!d)a.push(c)}let o=a.map((c)=>{let d=G.relative(t,c);return d===""?".":d.split(G.sep).join("/")});return{roots:a,names:o,workspace:t}}var Td=Er.S_IXUSR|Er.S_IXGRP|Er.S_IXOTH;le();oe();Ke();Ot();zt();import{createReadStream as ki,createWriteStream as go,mkdtempSync as yo,rmSync as Ei,statSync as Ht}from"node:fs";import{pipeline as wo}from"node:stream/promises";import{spawn as bo}from"node:child_process";import*as Me from"node:path";import{tmpdir as ko}from"node:os";function Eo(){return{entries:0,files:0,directories:0,symlinks:0,hardlinks:0,uncompressedBytes:0}}function vo(e){let t=Buffer.allocUnsafe(8+e.byteLength);return t.writeUInt32LE(407710288,0),t.writeUInt32LE(e.byteLength,4),Buffer.from(e).copy(t,8),t}function Ze(e){return vo(Buffer.from(JSON.stringify(e),"utf8"))}var $t=new Uint8Array([81,42,77,24,0,0,0,0]);function Mr(e){return e.byteLength>=4&&e[0]===80&&e[1]===42&&e[2]===77&&e[3]===24}function Si(e){return Mr(e)||e.byteLength>=4&&e[0]===81&&e[1]===42&&e[2]===77&&e[3]===24}async function vi(e,t){async function*r(){yield*e}let n=[];for await(let i of Ne(r(),t))n.push(Buffer.from(i));return Buffer.concat(n)}function So(e,t){let r=je(t.root,e.workspace);return{name:r.endsWith("/")?r:`${r}/`,mode:t.rootStat.mode&4095,uid:t.rootStat.uid,gid:t.rootStat.gid,size:0,mtime:be(t.rootStat),type:"dir",linkname:"",uname:"",gname:"",devmajor:0,devminor:0}}function _o(e){let t=Ge(e,{paxPrefix:Me.basename(e.name)||"entry"});return[...t.preamble,t.header]}function _i(e,t,r){if(t==="gzip")return;let n=r===void 0?gt(e):r;if(!n)return;return Co(e,n)}async function*Co(e,t){let r=So(e,t),n=yo(Me.join(ko(),"fast-cache-frame-")),i=process.env.FAST_CACHE_FRAGMENT_SCRIPT||"",s=i?[i,"--write-fragment"]:["--write-fragment"],a=t.groups.map((T,I)=>({index:I,group:T,output:Me.join(n,`${I}.zst`),sidecar:Me.join(n,`${I}.json`),stderr:[],settledBytes:0,readBytes:0,removed:!1,started:!1})),o=Eo(),c=[],d=0,l=0,u=0,h=4194304,f=0,y=0,b=0,w=0,p=0,g=0,_=0,S=0,R=0,x=[];function L(){if(!ve())return;let T=0;for(let I of a){if(I.removed)continue;try{T+=Ht(I.output).size}catch{}}if(w++,T<=b)return;b=T;try{let I=process.memoryUsage();p=I.heapUsed,g=I.arrayBuffers,_=I.external,S=I.rss}catch{}}let W=Math.max(1,Math.min(a.length,parseInt(process.env.FAST_CACHE_FRAGMENT_CONCURRENCY??"0",10)||a.length)),K=0,Y=0,z=0,V=!1;function Q(){while(!V&&z<a.length&&K<W){let T=a[z++];if(T.started=!0,K++,K>Y)Y=K;let I=bo(process.execPath,[...s,T.output,e.workspace,...T.group],{env:{...process.env,FAST_CACHE_FRAGMENT_COMPRESSION:"zstd",FAST_CACHE_ZSTD_WORKERS:"0",FAST_CACHE_DEFERRED_HARDLINKS:T.sidecar},stdio:["ignore","ignore","pipe"]});T.child=I,I.stderr?.on("data",(H)=>T.stderr.push(H));let ae=new Promise((H,M)=>{I.on("error",M),I.on("exit",(E)=>H(E??1))});T.exited=ae,ae.then((H)=>{if(K--,H!==0)V=!0;else{try{T.settledBytes=Ht(T.output).size}catch{T.settledBytes=0}if(f+=T.settledBytes,x.push(T.settledBytes),l+=T.settledBytes,l>u)u=l;L()}Q()}).catch(()=>{K--,V=!0,Q()})}}Q();try{yield Ze({t:"FCA",v:1});let I=await vi(_o(r),"zstd-without-long");yield Ze({t:"f",k:"root",n:I.byteLength}),yield I;for(let E of a){Q();let k=E.exited;if(!k)throw Error(`Save fragment ${E.index} was never started`);let v=await k;if(v!==0)throw Error(`Save fragment failed (${v}): ${Buffer.concat(E.stderr).toString("utf8").slice(-2e3)}`);let F=Or(E.sidecar);Wt(o,F.stats),d+=(F.cpuUserMs??0)+(F.cpuSystemMs??0);for(let B of F.linkedPaths)c.push(B);l-=E.settledBytes,E.settledBytes=0;let A=Ht(E.output).size;yield Ze({t:"f",k:"fragment",n:A}),L();let C=ki(E.output),P=0;for await(let B of C){if(y+=B.byteLength,E.readBytes+=B.byteLength,B.byteLength>R)R=B.byteLength;if(P+=B.byteLength,P>=h)P=0,L();yield B}E.removed=!0,Ei(E.output,{force:!0}),L()}if(c.length){let E=Nr(e,c,o),k=Me.join(n,"linked.zst");await wo(Ne(E,"zstd-without-long"),go(k)),yield Ze({t:"f",k:"links",n:Ht(k).size}),yield*ki(k)}let H=await vi([Ye],"zstd-without-long");yield Ze({t:"f",k:"tail",n:H.byteLength}),yield H,o.entries++,o.directories+=1,te("archive.uncompressed",o.uncompressedBytes),e.onFileBytes?.(o.uncompressedBytes),yield Ze({t:"end"}),m("parallelFragments",t.groups.length),m("frameEstimatedBytes",t.estimatedBytes),m("frameConcurrencyLimit",W),m("frameConcurrencyMax",Y),m("deferredHardlinks",o.hardlinks),m("framedArchive",!0),m("frameWorkerCpuMs",d),m("frameOrderWaitMaxBytes",u),m("frameSpoolWrittenBytes",f),m("frameSpoolReadBytes",y),m("frameSpoolMaxBytes",b),m("frameSpoolSamples",w),m("frameSpoolMaxHeapUsedBytes",p),m("frameSpoolMaxArrayBuffersBytes",g),m("frameSpoolMaxExternalBytes",_),m("frameSpoolMaxRssBytes",S),m("frameSpoolMaxReadChunkBytes",R),m("frameSpoolFragmentBytes",x),e.onStats?.(o)}finally{for(let T of a)if(T.child&&T.child.exitCode===null)T.child.kill("SIGKILL");Ei(n,{recursive:!0,force:!0})}}oe();Ke();class Ci{buffer=Buffer.alloc(0);iterator;constructor(e,t){this.iterator=async function*(){if(e.byteLength>0)yield e;yield*t}()[Symbol.asyncIterator]()}async read(e){while(this.buffer.byteLength<e){let r=await this.iterator.next();if(r.done)throw Error(`Framed archive ended ${e-this.buffer.byteLength} bytes early`);this.buffer=Buffer.concat([this.buffer,Buffer.from(r.value)])}let t=this.buffer.subarray(0,e);return this.buffer=this.buffer.subarray(e),t}async*take(e){let t=e;while(t>0){if(this.buffer.byteLength===0){let n=await this.iterator.next();if(n.done)throw Error(`Framed archive ended ${t} bytes early`);this.buffer=Buffer.from(n.value)}let r=Math.min(t,this.buffer.byteLength);yield this.buffer.subarray(0,r),this.buffer=this.buffer.subarray(r),t-=r}}async drain(){this.buffer=Buffer.alloc(0);while(!(await this.iterator.next()).done);}}async function xo(e){let t=await e.read(8),r=t.readUInt32LE(0);if(r<407710288||r>407710303)throw Error(`Expected a skippable frame, got magic 0x${r.toString(16)}`);let n=t.readUInt32LE(4);if(n>16777216)throw Error(`Framed archive metadata is too large: ${n} bytes`);let i=await e.read(n);return JSON.parse(i.toString("utf8"))}async function Ao(e,t){let r=Tt("zstd");if(!r)throw Error("Frame is not zstd compressed");let n=(async()=>{for await(let i of r)te("decompressed",i.byteLength),await t.write(i)})();n.catch((i)=>r.destroy(i));try{for await(let i of e)if(!r.write(i))await $e(r);r.end(),await n}catch(i){throw r.destroy(i),await n.catch(()=>{return}),i}}async function xi(e,t,r){let n=new Ci(e,t);while(!0){let i=await xo(n);if(i.t==="f"){if(typeof i.n!=="number"||i.n<0)throw Error("Framed archive has an invalid frame length");await Ao(n.take(i.n),r);continue}if(i.t==="FCA")continue;await n.drain();return}}le();import{createHash as Lo}from"node:crypto";import{accessSync as To,constants as Ro,statSync as No}from"node:fs";import*as Ai from"node:path";function Oo(e){let t=globalThis.Bun?.CryptoHasher;if(t)try{return new t("sha256").update(e).digest("hex")}catch{}return Lo("sha256").update(e).digest("hex")}function Qe(e,t,r=!1,n=process.platform){let i=e.slice();if(t)i.push(t);if(n==="win32"&&!r)i.push("windows-only");return i.push(pn),Oo(i.join("|"))}function Mo(e){let t=process.env.PATH??"",r=process.platform==="win32"?";":":",n=process.platform==="win32"?(process.env.PATHEXT??".EXE;.CMD;.BAT;.COM").split(";"):[""];for(let i of t.split(r)){if(!i)continue;for(let s of n){let a=Ai.join(i,`${e}${s}`);try{if(!No(a).isFile())continue;if(process.platform!=="win32")To(a,Ro.X_OK);return a}catch{}}}return}function Kt(){let e=(process.env.FAST_CACHE_COMPRESSION??"").trim().toLowerCase();if(e==="gzip")return"gzip";if(e==="zstd"||e==="zstd-without-long")return"zstd-without-long";let t=globalThis.Bun?.which;if(typeof t==="function")try{if(t("zstd"))return"zstd-without-long";return"gzip"}catch{}return Mo("zstd")?"zstd-without-long":"gzip"}le();ue();ye();ye();le();ue();oe();oe();import*as Gt from"node:https";import*as Ni from"node:tls";var Fo=[8,0,3,6,19,31,12,4,11,14,5,32,2,10,7,13,15,30,1,18,9,16,17],Fr=Fo.map((e)=>`productionresultssa${e}.blob.core.windows.net`),Li=0,Po=50,Bo=120,Do=3e3,Io=3e4;function Ti(){let e=process.env.FAST_CACHE_PRECONNECT_COUNT,t=e===void 0?Li:Number(e);if(!Number.isFinite(t))return Fr.slice(0,Li);return Fr.slice(0,Math.max(0,Math.min(Fr.length,Math.floor(t))))}function Oi(){let e=Number(process.env.FAST_CACHE_PRECONNECT_WAIT_MS);return Number.isFinite(e)&&e>=0?e:Bo}var ge=!1,Pr=0,et=0,he,xe,tt,Vt=[],yt=0,Ri=0;function Uo(){if(process.platform==="win32")return!0;if(process.env.FAST_CACHE_PRECONNECT==="0")return!0;for(let e of["HTTPS_PROXY","https_proxy","HTTP_PROXY","http_proxy","ALL_PROXY","all_proxy"])if(process.env[e])return!0;if(typeof Bun>"u"||typeof Bun.connect!=="function")return!0;return!1}function Wo(){let e=Number(process.env.FAST_CACHE_PRECONNECT_THRESHOLD_MS);return Number.isFinite(e)&&e>=0?e:Po}function zo(e,t){let r=performance.now();return new Promise((n,i)=>{let s=!1,a=setTimeout(()=>{if(s)return;s=!0,i(Error("TCP probe timed out"))},3e3);a.unref?.();let o=Bun.connect;o({hostname:e,port:t,socket:{open(c){if(s)return;s=!0,clearTimeout(a);let d=performance.now()-r;try{if(typeof c.end==="function")c.end();else c.terminate?.()}catch{}n(d)},data(){},close(){},error(){}}}).catch((c)=>{if(s)return;s=!0,clearTimeout(a),i(c)})})}function wt(e){if(e.timer)clearTimeout(e.timer),e.timer=void 0;try{e.socket.destroy()}catch{}}function Br(){if(tt)clearTimeout(tt),tt=void 0;Vt=[]}function Ho(e,t,r){let n=Ni.connect({host:e,port:443,servername:e,rejectUnauthorized:!0,ALPNProtocols:["http/1.1"]}),i={host:e,socket:n,ready:Promise.resolve()};i.ready=new Promise((s,a)=>{i.timer=setTimeout(()=>{if(i.readyMs!==void 0||i.error)return;i.error="preconnect timed out",wt(i),a(Error(i.error))},Do),i.timer.unref?.(),n.once("secureConnect",()=>{if(i.error)return;if(i.timer)clearTimeout(i.timer),i.timer=void 0;i.readyMs=performance.now()-r,s()}),n.once("error",(o)=>{if(i.error)return;if(i.timer)clearTimeout(i.timer),i.timer=void 0;i.error=String(o),a(o)})}),i.ready.catch(()=>{return}),n.on("error",()=>{return}),t.set(e,i),yt++,m("uploadPreconnectLaunched",yt)}function $o(e){let t=new Map,r=performance.now();Ri=e.length,yt=0,Vt=e.slice(),m("uploadPreconnectPlanned",Ri),m("uploadPreconnectLaunched",0);let n=Number(process.env.FAST_CACHE_PRECONNECT_BATCH),i=Number.isFinite(n)&&n>=1?Math.floor(n):4,s=Number(process.env.FAST_CACHE_PRECONNECT_STAGGER_MS),a=Number.isFinite(s)&&s>=0?Math.floor(s):10,o=()=>{tt=void 0;let c=Vt.splice(0,i);for(let d of c)Ho(d,t,r);if(Vt.length>0)tt=setTimeout(o,a),tt.unref?.()};return o(),t}function Mi(){if(ge||Uo())return;if(!process.env.ACTIONS_CACHE_SERVICE_V2)return;if(Ti().length===0)return;let e=process.env.ACTIONS_RESULTS_URL;if(!e)return;let t;try{t=new URL(e)}catch{return}if(t.protocol!=="https:"||t.port)return;ge=!0,Pr=performance.now();let r=++et,n=Wo(),i=!1,s=!1,a=()=>{if(i)return;i=!0;let l=Ti();if(m("uploadPreconnectCandidateDelayMs",Math.round((performance.now()-Pr)*10)/10),l.length===0){m("uploadPreconnectCandidates",0),m("uploadPreconnectPlanned",0),ge=!1;return}he=$o(l),m("uploadPreconnectCandidates",he.size)},o=!1,c=()=>{if(r!==et||!ge||s)return;if(!o){o=!0,setTimeout(c,0).unref?.();return}a()},d=setTimeout(c,n);d.unref?.(),zo(t.hostname,443).then((l)=>{if(s=!0,clearTimeout(d),r!==et||!ge)return;if(m("uploadPreconnectProbeMs",Math.round(l*10)/10),l>n)a();else{if(he){Br();for(let u of he.values())wt(u);he=void 0}ge=!1}},()=>{if(s=!0,clearTimeout(d),r!==et)return;if(!he)ge=!1})}function Fi(e){if(xe)xe.release();Br();let t=he;if(he=void 0,et++,!t){ge=!1;return}let r=e.toLowerCase(),n=t.get(r);m("uploadPreconnectHost",r),m("uploadPreconnectCandidates",yt),m("uploadPreconnectLaunchedAtClaim",yt),m("uploadPreconnectClaimed",n!==void 0),m("uploadPreconnectClaimMs",Math.round((performance.now()-Pr)*10)/10),m("uploadPreconnectReadyMs",n?.readyMs===void 0?null:Math.round(n.readyMs*10)/10);for(let a of t.values())if(a!==n)wt(a);if(ge=!1,!n)return;let i=!1,s={host:r,socket:n.socket,ready:n.ready,isReady:()=>n.readyMs!==void 0&&!n.error,isUsable:()=>!n.error&&!n.socket.destroyed,release:()=>{if(i)return;if(i=!0,wt(n),xe===s)xe=void 0}};return xe=s,s}function Pi(){if(et++,ge=!1,Br(),he){for(let e of he.values())wt(e);he=void 0}if(xe)xe.release(),xe=void 0}class Bi extends Gt.Agent{socket;constructor(e){super({keepAlive:!1,maxSockets:1}),this.socket=e}createConnection(e,t){let r=this.socket;if(this.socket=void 0,r)return r;return super.createConnection(e,t)}}function Di(e,t,r,n,i){let s=new URL(e);if(s.protocol!=="https:")return Promise.reject(Error("preconnected upload requires https"));let a=Number(process.env.FAST_CACHE_SOCKET_TIMEOUT_MS),o=Number.isFinite(a)&&a>0?a:Io,c=new Bi(n.socket),d=Buffer.isBuffer(t)?t:Buffer.from(t.buffer,t.byteOffset,t.byteLength);return new Promise((l,u)=>{let h=!1,f=(w,p)=>{if(h)return;if(h=!0,i?.removeEventListener("abort",b),w)u(w);else l(p)},y=Gt.request({protocol:"https:",hostname:s.hostname,port:s.port||443,path:`${s.pathname}${s.search}`,method:"PUT",agent:c,signal:i,headers:{...r,"Content-Length":String(d.byteLength)}},(w)=>{let p=[],g=0;w.on("data",(_)=>{if(g>=65536)return;let S=Buffer.from(_),R=Math.min(S.byteLength,65536-g);p.push(S.subarray(0,R)),g+=R}),w.on("error",(_)=>f(_)),w.on("aborted",()=>f(Error("upload response aborted"))),w.on("end",()=>{if(w.complete===!1){f(Error("upload response incomplete"));return}f(null,{status:w.statusCode??0,statusText:w.statusMessage??"",body:Buffer.concat(p).toString("utf8")})})});function b(){y.destroy(Error("upload aborted"))}if(i?.aborted)b();else i?.addEventListener("abort",b,{once:!0});y.setTimeout(o,()=>{y.destroy(Error("upload timed out"))}),y.on("error",(w)=>f(w)),y.end(d)}).finally(()=>{c.destroy(),n.release()})}function nt(e){return new Promise((t)=>setTimeout(t,e))}function Ui(e){if(process.platform==="win32"||process.env.FAST_CACHE_PRECONNECT==="0")return;let t=globalThis.fetch;if(!t||typeof t.preconnect!=="function")return;try{let r=t.preconnect(e);if(r&&typeof r.catch==="function")r.catch(()=>{return})}catch{}}function rt(e){return e===429||e===502||e===503||e===504||e>=500}var de={requests:0,retries:0,status429:0,status503:0};function Dr(e,t){if(de.requests++,e===429)de.status429++;if(e===503)de.status503++;if(t)de.retries++}function Wi(e,t){return`${e.endsWith("/")?e:`${e}/`}${t}`}async function it(e,t,r={}){let n=r.attempts??wn,i=r.delayMs??bn,s;for(let a=1;a<=n;a++){let o=new Headers(t.headers);if(o.set("User-Agent",He),r.token)o.set("Authorization",`Bearer ${r.token}`);for(let[c,d]of Object.entries(r.headers??{}))o.set(c,d);try{let c=await fetch(e,{...t,headers:o,signal:r.signal});Dr(c.status,!c.ok&&a<n&&rt(c.status));let d=await c.text(),l;try{l=d?JSON.parse(d):{}}catch{l={}}if(c.ok)return{status:c.status,headers:c.headers,body:l,text:d};let u=l.message??l.msg??d??`Cache service responded with ${c.status}`;if(a<n&&rt(c.status)){Z(`HTTP ${c.status} from ${e}; retrying in ${i} ms`),await nt(i),s=new J(u,c.status);continue}throw new J(u,c.status)}catch(c){if(c instanceof J&&!rt(c.statusCode??0))throw c;if(s=c,a<n){Z(`Request to ${e} failed: ${c.message}; retrying`),await nt(i);continue}throw c}}throw s instanceof Error?s:Error(String(s))}function Ko(e,t,r,n){return{async*[Symbol.asyncIterator](){let i=!1;try{while(!0){let s,a=new Promise((d,l)=>{s=setTimeout(()=>{r.abort(),l(Error(`Download made no progress for ${t} ms`))},t)}),o;try{o=await Promise.race([e.next(),a])}finally{if(s)clearTimeout(s)}if(o.done){i=!0;return}let c=o.value instanceof Uint8Array?o.value:new Uint8Array(o.value);if(c.byteLength===0)continue;n(c),yield c}}finally{if(!i){r.abort();try{await e.return?.()}catch{}}}}}}async function bt(e,t,r,n={}){let i=t.headers.get("content-length"),s=i?parseInt(i,10):void 0,a=t.body;if(!a)throw new J("Download response has no body",t.status);let o=a[Symbol.asyncIterator](),c=n.idleTimeoutMs??3e4,d=n.onChunk??(()=>{return}),l=0,u=new Uint8Array(0);while(u.byteLength<4){let f,y=new Promise((p,g)=>{f=setTimeout(()=>{r.abort(),g(Error(`Download made no progress for ${c} ms`))},c)}),b;try{b=await Promise.race([o.next(),y])}finally{if(f)clearTimeout(f)}if(b.done)break;let w=b.value instanceof Uint8Array?b.value:new Uint8Array(b.value);if(w.byteLength===0)continue;l+=w.byteLength,d(w),u=u.byteLength?Buffer.concat([u,w]):w}let h=Ko(o,c,r,(f)=>{l+=f.byteLength,d(f)});return{status:t.status,contentLength:s,first:u,rest:h,bytesRead:()=>l,url:e}}async function Yt(e,t={}){let r=new AbortController,n=()=>r.abort();t.signal?.addEventListener("abort",n,{once:!0});let i=new Headers(t.headers);i.set("User-Agent",He);let s;try{s=await fetch(e,{method:"GET",headers:i,redirect:"follow",signal:r.signal})}catch(a){throw t.signal?.removeEventListener("abort",n),a}if(!s.ok){let a=await s.text().catch(()=>"");throw t.signal?.removeEventListener("abort",n),new J(a||`Download failed with ${s.status}`,s.status)}return bt(e,s,r,{idleTimeoutMs:t.idleTimeoutMs,onChunk:(a)=>te("download",a.byteLength)})}function Vo(e){let t=0;for(let r of e)t+=r.byteLength;return t}function Go(e,t){let r=e.slice(),n=0;return new ReadableStream({pull(i){while(n<r.length){let s=r[n++];if(s.byteLength>0){i.enqueue(s);return}}if(t)t.settled=!0;i.close()},cancel(){if(t)t.settled=!0}})}function zi(e,t,r){if(t===0){if(r)r.settled=!0;return{body:new Uint8Array(0)}}return{body:Go(e,r),duplex:"half"}}class Hi{blockSize;capacity;free=[];allocated=0;constructor(e,t){this.blockSize=e;this.capacity=t}acquire(){let e=this.free.pop();if(e)return e;if(this.allocated>=this.capacity)throw Error(`Upload buffer pool exhausted (${this.capacity} blocks of ${this.blockSize} bytes)`);return this.allocated++,Buffer.allocUnsafe(this.blockSize)}release(e){this.free.push(e)}stats(){return{capacity:this.capacity,allocated:this.allocated,free:this.free.length}}}class Ir{blockSize;parts=[];used=0;pooled;mode;pool;copiedBytes=0;ownedBytes=0;compactedBytes=0;quarantined=0;constructor(e,t){this.blockSize=e;this.pool=new Hi(e,t+1)}get pending(){return this.used}append(e,t,r,n){if(this.used===0&&this.mode===void 0)this.mode=n?"owned":"pooled";let i=e.subarray(t,t+r);if(this.mode==="owned"){if(n)if(e.buffer.byteLength>r*2)i=Buffer.from(i),this.compactedBytes+=r;else this.ownedBytes+=r;else i=Buffer.from(i),this.copiedBytes+=r;this.parts.push(i)}else{let s=this.pooled;if(!s)s=this.pool.acquire(),this.pooled=s;s.set(i,this.used),this.copiedBytes+=r}this.used+=r}take(){if(this.used===0)return;if(this.pooled)this.parts.push(this.pooled.subarray(0,this.used));let e={parts:this.parts,size:this.used,pooled:this.pooled};return this.parts=[],this.used=0,this.pooled=void 0,e}release(e,t=!0){if(e.parts.length=0,e.pooled){if(t)this.pool.release(e.pooled);else this.quarantined++;e.pooled=void 0}}stats(){let e=this.pool.stats();return{uploadBufferPoolCapacity:e.capacity,uploadBufferPoolAllocated:e.allocated,uploadBufferPoolQuarantined:this.quarantined,uploadSinkCopiedBytes:this.copiedBytes,uploadSinkOwnedBytes:this.ownedBytes,uploadSinkCompactedBytes:this.compactedBytes}}}function Yo(e){let t=e.status===429||e.status===502||e.status===503||e.status===504||e.status>=500;if(Dr(e.status,t),e.status<200||e.status>=300)throw new J(e.body||`Upload failed with ${e.status}`,e.status)}function qo(e,t,r){if(e.isReady())return Promise.resolve(e.isUsable());if(!e.isUsable()||t<=0||r?.aborted)return Promise.resolve(!1);return new Promise((n)=>{let i=!1,s=(c)=>{if(i)return;i=!0,clearTimeout(o),r?.removeEventListener("abort",a),n(c)},a=()=>s(!1),o=setTimeout(()=>s(!1),t);o.unref?.(),r?.addEventListener("abort",a,{once:!0}),e.ready.then(()=>s(e.isUsable()),()=>s(!1))})}async function Jo(e,t,r,n,i){let s=()=>{te("upload",t.byteLength),n.onUploaded?.(t.byteLength)};if(!i.isUsable()){m("uploadPreconnectUsed","unusable"),i.release(),await Fe(e,t,r,n);return}if(n.signal?.aborted){i.release(),await Fe(e,t,r,n);return}let a=i.isReady(),o=performance.now(),c=await qo(i,Oi(),n.signal);if(m("uploadPreconnectWaitMs",Math.round((performance.now()-o)*10)/10),!c){m("uploadPreconnectUsed","timeout"),i.release(),await Fe(e,t,r,n);return}try{let d=await Di(e,t,r,i,n.signal);Yo(d),m("uploadPreconnectUsed",a?"ready":"waited"),s();return}catch(d){if(m("uploadPreconnectUsed","failed"),i.release(),n.signal?.aborted)throw d}await Fe(e,t,r,n)}async function Fe(e,t,r,n,i){let s=Array.isArray(t)?t:void 0,a=s?Vo(s):t.byteLength,o=4,c;for(let d=1;d<=4;d++){let l=s&&a>0?{settled:!1}:void 0;try{let u={method:"PUT",headers:{...r,"Content-Length":String(a)},signal:n.signal};if(s){let y=zi(s,a,l);if(u.body=y.body,y.duplex)u.duplex=y.duplex}else u.body=t;let h;try{h=await fetch(e,u)}finally{if(l&&!l.settled&&i)i.settled=!1}if(Dr(h.status,!h.ok&&d<4&&rt(h.status)),h.ok){te("upload",a),n.onUploaded?.(a),await h.arrayBuffer().catch(()=>{return});return}let f=await h.text().catch(()=>"");if(d<4&&rt(h.status)){await nt(250*d),c=new J(f||`Upload failed with ${h.status}`,h.status);continue}throw new J(f||`Upload failed with ${h.status}`,h.status)}catch(u){if(c=u,n.signal?.aborted)throw u;if(d<4){await nt(250*d);continue}throw u}}throw c instanceof Error?c:Error(String(c))}function Xo(e){return Buffer.from(e.toString(16).padStart(16,"0"),"ascii").toString("base64")}function Ii(e,t){let r=new URL(e);for(let[n,i]of Object.entries(t))r.searchParams.set(n,i);return r.toString()}class Ur{url;blockSize;concurrency;signal;startedAt;builder;index=0;ids=[];inflight=new Set;startedBlocks=!1;totalSize=0;uploadRequestMs=0;firstUploadAt;failure;preconnected;constructor(e,t={}){this.url=e,this.blockSize=Math.max(4194304,t.blockSize??33554432),this.concurrency=Math.max(1,t.concurrency??6),this.signal=t.signal,this.startedAt=t.startedAt,this.builder=new Ir(this.blockSize,this.concurrency);try{let r=new URL(e);if(r.protocol==="https:")this.preconnected=Fi(r.hostname)}catch{}if(!this.preconnected)Ui(this.url)}async write(e,t={}){this.totalSize+=e.byteLength;let r=t.owned===!0,n=0;while(n<e.byteLength){let i=Math.min(e.byteLength-n,this.blockSize-this.builder.pending);if(this.builder.append(e,n,i,r),n+=i,this.builder.pending===this.blockSize)await this.flushBlock()}}async flushBlock(){let e=this.builder.take();if(!e)return;if(this.preconnected)this.preconnected.release(),this.preconnected=void 0;this.startedBlocks=!0;let t=this.index++,r=Xo(t);this.ids.push(r);let n=Ii(this.url,{comp:"block",blockid:r});if(this.firstUploadAt===void 0)this.firstUploadAt=performance.now();let i=performance.now(),s={settled:!0},a;if(a=Fe(n,e.parts,{"x-ms-blob-type":"BlockBlob","x-ms-version":"2023-11-03","Content-Type":"application/octet-stream"},{signal:this.signal},s).then(()=>{this.builder.release(e,s.settled)},(o)=>{throw this.builder.release(e,!1),this.failure??=o,o}).finally(()=>{this.uploadRequestMs+=performance.now()-i,this.inflight.delete(a)}),a.catch(()=>{return}),this.inflight.add(a),this.inflight.size>=this.concurrency)await Promise.race(this.inflight)}async finish(){if(!this.startedBlocks){let e=this.builder.take(),t=e?.parts??[];if(this.firstUploadAt===void 0)this.firstUploadAt=performance.now();let r=performance.now(),n=Buffer.concat(t),i=this.preconnected;this.preconnected=void 0;let s={"x-ms-blob-type":"BlockBlob","x-ms-version":"2023-11-03","Content-Type":"application/octet-stream"};try{if(i)await Jo(this.url,n,s,{signal:this.signal},i);else await Fe(this.url,n,s,{signal:this.signal})}finally{if(i?.release(),e)this.builder.release(e,!0)}this.uploadRequestMs+=performance.now()-r}else{await this.flushBlock();while(this.inflight.size>0){let n=(await Promise.allSettled([...this.inflight])).find((i)=>i.status==="rejected");if(n)throw n.reason}if(this.failure!==void 0)throw this.failure;let e='<?xml version="1.0" encoding="utf-8"?><BlockList>'+this.ids.map((r)=>`<Latest>${r}</Latest>`).join("")+"</BlockList>",t=Ii(this.url,{comp:"blocklist"});await Fe(t,Buffer.from(e,"utf8"),{"x-ms-version":"2023-11-03","Content-Type":"application/xml"},{signal:this.signal})}if(this.preconnected)this.preconnected.release(),this.preconnected=void 0;m("uploadRequestMs",this.uploadRequestMs),m("uploadBytes",this.totalSize),m("httpRequests",de.requests),m("httpRetries",de.retries),m("http429",de.status429),m("http503",de.status503);for(let[e,t]of Object.entries(this.builder.stats()))m(e,t);if(this.startedAt!==void 0&&this.firstUploadAt!==void 0)m("firstUploadMs",this.firstUploadAt-this.startedAt);return{size:this.totalSize}}}class Wr{url;chunkSize;concurrency;token;signal;builder;offset=0;inflight=new Set;totalSize=0;uploadRequestMs=0;failure;constructor(e,t={}){this.url=e,this.chunkSize=Math.max(1,t.uploadChunkSize??t.blockSize??33554432),this.concurrency=Math.max(1,t.concurrency??4),this.token=t.token,this.signal=t.signal,this.builder=new Ir(this.chunkSize,this.concurrency),Ui(this.url)}async write(e,t={}){this.totalSize+=e.byteLength;let r=t.owned===!0,n=0;while(n<e.byteLength){let i=Math.min(e.byteLength-n,this.chunkSize-this.builder.pending);if(this.builder.append(e,n,i,r),n+=i,this.builder.pending===this.chunkSize)await this.flush()}}async flush(){let e=this.builder.take();if(!e)return;let t=e.size,r=this.offset,n=r+t-1;this.offset+=t;let i={"Content-Type":"application/octet-stream","Content-Range":`bytes ${r}-${n}/*`,"Content-Length":String(t)};if(this.token)i.Authorization=`Bearer ${this.token}`;let s={settled:!0},a;if(a=(async()=>{let o=performance.now(),c;for(let d=1;d<=3;d++){let l={settled:!1},u=zi(e.parts,t,l),h={method:"PATCH",headers:{...i,"User-Agent":He},body:u.body,signal:this.signal};if(u.duplex)h.duplex=u.duplex;let f;try{f=await fetch(this.url,h)}catch(b){if(!l.settled)s.settled=!1;if(c=b,this.signal?.aborted)throw b;if(d===3)throw b;await nt(250*d);continue}if(!l.settled)s.settled=!1;if(f.ok){te("upload",t),await f.arrayBuffer().catch(()=>{return}),this.uploadRequestMs+=performance.now()-o;return}let y=await f.text().catch(()=>"");if(c=new J(y||`Cache service responded with ${f.status} during upload chunk`,f.status),this.signal?.aborted)throw c;if(!rt(f.status)||d===3)throw c;await nt(250*d)}throw c instanceof Error?c:Error(String(c))})().then(()=>{this.builder.release(e,s.settled)},(o)=>{throw this.builder.release(e,!1),this.failure??=o,o}).finally(()=>{this.inflight.delete(a)}),a.catch(()=>{return}),this.inflight.add(a),this.inflight.size>=this.concurrency)await Promise.race(this.inflight)}async finish(){await this.flush();while(this.inflight.size>0){let t=(await Promise.allSettled([...this.inflight])).find((r)=>r.status==="rejected");if(t)throw t.reason}if(this.failure!==void 0)throw this.failure;m("uploadRequestMs",this.uploadRequestMs),m("uploadBytes",this.totalSize),m("httpRequests",de.requests),m("httpRetries",de.retries),m("http429",de.status429),m("http503",de.status503);for(let[e,t]of Object.entries(this.builder.stats()))m(e,t);return{size:this.totalSize}}}function qt(e){let t=xt();if(!t)throw Error("Cache Service Url not found, unable to restore cache.");return Wi(t,`_apis/artifactcache/${e}`)}var zr="application/json;api-version=6.0-preview.1",$i={version:"v1",async getCacheEntry(e,t,r,n,i){let s=[e,...t],a=Qe(r,n,i),o=`cache?keys=${encodeURIComponent(s.join(","))}&version=${a}`,c=await it(qt(o),{method:"GET"},{token:_e(),headers:{Accept:zr},attempts:2});if(c.status===204)return null;let d=c.body.archiveLocation;if(!d){let l=`Cache service responded with ${c.status}`;if(c.status===403&&c.text.includes("cache read denied:"))throw new J(c.text,c.status);throw Error(l)}return at(d),{cacheKey:c.body.cacheKey??"",archiveLocation:d,version:a}}};async function Ki(e,t,r,n,i){let s=Qe(t,r,n),a={key:e,version:s};if(i!==void 0)a.cacheSize=i;let o;try{o=await it(qt("caches"),{method:"POST",headers:{"Content-Type":"application/json",Accept:zr},body:JSON.stringify(a)},{token:_e(),attempts:2})}catch(c){if(c instanceof J&&c.message.includes(En))throw new Ce(`Unable to reserve cache with key ${e}. More details: ${c.message}`);if(c instanceof J&&c.statusCode===400)throw new se(c.message);if(c instanceof J&&c.statusCode!==void 0)throw new se(`Unable to reserve cache with key ${e}, another job may be creating this cache.`);throw c}if(!o.body.cacheId)throw new se(`Unable to reserve cache with key ${e}, another job may be creating this cache. More details: ${o.body.message??""}`);return{cacheId:o.body.cacheId,version:s}}async function Vi(e,t){let r=await it(qt(`caches/${e}`),{method:"POST",headers:{"Content-Type":"application/json",Accept:zr},body:JSON.stringify({size:t})},{token:_e(),attempts:2});if(r.status<200||r.status>=300)throw Error(`Cache service responded with ${r.status} during commit cache.`)}function Gi(e){return qt(`caches/${e}`)}le();ue();ye();function jo(e){let t=xt();if(!t)throw Error("Cache Service Url not found, unable to restore cache.");return new URL(`/twirp/${yn}/${e}`,t).href}async function Hr(e,t){return(await it(jo(e),{method:"POST",headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify(t)},{token:_e(),attempts:5,delayMs:3e3})).body}var Yi={version:"v2",async getCacheEntry(e,t,r,n,i){let s=Qe(r,n,i),a={key:e,version:s};if(t.length>0)a.restore_keys=t;let o;try{o=await Hr("GetCacheEntryDownloadURL",a)}catch(c){if(c instanceof J&&c.statusCode===403&&c.message.includes("cache read denied:"))throw c;throw c}if(!o.ok)return Z(`Cache not found for version ${s} of keys: ${[e,...t].join(", ")}`),null;if(!o.signed_download_url)throw Error("Cache not found.");return at(o.signed_download_url),{cacheKey:o.matched_key||e,archiveLocation:o.signed_download_url,version:s}}};async function qi(e,t,r,n){let i=Qe(t,r,n),s;try{s=await Hr("CreateCacheEntry",{key:e,version:i})}catch(a){let o=a.message??"";if(o.includes("cache write denied:"))throw new Ce(`Unable to reserve cache with key ${e}. More details: ${o}`);if(a instanceof J)throw new se(`Unable to reserve cache with key ${e}, another job may be creating this cache.`);throw new se(`Unable to reserve cache with key ${e}.`)}if(!s.ok){let a=s.message??"";if(a.startsWith("cache write denied:"))throw new Ce(`Unable to reserve cache with key ${e}. More details: ${a}`);if(a)ne(`Cache reservation failed: ${a}`);throw new se(`Unable to reserve cache with key ${e}, another job may be creating this cache.`)}if(!s.signed_upload_url)throw new se(`Unable to reserve cache with key ${e}.`);return at(s.signed_upload_url),{uploadUrl:s.signed_upload_url,version:i}}async function Ji(e,t,r){let n=await Hr("FinalizeCacheEntryUpload",{key:e,version:t,size_bytes:String(r)});if(!n.ok){if(n.message)throw new dt(n.message);throw Error(`Unable to finalize cache with key ${e}, another job may be finalizing this cache.`)}let i=parseInt(n.entry_id??"0",10);return Number.isFinite(i)?i:0}le();ue();oe();var kt=1048576,Zo=256*kt,Zi=32;function Xi(e){let t=e?/^bytes\s+(\d+)-(\d+)\/(\d+)$/.exec(e.trim()):null;if(!t)throw Error("Range response has a missing or malformed Content-Range header");let r=Number(t[1]),n=Number(t[2]),i=Number(t[3]);if(!Number.isSafeInteger(r)||!Number.isSafeInteger(n)||!Number.isSafeInteger(i))throw Error("Range response has a non-numeric Content-Range header");if(n<r||i<=n)throw Error(`Range response has an invalid Content-Range ${r}-${n}/${i}`);return{start:r,end:n,total:i}}function Qo(e,t,r,n){if(n>50)return Math.min(t,e+1);if(r>100&&r>n*2)return Math.max(2,e-1);return e}function ec(e){let t=Number(process.env.FAST_CACHE_RANGE_BLOCK_BYTES);if(Number.isInteger(t)&&t>=65536&&t<=128*kt)return t;return e>=8?8*kt:4*kt}function tc(e){if(e===void 0)return 1;let t=Number(e);return Number.isInteger(t)&&t>=1&&t<=Zi?t:1}function Qi(e=process.env,t=process.platform,r=typeof Bun<"u"){if(!r)return 1;let n=e.FAST_CACHE_DOWNLOAD_CONCURRENCY;if(n!==void 0)return tc(n);if(At(e,t))return 16;if(ln(e,t))return 8;if(un(e,t))return 8;return 1}function es(e){try{let t=new URL(e);return t.protocol==="https:"&&t.hostname.endsWith(".blob.core.windows.net")}catch{return!1}}function ji(e,t,r,n,i,s){let a={Range:`bytes=${t}-${r}`,"Accept-Encoding":"identity","User-Agent":He};if(n)a["If-Match"]=n;let o=setTimeout(()=>i.abort(),s);return fetch(e,{method:"GET",headers:a,redirect:"follow",signal:i.signal}).finally(()=>clearTimeout(o))}async function ts(e,t={}){let r=t.idleTimeoutMs??3e4,n=Math.min(Zi,Math.max(1,Math.floor(t.concurrency??1))),i=Math.max(1,Math.floor(t.blockBytes??ec(n))),s=(()=>{let M=Number(process.env.FAST_CACHE_RANGE_WINDOW_BYTES);if(Number.isInteger(M)&&M>=i&&M<=1024*kt)return M;return Math.min(Zo,Math.max(i,n*i))})(),a=new AbortController,o=()=>a.abort();t.signal?.throwIfAborted(),t.signal?.addEventListener("abort",o,{once:!0});let c=0,d=(M)=>{c+=M.byteLength,te("download",M.byteLength)},l=async()=>(t.signal?.removeEventListener("abort",o),a.abort(),Yt(e,{idleTimeoutMs:r,signal:t.signal})),u=await ji(e,0,i-1,void 0,a,r);if(u.status===200)return bt(e,u,a,{idleTimeoutMs:r,onChunk:d});if(u.status!==206)return l();let h;try{h=Xi(u.headers.get("content-range"))}catch(M){throw a.abort(),t.signal?.removeEventListener("abort",o),M}let f=h.total,y=Math.min(i,f)-1;if(h.start!==0||h.end!==y)throw a.abort(),t.signal?.removeEventListener("abort",o),Error(`Range response ${h.start}-${h.end} does not match 0-${y}/${f}`);let b=u.headers.get("content-length");if(b!==null&&Number(b)!==h.end-h.start+1)throw a.abort(),t.signal?.removeEventListener("abort",o),Error("Range response Content-Length does not match Content-Range");let w=u.headers.get("etag");if(!w||w.startsWith("W/"))return l();let p=Math.ceil(f/i),g=y+1,_=(()=>{let M=f-g;if(M<=0||p>=n)return i;let E=Math.ceil(M/n),k=65536;return Math.max(k,Math.min(i,Math.ceil(E/k)*k))})(),S=g>=f?0:Math.ceil((f-g)/_),R=Math.max(1,Math.min(n,S||1,Math.floor(s/_)||1)),x=new Map,L=1,W,K=!1,Y=(M)=>{if(W!==void 0||K)return;let E=M===1?g:g+(M-1)*_,k=Math.min(E+_,f)-1,v=k-E+1,F=(async()=>{let A=await ji(e,E,k,w,a,r);if(A.status===412)throw Error("ETag changed while downloading; range request rejected");if(A.status===200)throw Error("Server ignored the Range header on a subsequent request");if(A.status!==206)throw new J(`Range request failed with ${A.status}`,A.status);let U=Xi(A.headers.get("content-range"));if(U.start!==E||U.end!==k)throw Error(`Range response ${U.start}-${U.end} does not match requested ${E}-${k}`);if(U.total!==f)throw Error(`Range response total ${U.total} does not match ${f}`);if(A.headers.get("etag")!==w)throw Error("ETag changed while downloading");let C=A.headers.get("content-length");if(C!==null&&Number(C)!==v)throw Error("Range response Content-Length does not match Content-Range");let P=await bt(e,A,a,{idleTimeoutMs:r}),B=new Uint8Array(v),X=0,me=(Ae)=>{if(X+Ae.byteLength>v)throw Error(`Range ${M} exceeded the expected ${v} bytes`);B.set(Ae,X),X+=Ae.byteLength};if(P.first.byteLength>0)me(P.first);for await(let Ae of P.rest)me(Ae);if(X!==v)throw Error(`Range ${M} ended after ${X} of ${v} bytes`);return B})();F.catch((A)=>{if(W===void 0)W=A;a.abort()}),x.set(M,F)},z=(M)=>{while(W===void 0&&!K&&L<=S&&x.size<M)Y(L++)},V;try{V=await bt(e,u,a,{idleTimeoutMs:r,onChunk:d})}catch(M){throw a.abort(),t.signal?.removeEventListener("abort",o),W??M}let Q=h.end-h.start+1;if(V.first.byteLength>Q)throw a.abort(),t.signal?.removeEventListener("abort",o),Error(`Initial range exceeded the expected ${Q} bytes`);let T=process.env.FAST_CACHE_ADAPTIVE_DOWNLOAD!=="0",I=R;z(I-1);let ae=async function*(M,E,k){let v=0;for await(let F of M){if(v+=F.byteLength,v>E)throw Error(`${k} exceeded the expected ${E} bytes`);yield F}if(v!==E)throw Error(`${k} ended after ${v} of ${E} bytes`)},H={[Symbol.asyncIterator](){return async function*(){try{try{yield*ae(V.rest,Q-V.first.byteLength,"Initial range")}catch(E){throw W??E}z(I);let M=performance.now();for(let E=1;E<=S;E++){let k=x.get(E);if(!k)throw W??Error("Range request was not started");let v=performance.now(),F;try{F=await k}catch(C){throw W??C}let A=performance.now()-v,U=v-M;if(T)I=Qo(I,R,U,A);x.delete(E),z(I),d(F),M=performance.now(),yield F}}finally{if(m("downloadWindowFinal",I),K=!0,t.signal?.removeEventListener("abort",o),x.size)a.abort(),await Promise.allSettled(x.values()),x.clear()}}()}};return{status:206,contentLength:f,first:V.first,rest:H,bytesRead:()=>c,url:e,concurrency:R}}import{spawn as nc}from"node:child_process";import{lstatSync as ic,statSync as sc}from"node:fs";import*as Jt from"node:path";var rs=`#!/usr/bin/env python3
 """WILLNEED inode-table advisor for the root ext4 filesystem (Linux, root).
 
 Inode numbers arrive on stdin.  The root block device is only ever given
@@ -466,7 +2327,7 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
-`;var go=8,yo=4096,wo=117440512,bo=750,vo={PATH:"/usr/sbin:/usr/bin:/sbin:/bin",LC_ALL:"C"},Eo=(e,t,r)=>ho(e,t,r);function So(e){let t=e.trim();if(!/^\d+$/.test(t))return 0;let r=Number(t);return Number.isSafeInteger(r)&&r<=wo?r:0}function jn(e,t={}){let r=t.env??process.env;if(r.FAST_CACHE_INODE_PREFETCH==="0"||r.GITHUB_ACTIONS!=="true"||r.RUNNER_ENVIRONMENT!=="github-hosted"||(t.platform??process.platform)!=="linux"||(t.arch??process.arch)!=="x64"||!(t.bun??typeof Bun<"u"))return;let n=new Set;for(let C of e){if(n.size>=go)break;n.add(At.resolve(C))}if(n.size===0)return;let i,s,o,a,c,d="",l=0,u=!1,h=!1,f=t.rootDev,g=(C,E=!1)=>{if(h)return;if(h=!0,c!==void 0)clearTimeout(c);if(E){try{i?.kill("SIGTERM")}catch{}try{i?.unref?.()}catch{}i?.stdin?.destroy(),i?.stdout?.destroy()}o?.(C)},w=()=>{if(i)return;let C;try{C=(t.spawn??Eo)("/usr/bin/sudo",["-n","--","/usr/bin/python3","-I","-S","-c",Kn],{cwd:"/",env:vo,shell:!1,stdio:["pipe","pipe","ignore"]})}catch{h=!0,s=Promise.resolve(0);return}i=C,s=new Promise((E)=>{o=E}),C.on("error",()=>g(0)),C.on("close",(E)=>g(E===0?So(d):0)),C.stdin?.on("error",()=>g(0,!0)),C.stdin?.on("drain",()=>{u=!1}),C.stdout?.on("error",()=>g(0,!0)),C.stdout?.on("data",(E)=>{if(d.length<32)d+=String(E)})};return{created:(C)=>{if(a||h||u||l>=yo)return;let E=C;if(!n.has(E)&&!n.has(At.dirname(E)))return;let _;try{_=mo(E),f??=po("/").dev}catch{return}if(_.isSymbolicLink()||!_.isDirectory())return;if(_.dev!==f||!Number.isSafeInteger(_.ino)||_.ino<=0)return;if(w(),!i?.stdin)return;try{u=!i.stdin.write(`${_.ino}
-`),l++}catch{g(0,!0)}},stop:()=>{if(a)return a;if(!i||!s)return a=Promise.resolve(0);try{i.stdin?.end()}catch{g(0,!0)}if(!h)c=setTimeout(()=>g(0,!0),t.timeoutMs??bo);return a=s}}}function To(){return le.resolve(le.dirname(Ao(import.meta.url)),"../..")}async function Ro(e,t,r,n,i){let s=[n,"4","batch"];if(r==="zstd")s.push("--zstd");for(let d of i)s.push("--allow",d);let o=ko(e,s,{stdio:["pipe","inherit","inherit"]}),a=new Promise((d,l)=>{o.on("error",l),o.on("exit",(u)=>d(u??1))}),c=(d)=>{if(!o.stdin.write(d,()=>Ze(d)))return new Promise((l)=>o.stdin.once("drain",()=>l()));return};try{await c(t.first);for await(let l of t.rest)await c(l);o.stdin.end();let d=await a;if(d!==0)throw Error(`native extractor exited with ${d}`)}catch(d){throw o.kill("SIGTERM"),d}}function Ze(e){e.release?.()}function _o(e){if(!e||e.length===0)throw new j("Path Validation Error: At least one directory or file path is required")}function Bo(e){if(e.length>512)throw new j(`Key Validation Error: ${e} cannot be larger than 512 characters.`);if(!/^[^,]*$/.test(e))throw new j(`Key Validation Error: ${e} cannot contain commas.`)}function Yn(e,t){let r=le.resolve(t),n=e.filter((i)=>!/[*?[]/.test(i));return Yt(n,r).filter((i)=>i!==r&&i!==le.parse(i).root)}function Po(e,t,r=process.env,n=process.platform){if(n!=="linux")return[];let i=r.FAST_CACHE_NOATIME;if(!(i==="1"||i===void 0&&st(r,n)))return[];return Yn(e,t)}var Lo=16777216,Mo=67108864,Io=100;function No(e){return e.bun&&e.platform==="linux"&&e.arch==="x64"&&e.concurrency===8&&e.contentLength!==void 0&&e.contentLength>=Lo&&e.contentLength<=Mo&&e.format==="zstd"&&e.framed&&e.connectMs<=Io}function Fo(e,t){let r={connectStart:t,waitMs:0,lastByteAt:performance.now()};return{rest:{[Symbol.asyncIterator](){let i=e[Symbol.asyncIterator]();return{async next(){let s=performance.now();try{let o=await i.next();if(o.done)r.eofAt=performance.now();else r.lastByteAt=performance.now();return o}finally{r.waitMs+=performance.now()-s}},async return(s){if(i.return)return i.return(s);return{value:void 0,done:!0}},async throw(s){if(i.throw)return i.throw(s);throw s}}}},timing:r}}function cr(e){if(v("bodyWaitMs",e.waitMs),e.lastByteAt!==void 0)v("bodyLastMs",e.lastByteAt-e.connectStart);if(e.eofAt!==void 0)v("finishAfterBodyMs",performance.now()-e.eofAt)}async function Oo(e,t){let r=performance.now(),n=0,i=e.first.byteLength;if(e.first.byteLength>0){let a=performance.now();await t.write(e.first),n+=performance.now()-a,Ze(e.first)}for await(let a of e.rest){i+=a.byteLength;let c=performance.now();await t.write(a),n+=performance.now()-c,Ze(a)}if(e.contentLength!==void 0&&i!==e.contentLength)throw Error(`Incomplete download. Expected ${e.contentLength} bytes, got ${i}`);let o=performance.now()-r;return V("decompressed",i),{downloadMs:o,extractMs:n}}async function Do(e,t,r,n,i=!1){let s=ot(t,i);if(!s)return{...await Oo(e,r),decompressMs:0};let o=performance.now(),a=0,c=0,d=0,l=e.first.byteLength,u=(async()=>{for await(let f of s){d+=f.byteLength,V("decompressed",f.byteLength);let g=performance.now();await r.write(f),c+=performance.now()-g}})();u.catch((f)=>s.destroy(f));try{let f=e.first;if(f.byteLength>0){let g=performance.now(),w=f.release;if(!(w?s.write(f,w):s.write(f)))await _e(s);a+=performance.now()-g}for await(let g of e.rest){n?.throwIfAborted(),l+=g.byteLength;let w=performance.now(),m=g.release;if(!(m?s.write(g,m):s.write(g)))await _e(s);a+=performance.now()-w}if(s.end(),await u,e.contentLength!==void 0&&l!==e.contentLength)throw Error(`Incomplete download. Expected ${e.contentLength} bytes, got ${l}`)}catch(f){throw s.destroy(f),await u.catch(()=>{return}),f}let h=performance.now()-o;return v("decompressedBytes",d),{downloadMs:h,extractMs:c,decompressMs:a}}function dr(e){let t=e;if(t.name==="HttpError"&&typeof t.statusCode==="number"&&t.statusCode>=500)Ve(`Failed to restore: ${t.message}`);else K(`Failed to restore: ${t.message??String(e)}`)}async function Xn(e,t,r=[],n={},i=!1){_o(e);let s=Re();if(!Pr(s)){D(`Cache restore skipped: the effective cache-mode '${s}' does not permit reads.`),H(`Skipped restore for paths [${e.join(", ")}] with primary key '${t}'.`);return}let o=[t,...r];if(o.length>10)throw new j("Key Validation Error: Keys are limited to a maximum of 10.");for(let S of o)Bo(S);let a=Te();H(`Cache service version: ${a}`);let c=St(),d=a==="v2"?Un:Nn,l;X("restore.lookup");try{l=await d.getCacheEntry(t,r,e,c,i)}catch(S){let C=S.message??"";if(C.includes(Dr)){dr(new It(C));return}dr(S);return}finally{Z("restore.lookup")}if(!l){H(`Cache not found for version of keys: ${o.join(", ")}`);return}if(a==="v2")if(l.cacheKey!==t)D(`Cache hit for restore-key: ${l.cacheKey}`);else D(`Cache hit for: ${l.cacheKey}`);if(n.lookupOnly)return D("Lookup only - skipping download"),l.cacheKey;let u=Ie(),h=Yt(e,u),f=Po(e,u),g=jn(Yn(e,u)),w=new Jt({destination:u,allowedRoots:h,noatimeRoots:f,onDirectoryCreated:g?.created,concurrency:parseInt(process.env.FAST_CACHE_EXTRACT_CONCURRENCY??"64",10),maxBufferedBytes:parseInt(process.env.FAST_CACHE_MAX_BUFFERED_BYTES??String(134217728),10),onWarning:(S)=>H(S)}),m;try{let S=performance.now();X("restore.connect");let C=parseInt(process.env.FAST_CACHE_SOCKET_TIMEOUT_MS??"30000",10),E=Gn();m=E>1&&Jn(l.archiveLocation)?await qn(l.archiveLocation,{concurrency:E,idleTimeoutMs:C}):await Ct(l.archiveLocation,{idleTimeoutMs:C}),Z("restore.connect");let x=performance.now()-S;v("downloadMode",m.concurrency!==void 0?"ranges":"single"),v("downloadConcurrency",m.concurrency??1);let p=Je()?Fo(m.rest,S):void 0,b=p?{...m,rest:p.rest}:m;if(v("downloadBytes",m.contentLength??0),m.contentLength!==void 0)D(`Cache Size: ~${Math.round(m.contentLength/1048576)} MB (${m.contentLength} B)`);if(m.first.byteLength===0)throw Error("Downloaded cache archive is empty");if(process.env.FAST_CACHE_DOWNLOAD_ONLY==="1"){let te=process.env.FAST_CACHE_DOWNLOAD_HASH==="1"?Co("sha256"):void 0,re=m.first.byteLength;te?.update(m.first),Ze(m.first);for await(let P of m.rest)re+=P.byteLength,te?.update(P),Ze(P);if(m.contentLength!==void 0&&re!==m.contentLength)throw Error(`Incomplete download. Expected ${m.contentLength} bytes, got ${re}`);if(v("downloadOnlyBytes",re),D(`Downloaded ${re} bytes (download only)`),te)D(`Download sha256: ${te.digest("hex")}`);return l.cacheKey}let y=$r(m.first),k=Tn(m.first),M=process.env.FAST_CACHE_NATIVE_STREAM_BIN??le.join(To(),"bin",`${process.platform}-${process.arch}`,"fast-cache-stream");if(process.env.FAST_CACHE_NATIVE_STREAM!=="0"&&process.platform==="linux"&&y!=="gzip"&&xo(M)){if(X("restore.extract"),await Ro(M,b,y,u,h),p)cr(p.timing);return Z("restore.extract",{meta:{format:y,native:!0}}),D("Cache restored successfully (native streaming engine)"),l.cacheKey}if(k)w.setFastTar(!0);w.setArchiveBytes(m.contentLength);let N=k&&(typeof Bun>"u"||process.platform==="darwin"),R=!N&&No({bun:typeof Bun<"u",platform:process.platform,arch:process.arch,concurrency:m.concurrency,contentLength:m.contentLength,format:y,framed:k,connectMs:x});if(v("pipelinedZstd",R),N){X("restore.extract"),await Bn(b.first,b.rest,w);let O=await w.finish();if(p)cr(p.timing);return Z("restore.extract",{meta:{format:y,framed:!0}}),v("entries",O.entries),v("files",O.files),v("directories",O.directories),v("symlinks",O.symlinks),v("hardlinks",O.hardlinks),v("peakExtractBuffer",O.maxBufferedBytes),v("inlineNativeFiles",O.inlineNativeFiles),v("noatimeRoots",O.noatimeRoots),D("Cache restored successfully"),l.cacheKey}X("restore.extract");let B=await Do(b,y,w,void 0,R),I=await w.finish();if(p)cr(p.timing);if(Z("restore.extract",{meta:{format:y,downloadMs:B.downloadMs,decompressMs:B.decompressMs,extractorMs:B.extractMs}}),v("entries",I.entries),v("files",I.files),v("directories",I.directories),v("symlinks",I.symlinks),v("hardlinks",I.hardlinks),v("peakExtractBuffer",I.maxBufferedBytes),k)v("inlineNativeFiles",I.inlineNativeFiles);if(v("noatimeRoots",I.noatimeRoots),v("openFileHandles",w.openFileHandles),w.openFileHandles>0)K(`${w.openFileHandles} file handle(s) were left open`);return D("Cache restored successfully"),l.cacheKey}catch(S){await w.finish().catch(()=>{return}),dr(S);return}finally{if(g){let S=await g.stop().catch(()=>0);if(v("inodePrefetchBytes",S),!S)H("No inode table prefetch advice was issued")}}}ce();ne();ie();oe();Et();Be();var Ce=1048576;function Uo(e){if(!e||e.length===0)throw new j("Path Validation Error: At least one directory or file path is required")}function zo(e){if(e.length>512)throw new j(`Key Validation Error: ${e} cannot be larger than 512 characters.`);if(!/^[^,]*$/.test(e))throw new j(`Key Validation Error: ${e} cannot contain commas.`)}function $o(e){let t=Number(process.env.CACHE_UPLOAD_CHUNK_SIZE),r=e;if(Number.isFinite(t)&&t>0)r=Math.min(128*Ce,t*Ce);return Math.max(1,r??32*Ce)}function Zn(){let e=Number(process.env.CACHE_UPLOAD_CONCURRENCY);if(Number.isFinite(e)&&e>0)return Math.min(32,Math.floor(e));return 6}async function ei(e,t,r={},n=!1){Uo(e),zo(t);let i=Re();if(!Lr(i))return D(`Cache save skipped: the effective cache-mode '${i}' does not permit writes.`),H(`Skipped save for paths [${e.join(", ")}] with key '${t}'.`),-1;let s=Te();H(`Cache service version: ${s}`);let o=St(),a=Ie(),c=await mn(e,a);if(H("Cache Paths:"),H(JSON.stringify(c.names)),c.roots.length===0)throw Error("Path Validation Error: Path(s) specified in the action for caching do(es) not exist, hence no cache is being saved.");let d=performance.now(),l=-1,u={entries:0,files:0,directories:0,symlinks:0,hardlinks:0,uncompressedBytes:0};if(s==="v2"){X("save.reserve");let h=zn(t,e,o,n),f=h.then((m)=>(Z("save.reserve"),new ir(m.uploadUrl,{blockSize:parseInt(process.env.FAST_CACHE_UPLOAD_BLOCK_SIZE??String(32*Ce),10),concurrency:Zn()}))),g=await Qn(c.roots,a,o,f,(m)=>{u=m}),w=await h;X("save.finalize"),l=await $n(t,w.version,g.size),Z("save.finalize"),D(`Cache Size: ~${Math.round(g.size/Ce)} MB (${g.size} B)`)}else{X("save.reserve");let h=await Fn(t,e,o,n);Z("save.reserve");let f=new sr(Dn(h.cacheId),{token:me(),uploadChunkSize:$o(r.uploadChunkSize),concurrency:Zn()}),g=await Qn(c.roots,a,o,f,(w)=>{u=w});X("save.commit"),await On(h.cacheId,g.size),Z("save.commit"),D(`Cache Size: ~${Math.round(g.size/Ce)} MB (${g.size} B)`),D("Cache saved successfully"),l=h.cacheId}return v("cacheId",l),v("compression",o),v("tarEntries",u.entries),v("tarFiles",u.files),v("tarSymlinks",u.symlinks),v("tarHardlinks",u.hardlinks),v("saveWallMs",performance.now()-d),l}async function Qn(e,t,r,n,i){let s={workspace:t,roots:e,onEntry:Pt()?(()=>{let l=0;return()=>{if(++l%1e4===0)H(`Packing ${l} entries so far`)}})():void 0,onFileBytes:(l)=>V("archive.read",l),onStats:i},o;if(n instanceof Promise)n.catch(()=>{return});let a=Rn(s,r),c;if(a)c=a;else o=await n,c=Ee(Sn(s),r,(l)=>V("archive.uncompressed",l),Vr);X("save.upload");let d=0;try{for await(let l of c){if(o??=await n,d+=l.byteLength,d>Ir)throw Error(`Cache size of ~${Math.round(d/Ce)} MB (${d} B) is over the 10GB limit, not saving cache.`);await o.write(l)}return await(o??await n).finish()}finally{if(Z("save.upload",{bytes:d}),d>0)v("uploadedBytes",d)}}ie();var ni="path",ii="key",Ho="restore-keys",Wo="upload-chunk-size",si="enableCrossOsArchive",Vo="fail-on-cache-miss",Go="lookup-only",ti="cache-hit",Jo="cache-primary-key",qo="cache-matched-key",fr="CACHE_KEY",ur="CACHE_RESULT",Ko="GITHUB_REF";class Rt{saveState(e,t){kr(e,t)}getState(e){return Cr(e)}}class _t{saveState(e,t){if(e===fr)He(Jo,t);else if(e===ur&&t)He(qo,t)}getState(){return""}}function lr(e,t){let r=[];for(let n of Ae(e,t).split(`
-`)){let i=n.startsWith("!")?"!"+n.slice(1).trim():n.trim();if(i)r.push(i)}return r}function Tt(e){return Ae(e).toLowerCase()==="true"}function oi(e,t){return t.localeCompare(e,void 0,{sensitivity:"accent"})===0}function ai(){if(process.env[Ko])return!0;return K("Caching requires a branch or tag ref."),!1}function jo(e){let r=e?.message??String(e);if(e instanceof pe)K(`Failed to save cache: ${r}`);else if(e instanceof Y)D(`Cache save was not reserved: ${r}`);else if(e instanceof qe)K(`Failed to finalize cache: ${r}`);else if(e instanceof U&&(e.statusCode??0)>=500)Ve(`Failed to save cache: ${r}`);else K(`Failed to save cache: ${r}`)}var ri=(e)=>{K(`Uncaught exception during cache save: ${e?.message??String(e)}`)};function Yo(){if(!process.listeners("uncaughtException").includes(ri))process.on("uncaughtException",ri)}async function hr(e,t=!1,r={}){try{return await Xo(e,r)}catch(n){if(et(n instanceof Error?n:String(n)),t)process.exit(1)}}async function Xo(e,t){let r=t.isCacheFeatureAvailable??Mt,n=t.restoreCache??Xn;if(!await r()){K("Cache service is not available. Skipping restore."),He(ti,"false");return}if(!ai())return;let i=Ae(ii,{required:!0});e.saveState(fr,i);let s=lr(ni,{required:!0}),o=lr(Ho),a=Tt(Go),c=Tt(Vo),d=Tt(si),l=await n(s,i,o,{lookupOnly:a},d);if(!l){if(c)throw Error(`No cache entry was found for key: ${i}`);else D(`Cache not found for key: ${i}`);return}e.saveState(ur,l);let u=oi(i,l);return He(ti,u?"true":"false"),D(u?`Cache hit for: ${l}`:`Cache hit for restore-key: ${l}`),l}async function mr(e,t={}){Yo();try{return await Zo(e,t)}catch(r){return jo(r),-1}}async function Zo(e,t){let r=t.isCacheFeatureAvailable??Mt,n=t.saveCache??ei;if(!await r()){K("Cache service is not available. Skipping save.");return}if(!ai())return;let i=e.getState(fr)||Ae(ii);if(!i){D("No cache key was found. Skipping save.");return}let s=e.getState(ur);if(s&&oi(i,s)){D(`Cache hit occurred on the primary key ${i}. Not saving cache.`);return}let o=lr(ni,{required:!0}),a=Tt(si),c=Sr(Wo),d=await n(o,i,{uploadChunkSize:c},a);if(d!==-1)D(`Cache saved successfully (id ${d}).`);return d}async function ci(e){Rr();try{switch(e){case"restore":await hr(new Rt,!1);break;case"restore-only":await hr(new _t,!1);break;case"save":await mr(new Rt);break;case"save-only":await mr(new _t);break;default:et(`Unknown cache action mode: ${e}`)}}finally{_r()}return xr()?1:0}function di(e=process.argv){let t=e[2]??process.env.FAST_CACHE_MODE??"restore";if(t==="restore"||t==="save"||t==="restore-only"||t==="save-only")return t;throw Error(`Unknown cache action mode: ${t}`)}var ta=process.env.FAST_CACHE_STARTUP_TRACE==="1",pr=(e)=>{if(ta)process.stderr.write(`[startup] cli ${e} t=${process.uptime().toFixed(3)}s
-`)};pr("entry");async function ra(){let e=process.argv.indexOf("--write-fragment");if(e>=0){let n=process.argv[e+1],i=process.argv[e+2],s=process.argv.slice(e+3);await Promise.resolve().then(() => fi());await li(n,i,s);return}let t=process.argv[1];process.env.FAST_CACHE_FRAGMENT_SCRIPT=t&&/\.[cm]?[jt]s$/.test(t)?t:"",process.env.FAST_CACHE_FRAGMENT_READY="1",pr("before runMain");let r=await ci(di());pr("after runMain"),process.exit(r)}ra().catch((e)=>{console.error(e),process.exit(1)});
+`;var ac=8,oc=4096,cc=117440512,dc=750,lc={PATH:"/usr/sbin:/usr/bin:/sbin:/bin",LC_ALL:"C"},uc=(e,t,r)=>nc(e,t,r);function fc(e){let t=e.trim();if(!/^\d+$/.test(t))return 0;let r=Number(t);return Number.isSafeInteger(r)&&r<=cc?r:0}function ns(e,t={}){let r=t.env??process.env;if(r.FAST_CACHE_INODE_PREFETCH==="0"||r.GITHUB_ACTIONS!=="true"||r.RUNNER_ENVIRONMENT!=="github-hosted"||(t.platform??process.platform)!=="linux"||(t.arch??process.arch)!=="x64"||!(t.bun??typeof Bun<"u"))return;let n=new Set;for(let g of e){if(n.size>=ac)break;n.add(Jt.resolve(g))}if(n.size===0)return;let i,s,a,o,c,d="",l=0,u=!1,h=!1,f=t.rootDev,y=(g,_=!1)=>{if(h)return;if(h=!0,c!==void 0)clearTimeout(c);if(_){try{i?.kill("SIGTERM")}catch{}try{i?.unref?.()}catch{}i?.stdin?.destroy(),i?.stdout?.destroy()}a?.(g)},b=()=>{if(i)return;let g;try{g=(t.spawn??uc)("/usr/bin/sudo",["-n","--","/usr/bin/python3","-I","-S","-c",rs],{cwd:"/",env:lc,shell:!1,stdio:["pipe","pipe","ignore"]})}catch{h=!0,s=Promise.resolve(0);return}i=g,s=new Promise((_)=>{a=_}),g.on("error",()=>y(0)),g.on("close",(_)=>y(_===0?fc(d):0)),g.stdin?.on("error",()=>y(0,!0)),g.stdin?.on("drain",()=>{u=!1}),g.stdout?.on("error",()=>y(0,!0)),g.stdout?.on("data",(_)=>{if(d.length<32)d+=String(_)})};return{created:(g)=>{if(o||h||u||l>=oc)return;let _=g;if(!n.has(_)&&!n.has(Jt.dirname(_)))return;let S;try{S=ic(_),f??=sc("/").dev}catch{return}if(S.isSymbolicLink()||!S.isDirectory())return;if(S.dev!==f||!Number.isSafeInteger(S.ino)||S.ino<=0)return;if(b(),!i?.stdin)return;try{u=!i.stdin.write(`${S.ino}
+`),l++}catch{y(0,!0)}},stop:()=>{if(o)return o;if(!i||!s)return o=Promise.resolve(0);try{i.stdin?.end()}catch{y(0,!0)}if(!h)c=setTimeout(()=>y(0,!0),t.timeoutMs??dc);return o=s}}}function Kr(e){e.release?.()}function hc(e){if(!e||e.length===0)throw new ie("Path Validation Error: At least one directory or file path is required")}function mc(e){if(e.length>512)throw new ie(`Key Validation Error: ${e} cannot be larger than 512 characters.`);if(!/^[^,]*$/.test(e))throw new ie(`Key Validation Error: ${e} cannot contain commas.`)}function ss(e,t){let r=Xt.resolve(t),n=e.filter((i)=>!/[*?[]/.test(i));return _r(n,r).filter((i)=>i!==r&&i!==Xt.parse(i).root)}function pc(e,t,r=process.env,n=process.platform){if(n!=="linux")return[];let i=r.FAST_CACHE_NOATIME;if(!(i==="1"||i===void 0&&At(r,n)))return[];return ss(e,t)}var gc=16777216,yc=67108864,wc=100;function bc(e){return e.bun&&e.platform==="linux"&&e.arch==="x64"&&e.concurrency===8&&e.contentLength!==void 0&&e.contentLength>=gc&&e.contentLength<=yc&&e.format==="zstd"&&e.framed&&e.connectMs<=wc}function kc(e,t){let r={connectStart:t,waitMs:0,lastByteAt:performance.now()};return{rest:{[Symbol.asyncIterator](){let i=e[Symbol.asyncIterator]();return{async next(){let s=performance.now();try{let a=await i.next();if(a.done)r.eofAt=performance.now();else r.lastByteAt=performance.now();return a}finally{r.waitMs+=performance.now()-s}},async return(s){if(i.return)return i.return(s);return{value:void 0,done:!0}},async throw(s){if(i.throw)return i.throw(s);throw s}}}},timing:r}}function Ec(e){let t=$t.byteLength,r=e.contentLength===void 0?void 0:e.contentLength-t;if(e.first.byteLength>=t)return{...e,first:e.first.subarray(t),contentLength:r};let n=t-e.first.byteLength,i={[Symbol.asyncIterator](){return async function*(){for await(let s of e.rest){if(n>0){if(s.byteLength<=n){n-=s.byteLength,Kr(s);continue}let a=s.release,o=s.subarray(n);if(a)o.release=a;n=0,yield o;continue}yield s}}()}};return{...e,first:new Uint8Array(0),rest:i,contentLength:r}}function is(e){if(m("bodyWaitMs",e.waitMs),e.lastByteAt!==void 0)m("bodyLastMs",e.lastByteAt-e.connectStart);if(e.eofAt!==void 0)m("finishAfterBodyMs",performance.now()-e.eofAt)}async function vc(e,t){let r=performance.now(),n=0,i=e.first.byteLength;if(e.first.byteLength>0){let o=performance.now();await t.write(e.first),n+=performance.now()-o,Kr(e.first)}for await(let o of e.rest){i+=o.byteLength;let c=performance.now();await t.write(o),n+=performance.now()-c,Kr(o)}if(e.contentLength!==void 0&&i!==e.contentLength)throw Error(`Incomplete download. Expected ${e.contentLength} bytes, got ${i}`);let a=performance.now()-r;return te("decompressed",i),{downloadMs:a,extractMs:n}}async function Sc(e,t,r,n,i=!1){let s=Tt(t,i);if(!s)return{...await vc(e,r),decompressMs:0};let a=performance.now(),o=0,c=0,d=0,l=e.first.byteLength,u=(async()=>{for await(let f of s){d+=f.byteLength,te("decompressed",f.byteLength);let y=performance.now();await r.write(f),c+=performance.now()-y}})();u.catch((f)=>s.destroy(f));try{let f=e.first;if(f.byteLength>0){let y=performance.now(),b=f.release;if(!(b?s.write(f,b):s.write(f)))await $e(s);o+=performance.now()-y}for await(let y of e.rest){n?.throwIfAborted(),l+=y.byteLength;let b=performance.now(),w=y.release;if(!(w?s.write(y,w):s.write(y)))await $e(s);o+=performance.now()-b}if(s.end(),await u,e.contentLength!==void 0&&l!==e.contentLength)throw Error(`Incomplete download. Expected ${e.contentLength} bytes, got ${l}`)}catch(f){throw s.destroy(f),await u.catch(()=>{return}),f}let h=performance.now()-a;return m("decompressedBytes",d),{downloadMs:h,extractMs:c,decompressMs:o}}function $r(e){let t=e;if(t.name==="HttpError"&&typeof t.statusCode==="number"&&t.statusCode>=500)ot(`Failed to restore: ${t.message}`);else ne(`Failed to restore: ${t.message??String(e)}`)}async function as(e,t,r=[],n={},i=!1){hc(e);let s=ze();if(!hn(s)){j(`Cache restore skipped: the effective cache-mode '${s}' does not permit reads.`),Z(`Skipped restore for paths [${e.join(", ")}] with primary key '${t}'.`);return}let a=[t,...r];if(a.length>10)throw new ie("Key Validation Error: Keys are limited to a maximum of 10.");for(let g of a)mc(g);let o=We();Z(`Cache service version: ${o}`);let c=Kt(),d=o==="v2"?Yi:$i,l;re("restore.lookup");try{l=await d.getCacheEntry(t,r,e,c,i)}catch(g){let _=g.message??"";if(_.includes(kn)){$r(new ir(_));return}$r(g);return}finally{ee("restore.lookup")}if(!l){Z(`Cache not found for version of keys: ${a.join(", ")}`);return}if(o==="v2")if(l.cacheKey!==t)j(`Cache hit for restore-key: ${l.cacheKey}`);else j(`Cache hit for: ${l.cacheKey}`);if(n.lookupOnly)return j("Lookup only - skipping download"),l.cacheKey;let u=Je(),h=_r(e,u),f=pc(e,u),y=16777216,b,w=new kr({destination:u,allowedRoots:h,noatimeRoots:f,onDirectoryCreated:(g)=>b?.created(g),concurrency:parseInt(process.env.FAST_CACHE_EXTRACT_CONCURRENCY??"64",10),maxBufferedBytes:parseInt(process.env.FAST_CACHE_MAX_BUFFERED_BYTES??String(134217728),10),onWarning:(g)=>Z(g)}),p;try{let g=performance.now();re("restore.connect");let _=parseInt(process.env.FAST_CACHE_SOCKET_TIMEOUT_MS??"30000",10),S=Qi();p=S>1&&es(l.archiveLocation)?await ts(l.archiveLocation,{concurrency:S,idleTimeoutMs:_}):await Yt(l.archiveLocation,{idleTimeoutMs:_}),ee("restore.connect");let x=performance.now()-g;m("downloadMode",p.concurrency!==void 0?"ranges":"single"),m("downloadConcurrency",p.concurrency??1);let L=ve()?kc(p.rest,g):void 0,W=L?{...p,rest:L.rest}:p;if(m("downloadBytes",p.contentLength??0),p.contentLength!==void 0)j(`Cache Size: ~${Math.round(p.contentLength/1048576)} MB (${p.contentLength} B)`);if(p.first.byteLength===0)throw Error("Downloaded cache archive is empty");if(process.env.FAST_CACHE_INODE_PREFETCH==="1"||p.contentLength===void 0||p.contentLength>=y)b=ns(ss(e,u));let Y=Cn(p.first),z=Mr(p.first),V=Si(p.first),Q=V&&!z?Ec(W):W;if(V&&process.env.FAST_CACHE_FAST_TAR!=="0")w.setFastTar(!0);w.setArchiveBytes(p.contentLength);let T=z&&typeof Bun>"u",I=!T&&bc({bun:typeof Bun<"u",platform:process.platform,arch:process.arch,concurrency:p.concurrency,contentLength:p.contentLength,format:Y,framed:z,connectMs:x});if(m("pipelinedZstd",I),T){re("restore.extract"),await xi(W.first,W.rest,w);let M=await w.finish();if(L)is(L.timing);return ee("restore.extract",{meta:{format:Y,framed:!0}}),m("entries",M.entries),m("files",M.files),m("directories",M.directories),m("symlinks",M.symlinks),m("hardlinks",M.hardlinks),m("peakExtractBuffer",M.maxBufferedBytes),m("inlineNativeFiles",M.inlineNativeFiles),m("noatimeRoots",M.noatimeRoots),j("Cache restored successfully"),l.cacheKey}re("restore.extract");let ae=await Sc(Q,Y,w,void 0,I),H=await w.finish();if(L)is(L.timing);if(ee("restore.extract",{meta:{format:Y,downloadMs:ae.downloadMs,decompressMs:ae.decompressMs,extractorMs:ae.extractMs}}),m("entries",H.entries),m("files",H.files),m("directories",H.directories),m("symlinks",H.symlinks),m("hardlinks",H.hardlinks),m("peakExtractBuffer",H.maxBufferedBytes),z)m("inlineNativeFiles",H.inlineNativeFiles);if(m("noatimeRoots",H.noatimeRoots),m("openFileHandles",w.openFileHandles),w.openFileHandles>0)ne(`${w.openFileHandles} file handle(s) were left open`);return j("Cache restored successfully"),l.cacheKey}catch(g){await w.finish().catch(()=>{return}),$r(g);return}finally{if(b){let g=await b.stop().catch(()=>0);if(m("inodePrefetchBytes",g),!g)Z("No inode table prefetch advice was issued")}}}ye();le();ue();oe();zt();Ke();var ke=1048576;function _c(e){if(!e||e.length===0)throw new ie("Path Validation Error: At least one directory or file path is required")}function Cc(e){if(e.length>512)throw new ie(`Key Validation Error: ${e} cannot be larger than 512 characters.`);if(!/^[^,]*$/.test(e))throw new ie(`Key Validation Error: ${e} cannot contain commas.`)}function xc(e){let t=Number(process.env.CACHE_UPLOAD_CHUNK_SIZE),r=e;if(Number.isFinite(t)&&t>0)r=Math.min(128*ke,t*ke);return Math.max(1,r??32*ke)}function os(){let e=Number(process.env.CACHE_UPLOAD_CONCURRENCY);if(Number.isFinite(e)&&e>0)return Math.min(32,Math.floor(e));return 8}async function ds(e,t,r={},n=!1){try{return await Ac(e,t,r,n)}finally{Pi()}}async function Ac(e,t,r,n){re("save.setup"),_c(e),Cc(t);let i=ze();if(!mn(i))return j(`Cache save skipped: the effective cache-mode '${i}' does not permit writes.`),Z(`Skipped save for paths [${e.join(", ")}] with key '${t}'.`),-1;let s=We();Z(`Cache service version: ${s}`);let a=Kt(),o=Je();ee("save.setup"),re("save.resolve");let c=await ei(e,o);if(ee("save.resolve"),Z("Cache Paths:"),Z(JSON.stringify(c.names)),c.roots.length===0)throw Error("Path Validation Error: Path(s) specified in the action for caching do(es) not exist, hence no cache is being saved.");let d=performance.now(),l=-1,u={entries:0,files:0,directories:0,symlinks:0,hardlinks:0,uncompressedBytes:0};if(s==="v2"){let h=parseInt(process.env.FAST_CACHE_UPLOAD_BLOCK_SIZE??String(4*ke),10),f=Math.max(4*ke,Number.isFinite(h)?h:4*ke),y=!1;try{y=wi(c.roots,Math.floor(f*.9))}catch{y=!1}if(m("uploadPreconnectEligible",y),y)Mi();re("save.reserve");let b=qi(t,e,a,n),w=b.then((_)=>(ee("save.reserve"),new Ur(_.uploadUrl,{blockSize:f,concurrency:os(),startedAt:d}))),p=await cs(c.roots,o,a,w,(_)=>{u=_}),g=await b;re("save.finalize"),l=await Ji(t,g.version,p.size),ee("save.finalize"),j(`Cache Size: ~${Math.round(p.size/ke)} MB (${p.size} B)`)}else{re("save.reserve");let h=await Ki(t,e,a,n);ee("save.reserve");let f=new Wr(Gi(h.cacheId),{token:_e(),uploadChunkSize:xc(r.uploadChunkSize),concurrency:os()}),y=await cs(c.roots,o,a,f,(b)=>{u=b});re("save.commit"),await Vi(h.cacheId,y.size),ee("save.commit"),j(`Cache Size: ~${Math.round(y.size/ke)} MB (${y.size} B)`),j("Cache saved successfully"),l=h.cacheId}return m("cacheId",l),m("compression",a),m("tarEntries",u.entries),m("tarFiles",u.files),m("tarSymlinks",u.symlinks),m("tarHardlinks",u.hardlinks),m("saveWallMs",performance.now()-d),l}async function cs(e,t,r,n,i){let s={workspace:t,roots:e,onEntry:tr()?(()=>{let h=0;return()=>{if(++h%1e4===0)Z(`Packing ${h} entries so far`)}})():void 0,onFileBytes:(h)=>te("archive.read",h),onStats:i},a;if(n instanceof Promise)n.catch(()=>{return});let o=r==="gzip"?null:gt(s),c=_i(s,r,o),d=c??Ln(bi(s,o),r,(h)=>te("archive.uncompressed",h)),l=c||r==="gzip"?d:async function*(){let h=d[Symbol.asyncIterator](),f=!1;try{let y=await h.next();if(f=y.done===!0,yield $t,!y.done){yield y.value;for(;;){let b=await h.next();if(b.done){f=!0;break}yield b.value}}}finally{if(!f)await h.return?.().catch(()=>{return})}}();re("save.upload");let u=0;try{for await(let h of l){if(a??=await n,u+=h.byteLength,u>gn)throw Error(`Cache size of ~${Math.round(u/ke)} MB (${u} B) is over the 10GB limit, not saving cache.`);await a.write(h,{owned:!0})}return await(a??await n).finish()}finally{if(ee("save.upload",{bytes:u}),u>0)m("uploadedBytes",u)}}ue();var fs="path",hs="key",Lc="restore-keys",Tc="upload-chunk-size",ms="enableCrossOsArchive",Rc="fail-on-cache-miss",Nc="lookup-only",ls="cache-hit",Oc="cache-primary-key",Mc="cache-matched-key",Gr="CACHE_KEY",Yr="CACHE_RESULT",Fc="GITHUB_REF";class Zt{saveState(e,t){rn(e,t)}getState(e){return nn(e)}}class Qt{saveState(e,t){if(e===Gr)st(Oc,t);else if(e===Yr&&t)st(Mc,t)}getState(){return""}}function Vr(e,t){let r=[];for(let n of Ue(e,t).split(`
+`)){let i=n.startsWith("!")?"!"+n.slice(1).trim():n.trim();if(i)r.push(i)}return r}function jt(e){return Ue(e).toLowerCase()==="true"}function ps(e,t){return t.localeCompare(e,void 0,{sensitivity:"accent"})===0}function gs(){if(process.env[Fc])return!0;return ne("Caching requires a branch or tag ref."),!1}function Pc(e){let r=e?.message??String(e);if(e instanceof Ce)ne(`Failed to save cache: ${r}`);else if(e instanceof se)j(`Cache save was not reserved: ${r}`);else if(e instanceof dt)ne(`Failed to finalize cache: ${r}`);else if(e instanceof J&&(e.statusCode??0)>=500)ot(`Failed to save cache: ${r}`);else ne(`Failed to save cache: ${r}`)}var us=(e)=>{ne(`Uncaught exception during cache save: ${e?.message??String(e)}`)};function Bc(){if(!process.listeners("uncaughtException").includes(us))process.on("uncaughtException",us)}async function qr(e,t=!1,r={}){try{return await Dc(e,r)}catch(n){if(vt(n instanceof Error?n:String(n)),t)process.exit(1)}}async function Dc(e,t){let r=t.isCacheFeatureAvailable??nr,n=t.restoreCache??as;if(!await r()){ne("Cache service is not available. Skipping restore."),st(ls,"false");return}if(!gs())return;let i=Ue(hs,{required:!0});e.saveState(Gr,i);let s=Vr(fs,{required:!0}),a=Vr(Lc),o=jt(Nc),c=jt(Rc),d=jt(ms),l=await n(s,i,a,{lookupOnly:o},d);if(!l){if(c)throw Error(`No cache entry was found for key: ${i}`);else j(`Cache not found for key: ${i}`);return}e.saveState(Yr,l);let u=ps(i,l);return st(ls,u?"true":"false"),j(u?`Cache hit for: ${l}`:`Cache hit for restore-key: ${l}`),l}async function Jr(e,t={}){Bc();try{return await Ic(e,t)}catch(r){return Pc(r),-1}}async function Ic(e,t){let r=t.isCacheFeatureAvailable??nr,n=t.saveCache??ds;if(re("save.lifecycle"),!await r()){ee("save.lifecycle"),ne("Cache service is not available. Skipping save.");return}if(!gs()){ee("save.lifecycle");return}let i=e.getState(Gr)||Ue(hs);if(!i){ee("save.lifecycle"),j("No cache key was found. Skipping save.");return}let s=e.getState(Yr);if(s&&ps(i,s)){ee("save.lifecycle"),j(`Cache hit occurred on the primary key ${i}. Not saving cache.`);return}let a=Vr(fs,{required:!0}),o=jt(ms),c=tn(Tc);ee("save.lifecycle");let d=await n(a,i,{uploadChunkSize:c},o);if(d!==-1)j(`Cache saved successfully (id ${d}).`);return d}async function ys(e){cn();try{switch(e){case"restore":await qr(new Zt,!1);break;case"restore-only":await qr(new Qt,!1);break;case"save":await Jr(new Zt);break;case"save-only":await Jr(new Qt);break;default:vt(`Unknown cache action mode: ${e}`)}}finally{dn()}return sn()?1:0}function ws(e=process.argv){let t=e[2]??process.env.FAST_CACHE_MODE??"restore";if(t==="restore"||t==="save"||t==="restore-only"||t==="save-only")return t;throw Error(`Unknown cache action mode: ${t}`)}var zc=process.env.FAST_CACHE_STARTUP_TRACE==="1",Xr=(e)=>{if(zc)process.stderr.write(`[startup] cli ${e} t=${process.uptime().toFixed(3)}s
+`)};Xr("entry");async function Hc(){let e=process.argv.indexOf("--write-fragment");if(e>=0){let n=process.argv[e+1],i=process.argv[e+2],s=process.argv.slice(e+3);await Promise.resolve().then(() => ks());await bs(n,i,s);return}let t=process.argv[1];process.env.FAST_CACHE_FRAGMENT_SCRIPT=t&&/\.[cm]?[jt]s$/.test(t)?t:"",process.env.FAST_CACHE_FRAGMENT_READY="1",Xr("before runMain");let r=await ys(ws());Xr("after runMain"),process.exit(r)}Hc().catch((e)=>{console.error(e),process.exit(1)});

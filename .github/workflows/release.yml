@@ -1,26 +1,161 @@
-name: Build standalone binaries
+name: Release
 
 on:
-  workflow_dispatch:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish a GitHub Release (requires a tag ref)"
+        type: boolean
+        default: false
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  binaries:
+  verify:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: bun install --frozen-lockfile
+      - name: Install system compatibility tools
+        run: sudo apt-get update && sudo apt-get install -y zstd
+      - name: Verify tag matches package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          version="$(node -p "require('./package.json').version")"
+          if [ "$tag" != "$version" ]; then
+            echo "tag $GITHUB_REF_NAME does not match package.json version $version" >&2
+            exit 1
+          fi
+      - run: bun run typecheck
+      - run: bun test
+      - name: Rebuild and verify committed dist
+        run: |
+          bun run build
+          git diff --exit-code -- dist
+          test -z "$(git status --porcelain -- dist)"
+      - name: Smoke committed action entry points
+        env:
+          GITHUB_OUTPUT: ${{ runner.temp }}/restore-output
+          GITHUB_STATE: ${{ runner.temp }}/restore-state
+          INPUT_PATH: node_modules
+          INPUT_KEY: release-smoke
+          GITHUB_REF: refs/heads/main
+        run: |
+          node dist/restore/index.js
+          node dist/restore-only/index.js
+          node dist/node/restore.js restore
+          bun dist/bun/restore.js restore
+      - name: Verify committed release bundles round-trip
+        run: bun run verify:release
+        continue-on-error: false
+
+  formal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
+      - name: Install formal tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3 default-jre-headless curl
+      - run: bun run formal
+
+  compatibility:
+    needs: verify
+    uses: ./.github/workflows/e2e-cache.yml
+    secrets: inherit
+
+  binaries:
+    needs: [verify, formal, compatibility]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: bun install --frozen-lockfile
       - run: bun run scripts/build.ts --native --all
+      - name: Smoke the host standalone binary
+        env:
+          GITHUB_OUTPUT: ${{ runner.temp }}/binary-output
+          GITHUB_STATE: ${{ runner.temp }}/binary-state
+          INPUT_PATH: node_modules
+          INPUT_KEY: binary-smoke
+          GITHUB_REF: refs/heads/main
+        run: |
+          test -x bin/linux-x64/fast-cache
+          ./bin/linux-x64/fast-cache restore
+          test -f "$GITHUB_OUTPUT"
+          grep -q '^cache-hit=false$' "$GITHUB_OUTPUT"
+      - name: Verify built binary and bundled entry points round-trip
+        run: bun run verify:release
+      - name: Collect release assets and checksums
+        run: |
+          mkdir -p release
+          for path in bin/*/fast-cache bin/*/fast-cache.exe; do
+            [ -f "$path" ] || continue
+            platform="$(basename "$(dirname "$path")")"
+            name="fast-cache-$platform"
+            case "$path" in *.exe) name="$name.exe" ;; esac
+            cp "$path" "release/$name"
+          done
+          (cd release && sha256sum * > SHA256SUMS.txt)
+          ls -l release
       - uses: actions/upload-artifact@v4
         with:
-          name: fast-cache-binaries
-          path: bin/**/fast-cache*
+          name: fast-cache-release-assets
+          path: release/*
           if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    needs: binaries
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: fast-cache-release-assets
+          path: release
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${GITHUB_REF_TYPE:-}" != "tag" ]; then
+            echo "publishing requires a tag ref" >&2
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes

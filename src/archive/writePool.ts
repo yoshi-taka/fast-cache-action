@@ -52,11 +52,8 @@ function loadNative() {
 }
 const native = loadNative();
 
-// Avoid a second path lookup on macOS.
-const useFd = process.platform === "darwin";
-function create(target, data, mode) {
-    if (useFd) return fs.openSync(target, "wx", mode);
-    fs.writeFileSync(target, data, { mode, flag: "wx" });
+function create(target, mode) {
+    return fs.openSync(target, "wx", mode);
 }
 
 function writeJs(job, data) {
@@ -66,7 +63,7 @@ function writeJs(job, data) {
     let fd;
     const tCreate = diagOn ? now() : 0;
     try {
-        fd = create(target, data, job.mode);
+        fd = create(target, job.mode);
     } catch (error) {
         if (error.code !== "EEXIST" && error.code !== "ELOOP") {
             throw error;
@@ -77,37 +74,27 @@ function writeJs(job, data) {
         }
         // Do not follow an existing symlink or keep an unrelated hardlink.
         fs.unlinkSync(target);
-        fd = create(target, data, job.mode);
+        fd = create(target, job.mode);
         if (diagOn) { batchDiag.overwrites++; batchDiag.unlinks++; }
     }
     if (diagOn) batchDiag.createMs += now() - tCreate;
-    if (useFd) {
-        try {
-            const tWrite = diagOn ? now() : 0;
-            fs.writeFileSync(fd, data);
-            if (diagOn) batchDiag.writeMs += now() - tWrite;
-            const tMeta = diagOn ? now() : 0;
-            if ((job.mode & 0o7000) !== 0) {
-                fs.fchmodSync(fd, job.mode);
-                if (diagOn) batchDiag.chmods++;
-            }
-            fs.futimesSync(fd, stamp, stamp);
-            if (diagOn) { batchDiag.futimens++; batchDiag.metaMs += now() - tMeta; }
-        } finally {
-            const tClose = diagOn ? now() : 0;
-            fs.closeSync(fd);
-            if (diagOn) batchDiag.closeMs += now() - tClose;
+    try {
+        const tWrite = diagOn ? now() : 0;
+        fs.writeFileSync(fd, data);
+        if (diagOn) batchDiag.writeMs += now() - tWrite;
+        const tMeta = diagOn ? now() : 0;
+        if ((job.mode & 0o7000) !== 0) {
+            fs.fchmodSync(fd, job.mode);
+            if (diagOn) batchDiag.chmods++;
         }
-        if (diagOn) batchDiag.jsFiles++;
-        return;
+        fs.futimesSync(fd, stamp, stamp);
+        if (diagOn) { batchDiag.futimens++; batchDiag.metaMs += now() - tMeta; }
+    } finally {
+        const tClose = diagOn ? now() : 0;
+        fs.closeSync(fd);
+        if (diagOn) batchDiag.closeMs += now() - tClose;
     }
-    const tMeta = diagOn ? now() : 0;
-    if ((job.mode & 0o7000) !== 0) {
-        fs.chmodSync(target, job.mode);
-        if (diagOn) batchDiag.chmods++;
-    }
-    fs.utimesSync(target, stamp, stamp);
-    if (diagOn) { batchDiag.futimens++; batchDiag.metaMs += now() - tMeta; batchDiag.jsFiles++; }
+    if (diagOn) batchDiag.jsFiles++;
 }
 
 parentPort.on("message", packed => {

@@ -13,6 +13,8 @@ afterEach(async () => {
     }
 });
 
+const hasTarZstd = Boolean(Bun.which("tar") && Bun.which("zstd"));
+
 function tarIsGnu(): boolean {
     const result = Bun.spawnSync(["tar", "--version"]);
     return result.stdout.toString().toLowerCase().includes("gnu tar");
@@ -26,10 +28,7 @@ function extractTar(archive: string, destination: string): void {
     }
 }
 
-test("extracts an archive created by system tar + zstd", async () => {
-    if (!Bun.which("tar") || !Bun.which("zstd")) {
-        return;
-    }
+test.skipIf(!hasTarZstd)("extracts an archive created by system tar + zstd", async () => {
     const workspace = await tempDir();
     dirs.push(workspace);
     await makeSampleTree(workspace);
@@ -70,10 +69,7 @@ test("extracts an archive created by system tar + zstd", async () => {
     );
 }, 60_000);
 
-test("system tar can extract an archive created by us", async () => {
-    if (!Bun.which("tar") || !Bun.which("zstd")) {
-        return;
-    }
+test.skipIf(!hasTarZstd)("system tar can extract an archive created by us", async () => {
     const workspace = await tempDir();
     dirs.push(workspace);
     await makeSampleTree(workspace);

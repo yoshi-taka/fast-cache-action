@@ -33,7 +33,6 @@ import {
     mkdir,
     open,
     realpath,
-    rmdir,
     symlink,
     unlink,
     type FileHandle
@@ -209,6 +208,40 @@ function defaultNoatimeSpawn(command: string, args: string[]): NoatimeSpawnResul
 
 function isWindows(): boolean {
     return process.platform === "win32";
+}
+
+/**
+ * Win32 strips trailing dots/spaces, treats `:` as an alternate data stream
+ * separator, and maps reserved basenames to devices. Reject those before
+ * lexical path resolution can accept a name that the kernel opens elsewhere.
+ */
+export function unsafeWindowsPathReason(entryName: string): string | undefined {
+    const normalized = entryName.replace(/\//g, "\\");
+    if (/^(\\\\[?.]\\)/.test(normalized) || normalized.includes("\\\\.\\")) {
+        return "Unsafe Windows device path";
+    }
+    const components = normalized.split("\\");
+    for (let i = 0; i < components.length; i++) {
+        const part = components[i];
+        if (!part || part === "." || part === "..") {
+            continue;
+        }
+        if (part.endsWith(".") || part.endsWith(" ")) {
+            return "Unsafe Windows path component";
+        }
+        const drive = i === 0 && /^[a-zA-Z]:$/.test(part);
+        if (!drive && part.includes(":")) {
+            return "Unsafe Windows path component";
+        }
+        if (drive) {
+            continue;
+        }
+        const base = part.split(".")[0].toLowerCase();
+        if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(base)) {
+            return "Reserved Windows device name";
+        }
+    }
+    return undefined;
 }
 
 export function normalizeAllowedRoot(root: string): string {
@@ -388,6 +421,12 @@ export class TarExtractor {
         if (!entryName) {
             throw new ArchiveError("Tar entry has an empty name");
         }
+        if (isWindows()) {
+            const unsafe = unsafeWindowsPathReason(entryName);
+            if (unsafe) {
+                throw new ArchiveError(`${unsafe}: ${entryName}`);
+            }
+        }
         let target: string;
         if (path.sep === "/" && this.destination !== "/" && !NON_CANONICAL.test(entryName)) {
             target = `${this.destination}/${entryName}`;
@@ -524,14 +563,78 @@ export class TarExtractor {
             return;
         }
         const dir = target.slice(0, slash);
+        if (this.hasSymlinkAncestor(dir)) {
+            throw new ArchiveError(`Refusing to write through archive-created symlink: ${dir}`);
+        }
         if (dir === this.lastDirSync) {
             return;
         }
-        if (this.dirSafe.has(dir) && !this.symlinkParents.has(dir)) {
+        if (this.dirSafe.has(dir)) {
             this.lastDirSync = dir;
             return;
         }
         this.ensureDirSync(dir);
+    }
+
+    /** True when `target` is an archive-created symlink or lies below one. */
+    private hasSymlinkAncestor(target: string): boolean {
+        if (this.symlinkParents.size === 0) {
+            return false;
+        }
+        for (const blocked of this.symlinkParents) {
+            if (isUnderNormalized(target, blocked)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A path that used to be a directory (or an inside symlink treated as one)
+     * can be replaced by a regular file or symlink later in the archive. Drop
+     * every cached directory decision at and below that path so a later entry
+     * cannot bypass the current symlink check.
+     */
+    private invalidateDirectoryState(target: string): void {
+        const normalized = path.resolve(target);
+        const affects = (value: string): boolean => {
+            const resolved = path.resolve(value);
+            return resolved === normalized || isUnderNormalized(resolved, normalized);
+        };
+        for (const dir of [...this.dirSafe]) {
+            if (affects(dir)) {
+                this.dirSafe.delete(dir);
+            }
+        }
+        if (this.lastDirSync && affects(this.lastDirSync)) {
+            this.lastDirSync = "";
+        }
+        if (this.lastDir && affects(this.lastDir)) {
+            this.lastDir = "";
+        }
+        for (const dir of [...this.dirPromises.keys()]) {
+            if (affects(dir)) {
+                this.dirPromises.delete(dir);
+            }
+        }
+        for (const dir of [...this.dirMeta.keys()]) {
+            if (affects(dir)) {
+                this.dirMeta.delete(dir);
+            }
+        }
+    }
+
+    /**
+     * Finish every in-flight file write before a symlink replaces a path.
+     * Otherwise an earlier async job could still resolve its parent through
+     * the old inside symlink after the archive has replaced it with an
+     * outside target.
+     */
+    private async drainPendingFiles(): Promise<void> {
+        this.flushInline();
+        while (this.pendingFiles > 0) {
+            await new Promise<void>(resolve => this.drainWaiters.push(resolve));
+        }
     }
 
     /**
@@ -577,21 +680,21 @@ export class TarExtractor {
     }
 
     private ensureDirSync(dir: string): void {
-        if (dir === this.lastDirSync) {
+        if (dir === this.lastDirSync && !this.hasSymlinkAncestor(path.resolve(dir))) {
             return;
         }
         const normalized = path.resolve(dir);
-        if (this.dirSafe.has(normalized)) {
-            this.lastDirSync = dir;
-            return;
-        }
         if (normalized === path.parse(normalized).root) {
             this.dirSafe.add(normalized);
             this.lastDirSync = dir;
             return;
         }
-        if (this.symlinkParents.has(normalized)) {
+        if (this.hasSymlinkAncestor(normalized)) {
             throw new ArchiveError(`Refusing to write through archive-created symlink: ${normalized}`);
+        }
+        if (this.dirSafe.has(normalized)) {
+            this.lastDirSync = dir;
+            return;
         }
         const parent = path.dirname(normalized);
         if (parent !== normalized) {
@@ -628,21 +731,21 @@ export class TarExtractor {
     }
 
     private async ensureDir(dir: string): Promise<void> {
-        if (dir === this.lastDir) {
+        if (dir === this.lastDir && !this.hasSymlinkAncestor(path.resolve(dir))) {
             return;
         }
         const normalized = path.resolve(dir);
-        if (this.dirSafe.has(normalized)) {
-            this.lastDir = dir;
-            return;
-        }
         if (normalized === path.parse(normalized).root) {
             this.dirSafe.add(normalized);
             this.lastDir = dir;
             return;
         }
-        if (this.symlinkParents.has(normalized)) {
+        if (this.hasSymlinkAncestor(normalized)) {
             throw new ArchiveError(`Refusing to write through archive-created symlink: ${normalized}`);
+        }
+        if (this.dirSafe.has(normalized)) {
+            this.lastDir = dir;
+            return;
         }
         const existing = this.dirPromises.get(normalized);
         if (existing) {
@@ -798,22 +901,14 @@ export class TarExtractor {
                         if (existing?.isDirectory() && !existing.isSymbolicLink()) {
                             throw new ArchiveError(`Cannot replace directory with file: ${target}`);
                         }
-                        if (existing?.isSymbolicLink()) {
+                        if (existing) {
+                            // Never truncate through a pre-existing hardlink or
+                            // follow a symlink: unlink the name, then create a
+                            // fresh inode relative to the checked parent.
                             await unlink(target);
+                            this.invalidateDirectoryState(target);
                             job.handle = trackOpen(await open(target, flags, mode));
                             this.openHandles++;
-                        } else if (existing) {
-                            // Preserve any pre-existing hardlink identity, then
-                            // fix the mode because O_CREAT ignores it.
-                            job.handle = trackOpen(
-                                await open(
-                                    target,
-                                    fsConstants.O_WRONLY | fsConstants.O_TRUNC | NOFOLLOW,
-                                    mode
-                                )
-                            );
-                            this.openHandles++;
-                            job.needsChmod = true;
                         } else {
                             job.handle = trackOpen(await open(target, flags, mode));
                             this.openHandles++;
@@ -1022,18 +1117,12 @@ export class TarExtractor {
                 if (existing?.isDirectory() && !existing.isSymbolicLink()) {
                     throw new ArchiveError(`Cannot replace directory with file: ${job.target}`);
                 }
-                if (existing && (this.writeWorkers > 0 || existing.isSymbolicLink())) {
-                    // Match writeOne even before the pool starts: never truncate
-                    // another file through a pre-existing hardlink.
+                if (existing) {
+                    // Never keep a pre-existing hardlink or follow a symlink:
+                    // replace the directory entry with a fresh inode.
                     unlinkSync(job.target);
+                    this.invalidateDirectoryState(job.target);
                     fd = openSync(job.target, flags, job.mode);
-                } else if (existing) {
-                    fd = openSync(
-                        job.target,
-                        fsConstants.O_WRONLY | fsConstants.O_TRUNC | NOFOLLOW,
-                        job.mode
-                    );
-                    needsChmod = true;
                 } else {
                     fd = openSync(job.target, flags, job.mode);
                 }
@@ -1228,12 +1317,16 @@ export class TarExtractor {
 
     private async handleSymlink(entry: TarEntry, target: string): Promise<void> {
         await this.ensureDir(path.dirname(target));
+        // Preserve archive order: earlier file writes must finish before a
+        // symlink can replace a path they might still resolve through.
+        await this.drainPendingFiles();
         try {
             const existing = await lstat(target);
             if (existing.isDirectory() && !existing.isSymbolicLink()) {
                 throw new ArchiveError(`Cannot replace directory with symlink: ${target}`);
             }
             await unlink(target);
+            this.invalidateDirectoryState(target);
         } catch (err) {
             if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
                 throw err;
@@ -1248,6 +1341,7 @@ export class TarExtractor {
                 throw err;
             }
         }
+        this.invalidateDirectoryState(target);
         this.symlinkParents.add(target);
         this.stats.symlinks++;
     }
@@ -1669,9 +1763,11 @@ export class TarExtractor {
      * check. Resolve the source now so neither an archive-created symlink nor
      * a pre-existing destination symlink can bridge outside the allowed roots.
      */
-    private async checkHardlinkSource(linkTarget: string): Promise<"ok" | "missing"> {
+    private async checkHardlinkSource(
+        linkTarget: string
+    ): Promise<{ status: "missing" } | { status: "ok"; dev: bigint; ino: bigint }> {
         for (const blocked of [...this.blockedSymlinks, ...this.symlinkParents]) {
-            if (linkTarget !== blocked && isUnderNormalized(linkTarget, blocked)) {
+            if (isUnderNormalized(linkTarget, blocked)) {
                 throw new ArchiveError(`Hardlink target is below an archive symlink: ${linkTarget}`);
             }
         }
@@ -1680,7 +1776,7 @@ export class TarExtractor {
             real = await realpath(linkTarget);
         } catch (err) {
             if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-                return "missing";
+                return { status: "missing" };
             }
             throw err;
         }
@@ -1688,7 +1784,19 @@ export class TarExtractor {
         if (!canonical.some(root => isUnderNormalized(real, root))) {
             throw new ArchiveError(`Hardlink target escapes allowed roots: ${linkTarget}`);
         }
-        return "ok";
+        let source;
+        try {
+            source = await lstat(linkTarget, { bigint: true });
+        } catch (err) {
+            if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+                return { status: "missing" };
+            }
+            throw err;
+        }
+        if (source.isSymbolicLink() || !source.isFile()) {
+            throw new ArchiveError(`Hardlink source is not a regular file: ${linkTarget}`);
+        }
+        return { status: "ok", dev: source.dev, ino: source.ino };
     }
 
     private async resolveHardlinks(): Promise<void> {
@@ -1699,24 +1807,41 @@ export class TarExtractor {
             const next: PendingHardlink[] = [];
             for (const item of pending) {
                 try {
-                    if ((await this.checkHardlinkSource(item.linkTarget)) === "missing") {
+                    const source = await this.checkHardlinkSource(item.linkTarget);
+                    if (source.status === "missing") {
                         next.push(item);
                         continue;
                     }
                     await this.ensureDir(path.dirname(item.target));
                     try {
                         const existing = await lstat(item.target);
-                        if (existing.isSymbolicLink() || existing.isFile()) {
-                            await unlink(item.target);
-                        } else if (existing.isDirectory()) {
-                            await rmdir(item.target);
+                        if (existing.isDirectory() && !existing.isSymbolicLink()) {
+                            throw new ArchiveError(`Cannot replace directory with hardlink: ${item.target}`);
                         }
+                        await unlink(item.target);
+                        this.invalidateDirectoryState(item.target);
                     } catch (err) {
                         if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
                             throw err;
                         }
                     }
                     await link(item.linkTarget, item.target);
+                    let linked;
+                    try {
+                        linked = await lstat(item.target, { bigint: true });
+                    } catch (err) {
+                        await unlink(item.target).catch(() => undefined);
+                        throw err;
+                    }
+                    if (
+                        linked.isSymbolicLink() ||
+                        !linked.isFile() ||
+                        linked.dev !== source.dev ||
+                        linked.ino !== source.ino
+                    ) {
+                        await unlink(item.target).catch(() => undefined);
+                        throw new ArchiveError(`Hardlink source changed while linking: ${item.linkTarget}`);
+                    }
                     progress = true;
                 } catch (err) {
                     const code = (err as NodeJS.ErrnoException).code;
@@ -1748,9 +1873,33 @@ export class TarExtractor {
         for (const [target, dir] of sorted) {
             try {
                 const mode = (dir.mode || 0o755) & ~this.umask;
-                chmodSync(target, mode);
                 const date = new Date(dir.mtime * 1000);
-                utimesSync(target, date, date);
+                const stat = lstatSync(target);
+                if (stat.isSymbolicLink()) {
+                    // A pre-existing inside symlink may have been a directory
+                    // target while parsing; never follow it for metadata.
+                    continue;
+                }
+                if (path.sep !== "/" || !stat.isDirectory()) {
+                    if (path.sep !== "/") {
+                        chmodSync(target, mode);
+                        utimesSync(target, date, date);
+                        continue;
+                    }
+                    throw new ArchiveError(`Expected a directory at ${target}`);
+                }
+                const fd = openSync(
+                    target,
+                    fsConstants.O_RDONLY |
+                        (fsConstants.O_DIRECTORY ?? 0) |
+                        NOFOLLOW
+                );
+                try {
+                    fchmodSync(fd, mode);
+                    futimesSync(fd, date, date);
+                } finally {
+                    closeSync(fd);
+                }
             } catch (err) {
                 const code = (err as NodeJS.ErrnoException).code;
                 if (code !== "ENOENT") {

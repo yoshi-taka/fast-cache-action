@@ -44,19 +44,6 @@ extern int *__errno_location(void);
 extern void qsort(void *, unsigned long, unsigned long, int (*)(const void *, const void *));
 extern int clock_gettime(int, void *);
 extern long read(int, void *, unsigned long);
-extern int pthread_create(unsigned long *, const void *, void *(*)(void *), void *);
-extern int pthread_join(unsigned long, void **);
-extern int pthread_mutex_init(void *, const void *);
-extern int pthread_mutex_destroy(void *);
-extern int pthread_mutex_lock(void *);
-extern int pthread_mutex_unlock(void *);
-extern int pthread_cond_init(void *, const void *);
-extern int pthread_cond_destroy(void *);
-extern int pthread_cond_wait(void *, void *);
-extern int pthread_cond_signal(void *);
-extern int pthread_cond_broadcast(void *);
-extern void *dlopen(const char *, int);
-extern void *dlsym(void *, const char *);
 #define AT_FDCWD (-100)
 #define AT_SYMLINK_NOFOLLOW 0x100
 #define O_RDONLY 0
@@ -84,10 +71,8 @@ extern void *dlsym(void *, const char *);
 #define lastError() (*__errno_location())
 #else
 #include <dirent.h>
-#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -95,32 +80,6 @@ extern void *dlsym(void *, const char *);
 #include <unistd.h>
 #define lastError() (errno)
 #endif
-
-// Thread primitives hide the ABI difference between the raw Linux
-// declarations and the system headers.
-#if defined(__linux__) && defined(__x86_64__)
-typedef unsigned long WalkThread;
-typedef struct { long words[8]; } WalkMutex;
-typedef struct { long words[8]; } WalkCond;
-#else
-typedef pthread_t WalkThread;
-typedef pthread_mutex_t WalkMutex;
-typedef pthread_cond_t WalkCond;
-#endif
-
-static int lockInit(WalkMutex *lock) { return pthread_mutex_init(lock, 0); }
-static int lockDestroy(WalkMutex *lock) { return pthread_mutex_destroy(lock); }
-static int lockAcquire(WalkMutex *lock) { return pthread_mutex_lock(lock); }
-static int lockRelease(WalkMutex *lock) { return pthread_mutex_unlock(lock); }
-static int condInit(WalkCond *cond) { return pthread_cond_init(cond, 0); }
-static int condDestroy(WalkCond *cond) { return pthread_cond_destroy(cond); }
-static int condWait(WalkCond *cond, WalkMutex *lock) { return pthread_cond_wait(cond, lock); }
-static int condSignal(WalkCond *cond) { return pthread_cond_signal(cond); }
-static int condBroadcast(WalkCond *cond) { return pthread_cond_broadcast(cond); }
-static int threadCreate(WalkThread *thread, void *(*body)(void *), void *argument) {
-    return pthread_create(thread, 0, body, argument);
-}
-static int threadJoin(WalkThread thread) { return pthread_join(thread, 0); }
 
 enum {
     RECORD_HEADER = 64,
@@ -138,8 +97,6 @@ enum {
     MAX_SLOTS = 4,
     MAX_LINK = 65536,
     READ_WINDOW = 64,
-    READ_FILE_LIMIT = 64 * 1024,
-    TAR_STAGE_SIZE = 1024 * 1024,
     // walkCounter indices. Timing counters are nanoseconds; the rest are calls.
     COUNTER_GETDENTS_NS = 0,
     COUNTER_STAT_NS = 1,
@@ -168,10 +125,7 @@ enum {
     COUNTER_FSTAT_CALLS = 24,
     COUNTER_PAX = 25,
     COUNTER_PAX_BYTES = 26,
-    COUNTER_COMPRESS_IN = 27,
-    COUNTER_COMPRESS_OUT = 28,
-    COUNTER_ZSTD_MEMORY = 29,
-    COUNTER_COUNT = 30
+    COUNTER_COUNT = 27
 };
 
 #define S_IFMT_ 0170000
@@ -201,7 +155,6 @@ typedef struct {
 } Frame;
 
 // One entry waiting to be written to the caller's buffer, in walk order.
-// Regular files small enough to read natively also carry a reader job.
 typedef struct {
     char *path;
     unsigned pathCap;
@@ -211,11 +164,6 @@ typedef struct {
     unsigned linkLen;
     int error;
     int fd;
-    int submitted;
-    int started;
-    int done;
-    int readError;
-    char *data;
     int headerWritten;
     unsigned long long remaining;
     unsigned long long padding;
@@ -238,28 +186,7 @@ typedef struct {
     Pending *pending;
     unsigned pendingHead;
     unsigned pendingTail;
-    unsigned scan;
-    int readers;
-    WalkThread *threads;
-    WalkMutex readLock;
-    WalkCond workCond;
-    WalkCond doneCond;
-    int locksReady;
-    int shutdown;
     int encode;
-    // E1: compress the encoder's tar bytes in-process. `tarBuf` is walker-owned
-    // staging between the tar encoder and zstd; bytes in [tarPos, tarLen) have
-    // not been consumed by zstd yet. `zstd` is one CStream per walker handle.
-    int compress;
-    int tarEnd;
-    int tarEnded;
-    int zstdEnded;
-    int zstdFailed;
-    void *zstd;
-    char *tarBuf;
-    unsigned tarCap;
-    unsigned tarLen;
-    unsigned tarPos;
     char *workspace;
     unsigned workspaceLen;
     char *nameBuf;
@@ -269,119 +196,6 @@ typedef struct {
 static Walker *walkers[MAX_SLOTS];
 
 static int releaseFrameFd(Walker *walker, unsigned exclude);
-static void *readerMain(void *argument);
-static void attachRead(Walker *walker, int dirfd, const char *name, Pending *slot);
-
-// --- libzstd, loaded at runtime -------------------------------------------
-//
-// The walker is compiled in memory by Bun's bundled TCC and runs on hosts
-// without zstd development headers, so the small API surface used here is
-// declared locally and resolved through dlopen/dlsym. One library handle is
-// kept for the process; each walker owns its own CStream.
-typedef struct { const void *src; unsigned long size; unsigned long pos; } ZstdIn;
-typedef struct { void *dst; unsigned long size; unsigned long pos; } ZstdOut;
-typedef void *(*ZstdCreateFn)(void);
-typedef unsigned long (*ZstdFreeFn)(void *);
-typedef unsigned long (*ZstdInitFn)(void *, int);
-typedef unsigned long (*ZstdCompress2Fn)(void *, ZstdOut *, ZstdIn *, int);
-typedef unsigned long (*ZstdCompressFn)(void *, ZstdOut *, ZstdIn *);
-typedef unsigned long (*ZstdEndFn)(void *, ZstdOut *);
-typedef unsigned (*ZstdIsErrorFn)(unsigned long);
-typedef const char *(*ZstdErrorNameFn)(unsigned long);
-typedef unsigned long (*ZstdSizeofFn)(const void *);
-typedef unsigned long (*ZstdSetParamFn)(void *, int, int);
-
-enum { ZSTD_E_CONTINUE_ = 0, ZSTD_E_END_ = 2 };
-
-typedef struct {
-    ZstdCreateFn create;
-    ZstdFreeFn free;
-    ZstdInitFn init;
-    ZstdCompress2Fn compress2;
-    ZstdCompressFn compress;
-    ZstdEndFn end;
-    ZstdIsErrorFn isError;
-    ZstdErrorNameFn errorName;
-    ZstdSizeofFn sizeofStream;
-    ZstdSetParamFn setParameter;
-    int tried;
-    int ready;
-} ZstdApi;
-
-static ZstdApi zstdApi;
-
-static void *openLibrary(const char *name) {
-#if defined(__linux__) && defined(__x86_64__)
-    return dlopen(name, 2); // RTLD_NOW
-#else
-    return dlopen(name, RTLD_NOW | RTLD_LOCAL);
-#endif
-}
-
-static void *librarySymbol(void *library, const char *name) {
-    return dlsym(library, name);
-}
-
-// Resolve once per process. Returns 0 when the stream API is usable.
-static int loadZstd(void) {
-    if (zstdApi.ready) return 0;
-    if (zstdApi.tried) return -1;
-    zstdApi.tried = 1;
-    static const char *names[] = {
-#if defined(__APPLE__)
-        "libzstd.dylib",
-        "libzstd.1.dylib",
-        "/opt/homebrew/lib/libzstd.dylib",
-        "/usr/local/lib/libzstd.dylib",
-        "/opt/homebrew/opt/zstd/lib/libzstd.dylib",
-        "/usr/local/opt/zstd/lib/libzstd.dylib",
-#else
-        "libzstd.so.1",
-        "libzstd.so",
-        "/usr/lib/x86_64-linux-gnu/libzstd.so.1",
-        "/usr/lib/aarch64-linux-gnu/libzstd.so.1",
-        "/lib/x86_64-linux-gnu/libzstd.so.1",
-        "/lib/aarch64-linux-gnu/libzstd.so.1",
-        "/usr/lib/libzstd.so.1",
-        "/usr/local/lib/libzstd.so.1",
-#endif
-        0
-    };
-    void *library = 0;
-    for (unsigned i = 0; names[i] && !library; i++) {
-        library = openLibrary(names[i]);
-    }
-    if (!library) return -1;
-    zstdApi.create = (ZstdCreateFn)librarySymbol(library, "ZSTD_createCStream");
-    zstdApi.free = (ZstdFreeFn)librarySymbol(library, "ZSTD_freeCStream");
-    zstdApi.init = (ZstdInitFn)librarySymbol(library, "ZSTD_initCStream");
-    zstdApi.compress2 = (ZstdCompress2Fn)librarySymbol(library, "ZSTD_compressStream2");
-    zstdApi.compress = (ZstdCompressFn)librarySymbol(library, "ZSTD_compressStream");
-    zstdApi.end = (ZstdEndFn)librarySymbol(library, "ZSTD_endStream");
-    zstdApi.isError = (ZstdIsErrorFn)librarySymbol(library, "ZSTD_isError");
-    zstdApi.errorName = (ZstdErrorNameFn)librarySymbol(library, "ZSTD_getErrorName");
-    zstdApi.sizeofStream = (ZstdSizeofFn)librarySymbol(library, "ZSTD_sizeof_CStream");
-    zstdApi.setParameter = (ZstdSetParamFn)librarySymbol(library, "ZSTD_CCtx_setParameter");
-    if (!zstdApi.create || !zstdApi.free || !zstdApi.init || !zstdApi.isError ||
-        (!zstdApi.compress2 && (!zstdApi.compress || !zstdApi.end))) {
-        return -1;
-    }
-    zstdApi.ready = 1;
-    return 0;
-}
-
-static unsigned long zstdContinue(void *stream, ZstdOut *out, ZstdIn *in) {
-    if (zstdApi.compress2) return zstdApi.compress2(stream, out, in, ZSTD_E_CONTINUE_);
-    return zstdApi.compress(stream, out, in);
-}
-
-static unsigned long zstdFinish(void *stream, ZstdOut *out) {
-    if (zstdApi.compress2) {
-        ZstdIn empty = { 0, 0, 0 };
-        return zstdApi.compress2(stream, out, &empty, ZSTD_E_END_);
-    }
-    return zstdApi.end(stream, out);
-}
 
 #if defined(__linux__) && defined(__x86_64__)
 // x86-64 Linux stat layout written by fstatat. Field offsets are part of the
@@ -925,24 +739,15 @@ static Walker *getWalker(int handle) {
 }
 
 static void destroyWalker(Walker *walker) {
-    if (walker->locksReady) {
-        lockAcquire(&walker->readLock);
-        walker->shutdown = 1;
-        condBroadcast(&walker->workCond);
-        lockRelease(&walker->readLock);
-        for (unsigned i = 0; i < (unsigned)walker->readers; i++) threadJoin(walker->threads[i]);
-    }
     if (walker->pending) {
         for (unsigned i = 0; i < READ_WINDOW; i++) {
             Pending *entry = &walker->pending[i];
             if (entry->fd >= 0) close(entry->fd);
-            free(entry->data);
             free(entry->path);
             free(entry->link);
         }
         free(walker->pending);
     }
-    free(walker->threads);
     for (unsigned i = 0; i < walker->depth; i++) {
         Frame *frame = &walker->frames[i];
         if (frame->fd >= 0) close(frame->fd);
@@ -954,30 +759,7 @@ static void destroyWalker(Walker *walker) {
     free(walker->pendingPath);
     free(walker->workspace);
     free(walker->nameBuf);
-    // The CStream is walker-owned and freed even after an error or abort.
-    // Nothing else can reference it: one stream per handle, one owner.
-    if (walker->zstd) {
-        zstdApi.free(walker->zstd);
-        walker->zstd = 0;
-    }
-    free(walker->tarBuf);
-    walker->tarBuf = 0;
-    if (walker->locksReady) {
-        condDestroy(&walker->doneCond);
-        condDestroy(&walker->workCond);
-        lockDestroy(&walker->readLock);
-    }
     free(walker);
-}
-
-// ZSTD_c_jobSize is 401. Set it after walkOpen so JS-side env changes are
-// visible (Bun's process.env is not always mirrored into libc getenv).
-void walkSetZstdJobSize(int handle, int jobSize) {
-    if (handle < 0 || handle >= MAX_SLOTS || !walkers[handle]) return;
-    Walker *walker = walkers[handle];
-    if (walker->zstd && jobSize > 0 && zstdApi.setParameter) {
-        zstdApi.setParameter(walker->zstd, 401, jobSize);
-    }
 }
 
 int walkOpen(const char *root, int flags) {
@@ -1004,11 +786,6 @@ int walkOpen(const char *root, int flags) {
     walker->pending = 0;
     walker->pendingHead = 0;
     walker->pendingTail = 0;
-    walker->scan = 0;
-    walker->readers = 0;
-    walker->threads = 0;
-    walker->locksReady = 0;
-    walker->shutdown = 0;
     walker->encode = (flags >> 1) & 1;
     walker->workspace = 0;
     walker->workspaceLen = 0;
@@ -1016,48 +793,6 @@ int walkOpen(const char *root, int flags) {
     walker->nameCap = 0;
     for (int i = 0; i < COUNTER_COUNT; i++) walker->counters[i] = 0;
 
-    walker->compress = (((flags >> 2) & 1) && walker->encode) ? 1 : 0;
-    // Bit 3 puts the end-of-archive blocks inside the compressed frame; the
-    // JS layer then must not append them again.
-    walker->tarEnd = ((flags >> 3) & 1) != 0;
-    walker->tarEnded = 0;
-    walker->zstdEnded = 0;
-    walker->zstdFailed = 0;
-    walker->zstd = 0;
-    walker->tarBuf = 0;
-    walker->tarCap = 0;
-    walker->tarLen = 0;
-    walker->tarPos = 0;
-    if (walker->compress) {
-        if (loadZstd() < 0) {
-            destroyWalker(walker);
-            return -ENOSYS;
-        }
-        walker->zstd = zstdApi.create();
-        if (!walker->zstd) {
-            destroyWalker(walker);
-            return -ENOMEM;
-        }
-        unsigned long initResult = zstdApi.init(walker->zstd, 3);
-        if (zstdApi.isError(initResult)) {
-            destroyWalker(walker);
-            return -EINVAL;
-        }
-        // ZSTD_c_nbWorkers is 400. The flags carry the worker count.
-        unsigned workers = ((unsigned)flags >> 16) & 0xff;
-        if (workers && zstdApi.setParameter) {
-            zstdApi.setParameter(walker->zstd, 400, (int)workers);
-        }
-        walker->tarBuf = malloc(TAR_STAGE_SIZE);
-        if (!walker->tarBuf) {
-            destroyWalker(walker);
-            return -ENOMEM;
-        }
-        walker->tarCap = TAR_STAGE_SIZE;
-        if (zstdApi.sizeofStream) {
-            walker->counters[COUNTER_ZSTD_MEMORY] = zstdApi.sizeofStream(walker->zstd);
-        }
-    }
 
     walker->pending = malloc(READ_WINDOW * sizeof(Pending));
     if (!walker->pending) {
@@ -1072,32 +807,6 @@ int walkOpen(const char *root, int flags) {
         entry->linkCap = 0;
         entry->linkLen = 0;
         entry->fd = -1;
-        entry->data = 0;
-        entry->submitted = 0;
-        entry->started = 0;
-        entry->done = 0;
-    }
-    if (lockInit(&walker->readLock) || condInit(&walker->workCond) ||
-        condInit(&walker->doneCond)) {
-        free(walker->pending);
-        free(walker);
-        return -ENOMEM;
-    }
-    walker->locksReady = 1;
-    unsigned requested = (flags >> 8) & 0xff;
-    if (walker->encode) {
-        // Encoding streams payloads in the walking thread; reader threads
-        // would only add synchronization.
-        requested = 0;
-    }
-    if (requested) {
-        walker->threads = malloc(requested * sizeof(WalkThread));
-        if (walker->threads) {
-            for (unsigned i = 0; i < requested; i++) {
-                if (threadCreate(&walker->threads[i], readerMain, walker)) break;
-                walker->readers++;
-            }
-        }
     }
 
     unsigned length = strLen(root);
@@ -1218,11 +927,6 @@ static Pending *pendingPush(Walker *walker) {
     Pending *slot = &walker->pending[walker->pendingTail % READ_WINDOW];
     slot->error = 0;
     slot->fd = -1;
-    slot->submitted = 0;
-    slot->started = 0;
-    slot->done = 0;
-    slot->readError = 0;
-    slot->data = 0;
     slot->linkLen = 0;
     slot->headerWritten = 0;
     slot->remaining = 0;
@@ -1231,12 +935,9 @@ static Pending *pendingPush(Walker *walker) {
     return slot;
 }
 
-// The slot is fully initialized before it becomes visible to reader threads.
 static void pendingPublish(Walker *walker, int submitted) {
-    lockAcquire(&walker->readLock);
+    (void)submitted;
     walker->pendingTail++;
-    if (submitted) condSignal(&walker->workCond);
-    lockRelease(&walker->readLock);
 }
 
 static int pushEntry(
@@ -1251,6 +952,8 @@ static int pushEntry(
     const char *openName,
     int openedFd
 ) {
+    (void)dirfd;
+    (void)openName;
     Pending *slot = pendingPush(walker);
     if (copyString(&slot->path, &slot->pathCap, path, pathLen) < 0) return -1;
     slot->info = *info;
@@ -1259,118 +962,15 @@ static int pushEntry(
         if (copyString(&slot->link, &slot->linkCap, link, linkLen) < 0) return -1;
         slot->linkLen = linkLen;
     }
-    // Attach the read before the slot becomes visible to reader threads.
-    if (!error && isFile(info->mode)) {
-        if (walker->encode) {
-            // The encoder already opened the file through the parent fd.
-            slot->fd = openedFd;
-        } else {
-            attachRead(walker, dirfd, openName, slot);
-        }
-    } else if (openedFd >= 0) {
-        close(openedFd);
+    if (!error && isFile(info->mode) && walker->encode && openedFd >= 0) {
+        // The encoder already opened the file through the parent fd.
+        slot->fd = openedFd;
+    } else {
+        if (openedFd >= 0) close(openedFd);
+        slot->fd = -1;
     }
-    pendingPublish(walker, slot->submitted);
+    pendingPublish(walker, 0);
     return 0;
-}
-
-// Open a regular file through the walker's directory descriptor and hand it to
-// a reader thread. The emitter waits for the payload only when it reaches the
-// entry in walk order, so up to READ_WINDOW files are read concurrently.
-static void attachRead(Walker *walker, int dirfd, const char *name, Pending *slot) {
-    if (walker->readers <= 0 || slot->info.size == 0 || slot->info.size > READ_FILE_LIMIT) {
-        return;
-    }
-    unsigned long long started = timeStart(walker);
-    int fd = openat(dirfd, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-    timeAdd(walker, COUNTER_OPEN_NS, started);
-    if (walker->timing) walker->counters[COUNTER_OPEN_CALLS]++;
-    if (fd < 0) {
-        slot->error = lastError();
-        return;
-    }
-    slot->fd = fd;
-    slot->submitted = 1;
-}
-
-static void *readerMain(void *argument) {
-    Walker *walker = argument;
-    for (;;) {
-        lockAcquire(&walker->readLock);
-        Pending *job = 0;
-        for (;;) {
-            if (walker->shutdown) break;
-            if (walker->scan < walker->pendingHead) walker->scan = walker->pendingHead;
-            while (walker->scan < walker->pendingTail) {
-                Pending *candidate = &walker->pending[walker->scan % READ_WINDOW];
-                walker->scan++;
-                if (candidate->submitted && !candidate->started) {
-                    candidate->started = 1;
-                    job = candidate;
-                    break;
-                }
-            }
-            if (job) break;
-            condWait(&walker->workCond, &walker->readLock);
-        }
-        lockRelease(&walker->readLock);
-        if (!job) break;
-
-        unsigned size = (unsigned)job->info.size;
-        unsigned long long started = walker->timing ? nowNs() : 0;
-        char *data = malloc(size ? size : 1);
-        int error = 0;
-        if (!data) {
-            error = ENOMEM;
-        } else {
-            unsigned offset = 0;
-            while (offset < size) {
-                long got = read(job->fd, data + offset, size - offset);
-                if (got < 0 && lastError() == EINTR) continue;
-                if (got <= 0) break;
-                offset += (unsigned)got;
-            }
-            // Match the writer: a file that shrank leaves zero padding.
-            if (offset < size) memset(data + offset, 0, size - offset);
-        }
-        close(job->fd);
-
-        lockAcquire(&walker->readLock);
-        job->fd = -1;
-        job->data = data;
-        job->readError = error;
-        job->done = 1;
-        if (walker->timing) {
-            walker->counters[COUNTER_READ_NS] += nowNs() - started;
-            walker->counters[COUNTER_READ_CALLS]++;
-            walker->counters[COUNTER_READ_BYTES] += size;
-            walker->counters[COUNTER_CLOSE_CALLS]++;
-        }
-        condSignal(&walker->doneCond);
-        lockRelease(&walker->readLock);
-    }
-    return 0;
-}
-
-static int emitEntryData(
-    char *out,
-    int capacity,
-    const char *path,
-    const EntryStat *info,
-    const char *link,
-    unsigned linkLen,
-    const char *data,
-    unsigned dataLen
-) {
-    unsigned pathLen = strLen(path);
-    unsigned long long need = (unsigned long long)RECORD_HEADER + pathLen + 1 + linkLen + 1 + dataLen;
-    if (need > (unsigned)capacity) return -ENOBUFS;
-    int header = emitEntry(out, capacity - (int)dataLen, path, info, link, linkLen);
-    if (header < 0) return header;
-    char *at = out + header;
-    for (unsigned i = 0; i < dataLen; i++) at[i] = data[i];
-    out[1] = 1; // payload follows the entry
-    return (int)need;
 }
 
 static int emitFront(Walker *walker, char *out, int capacity) {
@@ -1378,31 +978,11 @@ static int emitFront(Walker *walker, char *out, int capacity) {
     int need;
     if (slot->error) {
         need = emitError(out, capacity, slot->path, slot->error);
-        if (need < 0) return need;
-    } else if (slot->submitted) {
-        lockAcquire(&walker->readLock);
-        unsigned long long started = timeStart(walker);
-        while (!slot->done) condWait(&walker->doneCond, &walker->readLock);
-        timeAdd(walker, COUNTER_READ_WAIT_NS, started);
-        lockRelease(&walker->readLock);
-        if (slot->readError) {
-            need = emitError(out, capacity, slot->path, slot->readError);
-        } else {
-            need = emitEntryData(
-                out, capacity, slot->path, &slot->info, slot->link, slot->linkLen,
-                slot->data, (unsigned)slot->info.size
-            );
-        }
-        if (need < 0) return need;
     } else {
         need = emitEntry(out, capacity, slot->path, &slot->info, slot->link, slot->linkLen);
-        if (need < 0) return need;
     }
-    free(slot->data);
-    slot->data = 0;
-    lockAcquire(&walker->readLock);
+    if (need < 0) return need;
     walker->pendingHead++;
-    lockRelease(&walker->readLock);
     if (walker->timing) walker->counters[COUNTER_RECORDS]++;
     return need;
 }
@@ -1911,11 +1491,7 @@ static void releasePending(Walker *walker) {
         if (walker->timing) walker->counters[COUNTER_CLOSE_CALLS]++;
         slot->fd = -1;
     }
-    free(slot->data);
-    slot->data = 0;
-    lockAcquire(&walker->readLock);
     walker->pendingHead++;
-    lockRelease(&walker->readLock);
     if (walker->timing) walker->counters[COUNTER_RECORDS]++;
 }
 
@@ -2097,149 +1673,14 @@ static int encodeStep(Walker *walker, char *out, int capacity) {
     return used;
 }
 
-// zstd allocates its window and workspace on first use, so the size right
-// after init is only the context struct. Record it once the stream has run.
-static void noteZstdMemory(Walker *walker) {
-    if (walker->zstd && zstdApi.sizeofStream) {
-        walker->counters[COUNTER_ZSTD_MEMORY] = zstdApi.sizeofStream(walker->zstd);
-    }
-}
-
-// E1: compress the encoder's tar bytes in-process. Tar bytes are staged in
-// walker->tarBuf and compressed into tag-0 segments; fallback records keep
-// tag 1 and JS feeds their tar bytes back through walkCompressInput. The end
-// of the archive (tar end blocks, then ZSTD_e_end) is part of the frame.
-static int encodeCompressedStep(Walker *walker, char *out, int capacity) {
-    if (walker->zstdEnded) return 0;
-    int used = 0;
-    int rawHeader = -1;
-    int rawStart = 0;
-    for (;;) {
-        if (walker->tarPos < walker->tarLen) {
-            if (rawHeader < 0) {
-                if (capacity - used < 8) break;
-                rawHeader = used;
-                used += 8;
-                rawStart = used;
-            }
-            ZstdOut zout = { out + used, (unsigned long)(capacity - used), 0 };
-            ZstdIn zin = { walker->tarBuf, walker->tarLen, walker->tarPos };
-            unsigned long result = zstdContinue(walker->zstd, &zout, &zin);
-            if (zstdApi.isError(result)) {
-                walker->zstdFailed = 1;
-                finishRawSegment(out, &used, &rawHeader, rawStart);
-                return used ? used : -EIO;
-            }
-            walker->tarPos = (unsigned)zin.pos;
-            walker->counters[COUNTER_COMPRESS_IN] += zin.pos;
-            walker->counters[COUNTER_COMPRESS_OUT] += zout.pos;
-            used += (int)zout.pos;
-            if (walker->tarPos < walker->tarLen) {
-                // The output buffer is full before zstd consumed the staging
-                // buffer; the unconsumed tail stays walker-owned for the next
-                // call. With multi-threaded zstd a call can also consume
-                // nothing and produce nothing while its workers are busy, so
-                // only stop when there is output or no room left: an empty
-                // return would look like the end of the walk to JS.
-                if (zout.pos > 0 || used >= capacity) break;
-                continue;
-            }
-            walker->tarLen = 0;
-            walker->tarPos = 0;
-            continue;
-        }
-        if (walker->pendingHead == walker->pendingTail && !walkerHasMore(walker)) {
-            if (!walker->tarEnded && walker->tarEnd) {
-                memset(walker->tarBuf, 0, 1024);
-                walker->tarLen = 1024;
-                walker->tarPos = 0;
-                walker->tarEnded = 1;
-                continue;
-            }
-            if (rawHeader < 0) {
-                if (capacity - used < 8) break;
-                rawHeader = used;
-                used += 8;
-                rawStart = used;
-            }
-            for (;;) {
-                ZstdOut zout = { out + used, (unsigned long)(capacity - used), 0 };
-                unsigned long result = zstdFinish(walker->zstd, &zout);
-                if (zstdApi.isError(result)) {
-                    walker->zstdFailed = 1;
-                    finishRawSegment(out, &used, &rawHeader, rawStart);
-                    return used ? used : -EIO;
-                }
-                walker->counters[COUNTER_COMPRESS_OUT] += zout.pos;
-                used += (int)zout.pos;
-                if (result == 0) {
-                    walker->zstdEnded = 1;
-                    break;
-                }
-                // Multi-threaded zstd can accept all input and still have
-                // nothing to return on the first end call. Keep flushing until
-                // it makes progress or the caller's buffer is full; returning
-                // early would look like the end of the walk to JS.
-                if (zout.pos > 0 || used >= capacity) break;
-            }
-            break;
-        }
-        if (walker->pendingHead == walker->pendingTail) {
-            if (pendingRoom(walker) && walkerHasMore(walker)) {
-                if (walkOne(walker) < 0) {
-                    finishRawSegment(out, &used, &rawHeader, rawStart);
-                    return used ? used : -ENOMEM;
-                }
-                continue;
-            }
-            break;
-        }
-        Pending *slot = &walker->pending[walker->pendingHead % READ_WINDOW];
-        unsigned nameLen = 0;
-        if (!nativeEligible(walker, slot, &nameLen)) {
-            // JS owns the tar bytes of a fallback entry and feeds them back,
-            // so the segment stream stays in archive order.
-            finishRawSegment(out, &used, &rawHeader, rawStart);
-            int need = emitFallbackSegment(out + used, capacity - used, slot);
-            if (need < 0) break;
-            used += need;
-            releasePending(walker);
-            // Return now: JS must feed this entry's tar bytes through
-            // walkCompressInput before the frame may be ended.
-            break;
-        }
-        unsigned before = walker->pendingHead;
-        int wrote = encodeNativeEntry(
-            walker,
-            slot,
-            nameLen,
-            walker->tarBuf + walker->tarLen,
-            (int)(walker->tarCap - walker->tarLen)
-        );
-        if (wrote < 0) {
-            // Staging is full: compress it first, then retry the entry.
-            if (wrote == -ENOBUFS && walker->tarLen > 0) continue;
-            finishRawSegment(out, &used, &rawHeader, rawStart);
-            return wrote;
-        }
-        walker->tarLen += (unsigned)wrote;
-        if (walker->pendingHead == before && wrote == 0) break;
-    }
-    finishRawSegment(out, &used, &rawHeader, rawStart);
-    noteZstdMemory(walker);
-    return used;
-}
-
 int walkNext(int handle, char *out, int capacity) {
     Walker *walker = getWalker(handle);
     if (!walker || capacity < 0 || (capacity > 0 && !out)) return -EINVAL;
-    if (walker->compress) return encodeCompressedStep(walker, out, capacity);
     if (walker->encode) return encodeStep(walker, out, capacity);
     int used = 0;
     unsigned records = 0;
     while (records < MAX_RECORDS) {
-        // Keep the read window full before draining it, so readers overlap
-        // with walking instead of alternating with it.
+        // Keep the pending window full while walking, then emit in order.
         if (pendingRoom(walker) && walkerHasMore(walker)) {
             int status = walkOne(walker);
             if (status < 0) return used ? used : -ENOMEM;
@@ -2282,42 +1723,4 @@ void walkClose(int handle) {
     if (!walker) return;
     destroyWalker(walker);
     walkers[handle] = 0;
-}
-
-// E1: compress tar bytes that JS encoded for a fallback entry into the
-// walker's own CStream. The input is borrowed for this call only; nothing is
-// retained. Compressed bytes are written to out and *consumed reports how
-// much input they cover, so the caller can continue with a fresh out buffer.
-int walkCompressInput(
-    int handle,
-    const char *input,
-    int length,
-    char *out,
-    int capacity,
-    unsigned *consumed
-) {
-    Walker *walker = getWalker(handle);
-    if (consumed) *consumed = 0;
-    if (!walker || !walker->compress || length < 0 || capacity < 0 || (capacity > 0 && !out)) {
-        return -EINVAL;
-    }
-    if (walker->zstdFailed || walker->zstdEnded) return -EINVAL;
-    if (length == 0) return 0;
-    ZstdOut zout = { out, (unsigned long)capacity, 0 };
-    ZstdIn zin = { input, (unsigned long)length, 0 };
-    unsigned long result = zstdContinue(walker->zstd, &zout, &zin);
-    if (zstdApi.isError(result)) {
-        walker->zstdFailed = 1;
-        return -EIO;
-    }
-    walker->counters[COUNTER_COMPRESS_IN] += zin.pos;
-    walker->counters[COUNTER_COMPRESS_OUT] += zout.pos;
-    if (consumed) *consumed = (unsigned)zin.pos;
-    return (int)zout.pos;
-}
-
-// Whether libzstd could be loaded on this host. JS uses it to decide between
-// native compression and the existing JS compressor before starting a save.
-int walkZstdAvailable(void) {
-    return loadZstd() == 0;
 }

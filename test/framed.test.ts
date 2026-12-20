@@ -21,7 +21,6 @@ const saved = {
     concurrency: process.env["FAST_CACHE_FRAGMENT_CONCURRENCY"],
     nativeWalk: process.env["FAST_CACHE_NATIVE_WALK"],
     nativeEncode: process.env["FAST_CACHE_NATIVE_ENCODE"],
-    nativeCompress: process.env["FAST_CACHE_NATIVE_COMPRESS"],
     zstdWorkers: process.env["FAST_CACHE_ZSTD_WORKERS"]
 };
 
@@ -36,7 +35,6 @@ afterEach(async () => {
         FAST_CACHE_FRAGMENT_CONCURRENCY: saved.concurrency,
         FAST_CACHE_NATIVE_WALK: saved.nativeWalk,
         FAST_CACHE_NATIVE_ENCODE: saved.nativeEncode,
-        FAST_CACHE_NATIVE_COMPRESS: saved.nativeCompress,
         FAST_CACHE_ZSTD_WORKERS: saved.zstdWorkers
     })) {
         if (value === undefined) {
@@ -348,35 +346,6 @@ test("skippable detection rejects ordinary data", async () => {
     expect(isSkippableMagic(Buffer.alloc(128))).toBe(false);
 });
 
-test("native fragment compression restores through the frame reader", async () => {
-    const workspace = await tempDir();
-    dirs.push(workspace);
-    const tree = await makeLinkedTree(workspace);
-    enableFragments();
-    process.env["FAST_CACHE_NATIVE_WALK"] = "1";
-    process.env["FAST_CACHE_NATIVE_ENCODE"] = "1";
-    process.env["FAST_CACHE_NATIVE_COMPRESS"] = "1";
-    const native = createNativeWalker();
-    if (!native || !native.symbols.walkZstdAvailable()) {
-        return;
-    }
-    const archive = await framedArchive(workspace, tree);
-    expect(isSkippableMagic(archive)).toBe(true);
-
-    // Each skippable frame body is an independent zstd stream (a fragment
-    // may hold several concatenated frames, one per walker handle).
-    const out = path.join(workspace, "native-framed-out");
-    await mkdir(out);
-    const extractor = new TarExtractor({ destination: out });
-    await feedFramedStream(
-        archive,
-        (async function* (): AsyncGenerator<Uint8Array> {})(),
-        extractor
-    );
-    await extractor.finish();
-    expect(await treeManifest(path.join(out, "tree"))).toEqual(await treeManifest(tree));
-});
-
 test("framed archive with native walker preserves every entry", async () => {
     const workspace = await tempDir();
     dirs.push(workspace);
@@ -384,7 +353,6 @@ test("framed archive with native walker preserves every entry", async () => {
     enableFragments();
     process.env["FAST_CACHE_NATIVE_WALK"] = "1";
     process.env["FAST_CACHE_NATIVE_ENCODE"] = "1";
-    delete process.env["FAST_CACHE_NATIVE_COMPRESS"];
     const native = createNativeWalker();
     if (!native) {
         return;

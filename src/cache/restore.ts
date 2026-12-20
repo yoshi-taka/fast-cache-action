@@ -5,11 +5,7 @@
  * libzstd and into the tar extractor. This removes the download temp file and
  * the second read that upstream's tar pipeline performs.
  */
-import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 
 import * as core from "../runtime/core";
 import { CacheReadDeniedMessagePrefix, CompressionMethod } from "../constants";
@@ -43,58 +39,6 @@ import { v2Client } from "./v2";
 import { openDownload, type DownloadStream } from "./http";
 import { downloadConcurrency, isAzureBlobUrl, openRanges } from "./ranges";
 import { startInodePrefetch } from "./inodePrefetch";
-
-/** The action root, both from src/ and from the bundled dist/ layout. */
-function actionRoot(): string {
-    return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-}
-
-/**
- * Native extraction path: stream the archive into the native streaming
- * engine instead of the JS parser and write pool. Used by default on Linux
- * x64 when the binary exists; FAST_CACHE_NATIVE_STREAM=0 falls back.
- */
-async function feedNativeStream(
-    binary: string,
-    stream: DownloadStream,
-    format: ArchiveFormat,
-    destination: string,
-    allowedRoots: string[]
-): Promise<void> {
-    const args = [destination, "4", "batch"];
-    if (format === "zstd") {
-        args.push("--zstd");
-    }
-    for (const root of allowedRoots) {
-        args.push("--allow", root);
-    }
-    const child = spawn(binary, args, { stdio: ["pipe", "inherit", "inherit"] });
-    const exited = new Promise<number>((resolve, reject) => {
-        child.on("error", reject);
-        child.on("exit", code => resolve(code ?? 1));
-    });
-    const send = (chunk: Uint8Array): Promise<void> | undefined => {
-        // The segment returns only once the child consumed the chunk.
-        if (!child.stdin!.write(chunk, () => releaseChunk(chunk))) {
-            return new Promise(resolve => child.stdin!.once("drain", () => resolve()));
-        }
-        return undefined;
-    };
-    try {
-        await send(stream.first);
-        for await (const chunk of stream.rest) {
-            await send(chunk);
-        }
-        child.stdin!.end();
-        const code = await exited;
-        if (code !== 0) {
-            throw new Error(`native extractor exited with ${code}`);
-        }
-    } catch (error) {
-        child.kill("SIGTERM");
-        throw error;
-    }
-}
 
 /** Pooled download chunks carry a release callback for their segment. */
 type Releasable = Uint8Array & { release?: () => void };
@@ -529,27 +473,6 @@ export async function restoreCache(
         if (stream.first.byteLength === 0) {
             throw new Error("Downloaded cache archive is empty");
         }
-        if (process.env["FAST_CACHE_DOWNLOAD_ONLY"] === "1") {
-            const hashing = process.env["FAST_CACHE_DOWNLOAD_HASH"] === "1";
-            const hash = hashing ? createHash("sha256") : undefined;
-            let bytes = stream.first.byteLength;
-            hash?.update(stream.first);
-            releaseChunk(stream.first);
-            for await (const chunk of stream.rest) {
-                bytes += chunk.byteLength;
-                hash?.update(chunk);
-                releaseChunk(chunk);
-            }
-            if (stream.contentLength !== undefined && bytes !== stream.contentLength) {
-                throw new Error(`Incomplete download. Expected ${stream.contentLength} bytes, got ${bytes}`);
-            }
-            metrics.setMeta("downloadOnlyBytes", bytes);
-            core.info(`Downloaded ${bytes} bytes (download only)`);
-            if (hash) {
-                core.info(`Download sha256: ${hash.digest("hex")}`);
-            }
-            return entry.cacheKey;
-        }
         const prefetchSetting = process.env["FAST_CACHE_INODE_PREFETCH"];
         if (
             prefetchSetting === "1" ||
@@ -563,22 +486,6 @@ export async function restoreCache(
         const ownArchive = isOwnArchiveMagic(stream.first);
         const payload =
             ownArchive && !framed ? stripSingleStreamMarker(download) : download;
-        const nativeBinary =
-            process.env["FAST_CACHE_NATIVE_STREAM_BIN"] ??
-            path.join(actionRoot(), "bin", `${process.platform}-${process.arch}`, "fast-cache-stream");
-        if (
-            process.env["FAST_CACHE_NATIVE_STREAM"] !== "0" &&
-            process.platform === "linux" &&
-            format !== "gzip" &&
-            existsSync(nativeBinary)
-        ) {
-            metrics.start("restore.extract");
-            await feedNativeStream(nativeBinary, payload, format, workspace, allowedRoots);
-            if (body) reportBodyTiming(body.timing);
-            metrics.end("restore.extract", { meta: { format, native: true } });
-            core.info("Cache restored successfully (native streaming engine)");
-            return entry.cacheKey;
-        }
         if (ownArchive && process.env["FAST_CACHE_FAST_TAR"] !== "0") {
             extractor.setFastTar(true);
         }
@@ -587,13 +494,7 @@ export async function restoreCache(
         // Node needs frame-aware decoding because its zstd decoder stops after
         // the first frame. Bun can decode the concatenated stream, which is
         // faster on macOS too in the measured samples.
-        // FAST_CACHE_FRAME_STREAM=0/1 overrides the choice for measurements.
-        const frameOverride = process.env["FAST_CACHE_FRAME_STREAM"];
-        const frameStream =
-            framed &&
-            (frameOverride !== undefined
-                ? frameOverride !== "0"
-                : typeof Bun === "undefined");
+        const frameStream = framed && typeof Bun === "undefined";
         const pipelinedZstd =
             !frameStream &&
             shouldPipelineZstd({

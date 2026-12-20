@@ -201,7 +201,7 @@ async function scanBun(pattern: string, cwd: string): Promise<string[]> {
         cwd,
         dot: true,
         onlyFiles: false,
-        followSymlinks: true,
+        followSymlinks: false,
         absolute: false
     })) {
         result.push(item);
@@ -239,7 +239,9 @@ async function walkFallback(
         if (matchesGlob(pattern, relative)) {
             result.push(absolute);
         }
-        if (entry.isDirectory() || entry.isSymbolicLink()) {
+        // A symlink is archived as a symlink; never traverse it during glob
+        // expansion because it could point outside the configured root.
+        if (entry.isDirectory()) {
             await walkFallback(absolute, pattern, result, seen, signal);
         }
     }
