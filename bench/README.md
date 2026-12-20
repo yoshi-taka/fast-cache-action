@@ -227,6 +227,49 @@ backlog was capped at 64 MiB (it was 0.8–1.35 GiB before), versus
 remaining gap is Bun allocator/GC retention, which the current plan leaves
 for allocator work rather than trading away save wins.
 
+### Final multi-platform performance comparison
+
+[Run 50584802036](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50584802036)
+compared the current build against `actions/cache@55cc8345` on all five
+repositories (cobra, grpc-go, terraform, prometheus, etcd) across Linux x64,
+Linux arm64, Windows and macOS. Each condition ran on one VM for two rounds
+with reversed order (round 1 fast save first / upstream restore first; round 2
+reversed); every restore checked `cache-hit` and `go mod verify`. Mean of the
+two rounds, delta = (fast − upstream) / upstream; negative is faster.
+
+| platform | repo | cache MiB | save fast / upstream | delta | restore fast / upstream | delta |
+|---|---|---:|---:|---:|---:|---:|
+| Linux x64 | cobra | 2 | 911 / 1061 | -14.1% | 738 / 1131 | -34.7% |
+| Linux x64 | grpc-go | 168 | 714 / 1588 | -55.1% | 627 / 984 | -36.2% |
+| Linux x64 | terraform | 1757 | 6680 / 11495 | -41.9% | 7151 / 12151 | -41.2% |
+| Linux x64 | prometheus | 2405 | 7368 / 9471 | -22.2% | 7871 / 15550 | -49.4% |
+| Linux x64 | etcd | 1949 | 5947 / 7284 | -18.4% | 5781 / 10963 | -47.3% |
+| Linux arm64 | cobra | 2 | 533 / 629 | -15.3% | 388 / 594 | -34.6% |
+| Linux arm64 | grpc-go | 168 | 885 / 1768 | -49.9% | 970 / 1227 | -21.0% |
+| Linux arm64 | terraform | 1757 | 6762 / 11236 | -39.8% | 6499 / 9752 | -33.4% |
+| Linux arm64 | prometheus | 2405 | 6394 / 7659 | -16.5% | 5781 / 10367 | -44.2% |
+| Linux arm64 | etcd | 1949 | 5365 / 11836 | -54.7% | 4638 / 8508 | -45.5% |
+| Windows | cobra | 2 | 475 / 813 | -41.5% | 400 / 724 | -44.8% |
+| Windows | grpc-go | 168 | 1660 / 4344 | -61.8% | 3149 / 4693 | -32.9% |
+| Windows | terraform | 1757 | 22713 / 51137 | -55.6% | 56054 / 75037 | -25.3% |
+| Windows | prometheus | 2405 | 13967 / 41784 | -66.6% | 36877 / 45690 | -19.3% |
+| Windows | etcd | 1949 | 12906 / 23799 | -45.8% | 31893 / 31788 | 0.3% |
+| macOS | cobra | 2 | 1297 / 1633 | -20.6% | 1220 / 1709 | -28.6% |
+| macOS | grpc-go | 168 | 2538 / 3145 | -19.3% | 3971 / 3889 | 2.1% |
+| macOS | terraform | 1757 | 56063 / 68755 | -18.5% | 28022 / 40110 | -30.1% |
+| macOS | prometheus | 2405 | 42036 / 56169 | -25.2% | 31276 / 38492 | -18.7% |
+| macOS | etcd | 1949 | 33079 / 41901 | -21.1% | 23304 / 35801 | -34.9% |
+
+Save won all 20 conditions and restore 18 of 20 in the two-round matrix. The
+two marginal restore losses (macOS grpc-go +2.1%, 1/2 rounds; Windows etcd
++0.3%, 1/2 rounds) were rechecked with four additional alternating rounds in
+[run 50586078972](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50586078972):
+macOS grpc-go fast 4241 vs upstream 4741 ms (-10.6%, fast won 3/4) and Windows
+etcd fast 22428 vs upstream 25809 ms (-13.1%, fast won 3/4). Neither loss
+reproduced; no condition- specific bottleneck was needed. The focused
+recheck workflow was temporary and removed after the run; the full final
+matrix remains in `.github/workflows/final-perf.yml` as dispatch-only.
+
 ### TCC versus gcc -O2
 
 [Run 50313762362](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50313762362)

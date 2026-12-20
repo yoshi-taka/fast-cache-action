@@ -74,6 +74,9 @@ disabled when `encode` is set. There is no cross-thread sharing.
    released only when its body stream has closed or been cancelled; if the
    server answers early and the runtime leaves the body stream unsettled, or
    if the request fails, the pooled block is quarantined rather than recycled.
+   Repeated quarantines consume the fixed pool's capacity instead of growing
+   it; once exhausted, another borrowed block acquisition fails rather than
+   allocating without bound.
 9. **Failure:** if zstd reports an error, the walker is marked failed; JS
    aborts the save. No partially compressed frame is uploaded as a complete
    one.

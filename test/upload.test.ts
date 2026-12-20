@@ -196,6 +196,13 @@ test("early HTTP responses do not recycle borrowed block buffers", async () => {
         expect(stats.uploadBufferPoolCapacity).toBe(2);
         expect(stats.uploadBufferPoolAllocated).toBe(2);
         expect(stats.uploadBufferPoolQuarantined).toBe(2);
+        // Repeated quarantines consume the fixed pool instead of growing it.
+        await expect(sink.write(data)).rejects.toThrow(/pool exhausted/);
+        const after = (
+            sink as unknown as { builder: { stats(): Record<string, number> } }
+        ).builder.stats();
+        expect(after.uploadBufferPoolAllocated).toBe(2);
+        expect(after.uploadBufferPoolQuarantined).toBe(2);
     } finally {
         globalThis.fetch = originalFetch;
     }
