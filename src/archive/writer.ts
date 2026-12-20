@@ -11,7 +11,7 @@
  * temporary tar, no child process.
  */
 import {
-    closeSync, constants, createReadStream, lstatSync, mkdtempSync, openSync, readFileSync,
+    closeSync, constants, createReadStream, lstatSync, mkdtempSync, openSync, opendirSync, readFileSync,
     readdirSync, readlinkSync, readSync, rmSync
 } from "node:fs";
 import type { Stats } from "node:fs";
@@ -251,13 +251,68 @@ export async function* createTarStream(options: TarCreateOptions): AsyncGenerato
     yield* batchChunks(createRawTarStream(options));
 }
 
+function syncReadPreferred(): boolean {
+    const value = process.env["FAST_CACHE_SYNC_READ"];
+    return value === undefined || value === "auto"
+        ? process.platform === "linux"
+        : value === "1";
+}
+
+function isSmallTree(roots: string[], limit: number): boolean {
+    let entries = 0;
+    const stack = [...roots];
+    while (stack.length > 0) {
+        const dir = stack.pop()!;
+        let handle;
+        try {
+            handle = opendirSync(dir);
+        } catch {
+            continue;
+        }
+        try {
+            for (;;) {
+                const item = handle.readSync();
+                if (!item) {
+                    break;
+                }
+                entries++;
+                if (entries > limit) {
+                    return false;
+                }
+                if (item.isDirectory()) {
+                    stack.push(path.join(dir, item.name));
+                }
+            }
+        } catch {
+            // Match the walker: unreadable directories are skipped.
+        } finally {
+            try {
+                handle.closeSync();
+            } catch {
+                // already closed
+            }
+        }
+    }
+    return true;
+}
+
 /**
  * Single-root archive stream that respects the platform read policy: async
  * read-ahead on macOS/Windows (or FAST_CACHE_SYNC_READ=0), slab reads on
- * Linux. Native E1 compression only exists on the iterative path.
+ * Linux. On macOS, tiny trees skip promise allocation and use the synchronous
+ * iterative path. Native E1 compression only exists on the iterative path.
  */
 export function createSingleTarStream(options: TarCreateOptions): AsyncGenerator<Uint8Array> {
     if (options.compress === true || options.linkedFilesOnly || options.reemitParentDirs) {
+        return createIterativeTarStream(options);
+    }
+    if (
+        !syncReadPreferred() &&
+        process.platform === "darwin" &&
+        (process.env["FAST_CACHE_SYNC_READ"] === undefined ||
+            process.env["FAST_CACHE_SYNC_READ"] === "auto") &&
+        isSmallTree(options.roots, 1024)
+    ) {
         return createIterativeTarStream(options);
     }
     return createTarStream(options);
@@ -956,11 +1011,7 @@ async function* createRawTarStream(options: TarCreateOptions): AsyncGenerator<Ui
     // Linux syscalls are cheap and the promise wrapper dominates small-file
     // reads; macOS/Windows benefit more from read-ahead. Both paths are kept
     // available through FAST_CACHE_SYNC_READ.
-    const syncReadValue = process.env["FAST_CACHE_SYNC_READ"];
-    const syncRead =
-        syncReadValue === undefined || syncReadValue === "auto"
-            ? process.platform === "linux"
-            : syncReadValue === "1";
+    const syncRead = syncReadPreferred();
     const timing = metrics.metricsEnabled();
     if (syncRead) {
         yield* createIterativeTarStream(options);
