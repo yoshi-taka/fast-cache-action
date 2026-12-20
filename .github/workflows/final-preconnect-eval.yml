@@ -51,7 +51,7 @@ jobs:
             console.log("cache", Math.ceil(bytes / 1048576), "MiB", files, "files");
           ' "$RUNNER_TEMP/modcache" "$RUNNER_TEMP"
       - name: Initialize timings
-        run: : > "$RUNNER_TEMP/timings.tsv"
+        run: ': > "$RUNNER_TEMP/timings.tsv"'
       - name: Start FAST_SAVE_R1
         run: bun -e 'console.log(Date.now())' > "$RUNNER_TEMP/timer.FAST_SAVE_R1"
       - name: Save with fast-cache (R1)
