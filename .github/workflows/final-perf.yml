@@ -19,6 +19,9 @@ jobs:
   compare:
     strategy:
       fail-fast: false
+      # Stay below the repository's cache storage quota while long jobs keep
+      # their save entries alive for the paired restores.
+      max-parallel: 3
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
         repo:
