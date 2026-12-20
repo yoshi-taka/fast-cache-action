@@ -132,12 +132,14 @@ matrix above:
   threshold, 64 in-flight files, 128 MiB buffered budget, GC every 10,000
   files. Bun uses bounded ranged downloads on GitHub-hosted runners (16 on
   Linux, 8 on macOS and Windows); Node uses one GET.
-- Save: zstd (external CLI when present, in-process fallback), level 3
-  (level 5 for larger macOS saves), 4 MiB v2 upload blocks with 8 in flight,
-  32 MiB v1 chunks, parallel fragments for large trees, native walker/tar
-  encoding on Linux x64/arm64 Bun, and native small-file writes on Linux x64
-  Bun. Speculative shard preconnect is off (`FAST_CACHE_PRECONNECT_COUNT=0`);
-  ordinary `fetch.preconnect` warm-up is on.
+- Save: zstd (external CLI when present, in-process fallback), level 3 on
+  all platforms, 4 MiB v2 upload blocks with 8 in flight, 32 MiB v1 chunks,
+  parallel fragments for large trees, native walker/tar encoding on Linux
+  x64/arm64 Bun (including PAX and hardlinks), and native small-file writes
+  on Linux x64 Bun. The external zstd child uses one fewer thread than the
+  available CPUs on Linux and automatic threads (`-T0`) on macOS. Speculative
+  shard preconnect is off (`FAST_CACHE_PRECONNECT_COUNT=0`); ordinary
+  `fetch.preconnect` warm-up is on.
 - Hosted Linux optimizations: `FAST_CACHE_NOATIME` and
   `FAST_CACHE_INODE_PREFETCH` are on for GitHub-hosted Linux runners (inode
   prefetch also requires x64 and Bun and skips archives below 16 MiB).

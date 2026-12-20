@@ -2341,6 +2341,10 @@ The reusable evaluation harness and dispatch-only workflow live in
 `.github/workflows/release-perf.yml` (the runner checks out the exact release
 commits; no local clone or development-branch archive code is used).
 
+The follow-up diagnostics and v0.3 fixes for the Playwright macOS save and
+pnpm Linux arm64 save losses are in
+[bench/v0.3-perf-investigation.md](v0.3-perf-investigation.md).
+
 ## Reproducing on a runner
 
 Local production comparison (no cache service credentials needed):

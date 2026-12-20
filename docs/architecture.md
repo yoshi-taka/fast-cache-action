@@ -130,9 +130,11 @@ the JS walk, which remains the fallback on other hosts and when
 `FAST_CACHE_NATIVE_WALK=0` is set. On Linux x64 and arm64 the directory reader
 uses direct `getdents64` syscalls (`linux_dirent64` is shared by both ABIs);
 other POSIX hosts use `readdir`. The native encoder can also write the
-ustar header and stream the payload straight into the output buffer; entries
-that need PAX records or hardlink identity stay on the JS encoder, and both
-kinds are interleaved in archive order. The portable tar-header checksum uses
+ustar header, PAX paths/linkpaths, hardlink entries and stream the payload
+straight into the output buffer, tracking inode identity per encoder stream;
+fragment children with deferred hardlinks still hand those entries back to
+the JS sidecar so the parent links frame stays complete, and both kinds are
+interleaved in archive order. The portable tar-header checksum uses
 a 64-bit SWAR byte sum rather than a scalar byte loop, which matters under
 TinyCC on arm64 where the encoder itself runs unoptimised. On macOS and Windows a single root
 without fragment planning uses async read-ahead (`fs/promises` `readFile` on
@@ -360,9 +362,9 @@ are low-risk to skip, but their saving is small compared with open/write/close.
   checks index references to identify live content. For these workloads,
   check whether the cache directory exists before restore and measure
   the install or build itself: a cache hit need not read every entry.
-- Save uses the `zstd` CLI when available (multi-threaded by default, level
-  3, or level 5 for larger macOS saves where they are source-bound; tiny
-  archives use level 3; `FAST_CACHE_ZSTD_LEVEL`/`FAST_CACHE_ZSTD_THREADS`
+- Save uses the `zstd` CLI when available (multi-threaded, level 3 on all
+  platforms; macOS uses automatic thread count `-T0` and Linux leaves one
+  core for producer/upload; `FAST_CACHE_ZSTD_LEVEL`/`FAST_CACHE_ZSTD_THREADS`
   override level and threads), with Bun's `node:zlib` zstd stream as
   fallback. Restore uses Bun's libzstd streaming decoder.
 - A full GC every 10,000 extracted files keeps RSS bounded on million-file

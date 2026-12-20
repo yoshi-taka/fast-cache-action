@@ -68,3 +68,21 @@ collection, and the cleanup job removes any entries left by failed jobs.
 
 The completed v0.2.0 evaluation is recorded in
 [`bench/v0.2.0-release-eval.md`](../v0.2.0-release-eval.md).
+
+## Targeted diagnostics
+
+`release-perf-diag.yml` and `bench/release-eval/diag.ts` isolate the v0.2.0
+defeat conditions:
+
+- `playwright`: macOS save variants (zstd level 1/3/5, threads, upload block
+  size and concurrency, sync read), upload-only comparison on one fixed
+  archive, and per-file compression sampling.
+- `pnpm`: Linux arm64 store hardlink/inode structure, native walker/encoder
+  coverage, nlink=1 copy comparison, JS fallback comparisons.
+- `python`: six independent macOS VMs repeating the alternating restore test.
+
+Dispatch with `gh workflow run release-perf-diag.yml --ref <branch> -f
+suites=playwright,pnpm,python`. The `fast_source=branch` input runs the
+dispatched branch's built `dist/` instead of the v0.2.0 tag for fix
+validation. Findings and fixes are recorded in
+[`bench/v0.3-perf-investigation.md`](../v0.3-perf-investigation.md).
