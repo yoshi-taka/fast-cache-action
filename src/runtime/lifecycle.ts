@@ -6,6 +6,7 @@
  * non-fatal save failure policy.
  */
 import * as core from "./core";
+import * as metrics from "../metrics";
 import { isFeatureAvailable } from "../cache/config";
 import { restoreCache } from "../cache/restore";
 import { saveCache } from "../cache/save";
@@ -232,21 +233,28 @@ export async function saveImpl(
 async function upload(stateProvider: CacheStateProvider, deps: SaveDependencies) {
     const isAvailable = deps.isCacheFeatureAvailable ?? isFeatureAvailable;
     const save = deps.saveCache ?? saveCache;
+    metrics.start("save.lifecycle");
 
     if (!(await isAvailable())) {
+        metrics.end("save.lifecycle");
         core.warning("Cache service is not available. Skipping save.");
         return;
     }
-    if (!hasRef()) return;
+    if (!hasRef()) {
+        metrics.end("save.lifecycle");
+        return;
+    }
 
     const primaryKey = stateProvider.getState(StateCacheKey) || core.getInput(InputKey);
     if (!primaryKey) {
+        metrics.end("save.lifecycle");
         core.info("No cache key was found. Skipping save.");
         return;
     }
 
     const matchedKey = stateProvider.getState(StateCacheResult);
     if (matchedKey && isExactKeyMatch(primaryKey, matchedKey)) {
+        metrics.end("save.lifecycle");
         core.info(`Cache hit occurred on the primary key ${primaryKey}. Not saving cache.`);
         return;
     }
@@ -254,6 +262,7 @@ async function upload(stateProvider: CacheStateProvider, deps: SaveDependencies)
     const cachePaths = getInputAsArray(InputPath, { required: true });
     const crossOs = getBooleanInput(InputEnableCrossOsArchive);
     const uploadChunkSize = core.getIntInput(InputUploadChunkSize);
+    metrics.end("save.lifecycle");
     const cacheId = await save(cachePaths, primaryKey, { uploadChunkSize }, crossOs);
     if (cacheId !== -1) core.info(`Cache saved successfully (id ${cacheId}).`);
     return cacheId;

@@ -72,6 +72,7 @@ export async function saveCache(
     options: CacheOptions = {},
     enableCrossOsArchive = false
 ): Promise<number> {
+    metrics.start("save.setup");
     checkPaths(paths);
     checkKey(key);
     const cacheMode = getCacheMode();
@@ -85,6 +86,7 @@ export async function saveCache(
     core.debug(`Cache service version: ${serviceVersion}`);
     const compressionMethod = detectCompressionMethod();
     const workspace = workspacePath();
+    metrics.end("save.setup");
     metrics.start("save.resolve");
     const resolved = await resolvePaths(paths, workspace);
     metrics.end("save.resolve");
@@ -226,8 +228,31 @@ async function streamArchive(
         framed || method === CompressionMethod.Gzip
             ? rawSource
             : (async function* () {
-                  yield SINGLE_STREAM_MARKER;
-                  yield* rawSource;
+                  // Start walking/reading/compressing before yielding the
+                  // marker: the marker must not make the caller wait for the
+                  // reservation before archive production begins.
+                  const iterator = rawSource[Symbol.asyncIterator]();
+                  let done = false;
+                  try {
+                      const first = await iterator.next();
+                      done = first.done === true;
+                      yield SINGLE_STREAM_MARKER;
+                      if (!first.done) {
+                          yield first.value;
+                          for (;;) {
+                              const next = await iterator.next();
+                              if (next.done) {
+                                  done = true;
+                                  break;
+                              }
+                              yield next.value;
+                          }
+                      }
+                  } finally {
+                      if (!done) {
+                          await iterator.return?.().catch(() => undefined);
+                      }
+                  }
               })();
     metrics.start("save.upload");
     let uploaded = 0;

@@ -34,7 +34,6 @@ function bootstrap(mode: string): string {
 "use strict";
 const path = require("node:path");
 const fs = require("node:fs");
-const { spawn } = require("node:child_process");
 
 const root = path.resolve(__dirname, "../..");
 const mode = ${JSON.stringify(mode)};
@@ -81,6 +80,7 @@ function tryRun(file, args, label) {
     }
     return new Promise(resolve => {
         stamp("spawn " + name);
+        const { spawn } = require("node:child_process");
         const child = spawn(file, args, { stdio: "inherit", env: process.env });
         let settled = false;
         const finish = code => {

@@ -9,6 +9,7 @@ import {
 } from "node:zlib";
 import { Transform } from "node:stream";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { availableParallelism, cpus } from "node:os";
 
 import { CompressionMethod } from "../constants";
 import * as metrics from "../metrics";
@@ -187,10 +188,20 @@ function saveZstdLevel(small = false): number {
     return Number.isFinite(parsed) ? Math.max(1, Math.min(22, parsed)) : fallback;
 }
 
+function defaultZstdThreads(): string {
+    const count = typeof availableParallelism === "function"
+        ? availableParallelism()
+        : cpus().length;
+    // Leave a core for the tar producer and upload loop. TinyC/JS handles
+    // every entry while zstd compresses, so using every core for zstd was
+    // slower on the 4-vCPU arm64 runner (about 7-10% in local mock saves).
+    return count >= 3 ? String(count - 1) : "0";
+}
+
 export function createSaveCompressor(method: CompressionMethod): Transform {
     if (method !== CompressionMethod.Gzip && zstdProcessAvailable()) {
         const level = saveZstdLevel();
-        const threads = process.env["FAST_CACHE_ZSTD_THREADS"] ?? "0";
+        const threads = process.env["FAST_CACHE_ZSTD_THREADS"] ?? defaultZstdThreads();
         return new ZstdProcessCompressor(["-q", `-${level}`, `-T${threads}`]);
     }
     return createCompressor(

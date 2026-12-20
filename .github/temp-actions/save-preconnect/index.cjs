@@ -2,7 +2,7 @@ const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const root = path.resolve(__dirname, "../../..");
-const script = path.join(root, "dist", "bun", "index.js");
+const script = path.join(root, "dist", "bun", "save.js");
 const mode = "save-only";
 function findBun() {
   const p = process.env.PATH || "";
