@@ -402,7 +402,7 @@ case "$cmd" in
     export_env
     install_build warm
     test_cache warm
-    node "$ROOT/bench/race/host.cjs" --dir "$WORK" --out "$RES/host.json" >/dev/null 2>&1 || true
+    node "$ROOT/bench/race/host.cjs" --dir "$RUN_ROOT" --out "$RES/host.json" >/dev/null 2>&1 || true
     if [ "$ECOSYSTEM" = "playwright" ]; then
       local_head="generated"
     else

@@ -88,15 +88,12 @@ function defaultPlan(
 
 function compressSample(chunks: Uint8Array[], level: number): { bytes: number; ms: number } {
     if (chunks.length === 0) return { bytes: 0, ms: 0 };
+    const buffer = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
     const started = performance.now();
-    let bytes = 0;
-    for (const chunk of chunks) {
-        const squeeze = zstdCompressSync(chunk, {
-            params: { [zlibConstants.ZSTD_c_compressionLevel]: level }
-        });
-        bytes += squeeze.byteLength;
-    }
-    return { bytes, ms: performance.now() - started };
+    const squeeze = zstdCompressSync(buffer, {
+        params: { [zlibConstants.ZSTD_c_compressionLevel]: level }
+    });
+    return { bytes: squeeze.byteLength, ms: performance.now() - started };
 }
 
 export function sampleAdaptiveCompression(roots: string[]): AdaptiveCompressionPlan {
@@ -108,7 +105,7 @@ export function sampleAdaptiveCompression(roots: string[]): AdaptiveCompressionP
     }
     const scanLimit = Math.floor(numberEnv("FAST_CACHE_ADAPTIVE_SCAN_LIMIT", 1024));
     const maxFiles = Math.max(1, Math.floor(numberEnv("FAST_CACHE_ADAPTIVE_SAMPLE_FILES", 8)));
-    const sliceBytes = Math.max(4096, Math.floor(numberEnv("FAST_CACHE_ADAPTIVE_SAMPLE_BYTES", 64 * 1024)));
+    const sliceBytes = Math.max(4096, Math.floor(numberEnv("FAST_CACHE_ADAPTIVE_SAMPLE_BYTES", 128 * 1024)));
     const uploadMBps = numberEnv("FAST_CACHE_ADAPTIVE_UPLOAD_MBPS", 60);
     const totalStart = performance.now();
     const scanStart = performance.now();

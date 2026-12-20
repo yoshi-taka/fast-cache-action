@@ -586,9 +586,10 @@ async function runPnpm(): Promise<any> {
 
 async function runHardlink(): Promise<any> {
     runHelper(["warm"]);
-    const saved = invokeSave({ label: "cache", action: "fast" }, 0, true);
-    const key = saved.key;
-    waitForCacheVisible(key);
+    const savedFast = invokeSave({ label: "fast-cache", action: "fast" }, 0, true);
+    const savedUpstream = invokeSave({ label: "upstream-cache", action: "upstream" }, 0, true);
+    waitForCacheVisible(savedFast.key);
+    waitForCacheVisible(savedUpstream.key);
     const variants: Array<{ label: string; action: Variant; env: Record<string, string> }> = [
         { label: "upstream", action: "upstream", env: {} },
         { label: "fast-seq", action: "fast", env: { FAST_CACHE_HARDLINK_CONCURRENCY: "1" } },
@@ -601,6 +602,7 @@ async function runHardlink(): Promise<any> {
         const ordered = round % 2 === 1 ? variants : [...variants].reverse();
         for (const variant of ordered) {
             runHelper(["reset"]);
+            const key = variant.action === "upstream" ? savedUpstream.key : savedFast.key;
             const result = invokeRestore(
                 variant.label,
                 round,
@@ -614,11 +616,11 @@ async function runHardlink(): Promise<any> {
     }
     // Verify the restored cache still builds and tests after the parallel path.
     runHelper(["reset"]);
-    const verifyRestore = invokeRestore("fast-verify", 1, key, {}, "fast");
+    const verifyRestore = invokeRestore("fast-verify", 1, savedFast.key, {}, "fast");
     runHelper(["stats-check", "hardlink-fast-verify"]);
     runHelper(["measure", "hardlink-verify"]);
     runHelper(["test", "hardlink-verify"]);
-    return { suite: "hardlink", saved, restores, verifyRestore };
+    return { suite: "hardlink", savedFast, savedUpstream, restores, verifyRestore };
 }
 
 let failure: string | undefined;
