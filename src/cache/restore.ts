@@ -490,13 +490,16 @@ export async function restoreCache(
     const allowedRoots = allowedRootsForPatterns(paths, workspace);
     const noatimeRoots = noatimeRootsFromEnv(paths, workspace);
     // startInodePrefetch applies the hosted-runner gate itself and honors an
-    // explicit FAST_CACHE_INODE_PREFETCH=0.
-    const prefetch = startInodePrefetch(noatimeRootsForPaths(paths, workspace));
+    // explicit FAST_CACHE_INODE_PREFETCH=0. Start it only for large archives
+    // once the content length is known: the helper teardown can outlast a
+    // tiny restore by hundreds of milliseconds.
+    const InodePrefetchMinBytes = 64 * 1024 * 1024;
+    let prefetch: ReturnType<typeof startInodePrefetch>;
     const extractor = new TarExtractor({
         destination: workspace,
         allowedRoots,
         noatimeRoots,
-        onDirectoryCreated: prefetch?.created,
+        onDirectoryCreated: createdPath => prefetch?.created(createdPath),
         concurrency: parseInt(process.env["FAST_CACHE_EXTRACT_CONCURRENCY"] ?? "64", 10),
         maxBufferedBytes: parseInt(process.env["FAST_CACHE_MAX_BUFFERED_BYTES"] ?? String(128 * 1024 * 1024), 10),
         onWarning: message => core.debug(message)
@@ -546,6 +549,14 @@ export async function restoreCache(
                 core.info(`Download sha256: ${hash.digest("hex")}`);
             }
             return entry.cacheKey;
+        }
+        const prefetchSetting = process.env["FAST_CACHE_INODE_PREFETCH"];
+        if (
+            prefetchSetting === "1" ||
+            stream.contentLength === undefined ||
+            stream.contentLength >= InodePrefetchMinBytes
+        ) {
+            prefetch = startInodePrefetch(noatimeRootsForPaths(paths, workspace));
         }
         const format = detectArchiveFormat(stream.first);
         const framed = isFramedArchiveMagic(stream.first);
