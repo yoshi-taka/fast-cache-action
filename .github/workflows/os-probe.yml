@@ -20,36 +20,30 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - tag: mac-restore-prometheus-extract
-            os: macos-latest
-            repo: prometheus/prometheus
-            mode: restore
-            rounds: "1"
-            variants: '[{"name":"default","env":{}},{"name":"workers8","env":{"FAST_CACHE_WRITE_WORKERS":"8"}},{"name":"native4","env":{"FAST_CACHE_NATIVE_WRITE":"1"}}]'
-          - tag: mac-restore-grpc-extract
+          - tag: mac-restore-grpc-check
             os: macos-latest
             repo: grpc/grpc-go
             mode: restore
-            rounds: "2"
-            variants: '[{"name":"default","env":{}},{"name":"workers8","env":{"FAST_CACHE_WRITE_WORKERS":"8"}},{"name":"native4","env":{"FAST_CACHE_NATIVE_WRITE":"1"}}]'
-          - tag: win-restore-prometheus-extract
-            os: windows-latest
+            rounds: "4"
+            variants: '[{"name":"default","env":{}},{"name":"js4","env":{"FAST_CACHE_NATIVE_WRITE":"0"}},{"name":"native8","env":{"FAST_CACHE_WRITE_WORKERS":"8"}},{"name":"slowtar","env":{"FAST_CACHE_FAST_TAR":"0"}}]'
+          - tag: mac-restore-prometheus-check
+            os: macos-latest
             repo: prometheus/prometheus
             mode: restore
             rounds: "1"
-            variants: '[{"name":"default","env":{}},{"name":"workers4","env":{"FAST_CACHE_WRITE_WORKERS":"4"}},{"name":"workers8","env":{"FAST_CACHE_WRITE_WORKERS":"8"}}]'
-          - tag: mac-save-terraform-prefetch
+            variants: '[{"name":"default","env":{}},{"name":"js4","env":{"FAST_CACHE_NATIVE_WRITE":"0"}},{"name":"slowtar","env":{"FAST_CACHE_FAST_TAR":"0"}}]'
+          - tag: mac-save-terraform-prefetch2
             os: macos-latest
             repo: hashicorp/terraform
             mode: save
             rounds: "1"
-            variants: '[{"name":"default","env":{}},{"name":"prefetch256","env":{"FAST_CACHE_PREFETCH":"256"}},{"name":"readfile","env":{"FAST_CACHE_BUN_READ":"0"}}]'
-          - tag: mac-save-grpc-prefetch
-            os: macos-latest
-            repo: grpc/grpc-go
-            mode: save
-            rounds: "1"
-            variants: '[{"name":"default","env":{}},{"name":"prefetch256","env":{"FAST_CACHE_PREFETCH":"256"}},{"name":"readfile","env":{"FAST_CACHE_BUN_READ":"0"}}]'
+            variants: '[{"name":"default","env":{}},{"name":"prefetch256","env":{"FAST_CACHE_PREFETCH":"256"}},{"name":"prefetch512","env":{"FAST_CACHE_PREFETCH":"512"}},{"name":"bunfile","env":{"FAST_CACHE_BUN_READ":"1"}}]'
+          - tag: win-restore-etcd-workers
+            os: windows-latest
+            repo: etcd-io/etcd
+            mode: restore
+            rounds: "2"
+            variants: '[{"name":"default","env":{}},{"name":"workers0","env":{"FAST_CACHE_WRITE_WORKERS":"0"}}]'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
