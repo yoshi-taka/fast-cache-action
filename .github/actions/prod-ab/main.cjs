@@ -90,15 +90,19 @@ function hashTree(root) {
   return out;
 }
 
-function verifyRestore(key) {
-  const restoreDir = fs.mkdtempSync(path.join(tmp, "prodrestore-"));
+function verifyRestore(key, expected) {
   const work = fs.mkdtempSync(path.join(tmp, "prodverify-"));
+  try {
+    fs.rmSync(fixture, { recursive: true, force: true });
+  } catch {
+    // Already gone.
+  }
   const env = {
     ...process.env,
-    INPUT_PATH: restoreDir,
+    INPUT_PATH: fixture,
     INPUT_KEY: key,
-    INPUT_ENABLE_CROSS_OS_ARCHIVE: "false",
-    INPUT_FAIL_ON_CACHE_MISS: "true",
+    INPUT_ENABLECROSSOSARCHIVE: "false",
+    "INPUT_FAIL-ON-CACHE-MISS": "true",
     FAST_CACHE_METRICS_FILE: path.join(work, "restore-metrics.jsonl"),
     GITHUB_OUTPUT: path.join(work, "output"),
     GITHUB_STATE: path.join(work, "state"),
@@ -114,12 +118,9 @@ function verifyRestore(key) {
   });
   const restoreMs = Math.round((performance.now() - started) * 10) / 10;
   let match = false;
-  let expectedFiles = 0;
   let actualFiles = 0;
   try {
-    const expected = hashTree(fixture);
-    const actual = hashTree(restoreDir);
-    expectedFiles = expected.size;
+    const actual = hashTree(fixture);
     actualFiles = actual.size;
     match = expected.size === actual.size && [...expected].every(([name, hash]) => actual.get(name) === hash);
   } catch (error) {
@@ -131,13 +132,13 @@ function verifyRestore(key) {
       exit: child.status,
       restoreMs,
       match,
-      expectedFiles,
+      expectedFiles: expected.size,
       actualFiles,
+      stdout: String(child.stdout).trim().slice(-300),
       stderr: child.status === 0 ? undefined : String(child.stderr).slice(-500)
     })}`
   );
   try {
-    fs.rmSync(restoreDir, { recursive: true, force: true });
     fs.rmSync(work, { recursive: true, force: true });
   } catch {
     // ignore
@@ -154,6 +155,9 @@ for (let round = 1; round <= rounds; round++) {
     }
   }
 }
-for (const key of lastActive.values()) {
-  verifyRestore(key);
+if (lastActive.size > 0) {
+  const expected = hashTree(fixture);
+  for (const key of lastActive.values()) {
+    verifyRestore(key, expected);
+  }
 }
