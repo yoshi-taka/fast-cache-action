@@ -1,0 +1,237 @@
+name: Release performance
+
+# Dispatch-only evaluation of the released v0.2.0 distribution against
+# actions/cache v6.1.0. Each condition uses one disposable VM, alternating
+# variants over multiple rounds, and records save, restore, dependency
+# install/build, smoke test, cache size and compression data.
+on:
+  workflow_dispatch:
+    inputs:
+      ecosystems:
+        description: "Comma-separated ecosystems (go,npm,pnpm,rust,python,java,ruby,c,playwright)"
+        required: false
+        default: "go,npm,pnpm,rust,python,java,ruby,c,playwright"
+      platforms:
+        description: "Comma-separated platforms (linux-x64,linux-arm64,macos,windows)"
+        required: false
+        default: "linux-x64,linux-arm64,macos,windows"
+      rounds:
+        description: "Alternating rounds per condition (1-5)"
+        required: false
+        default: "2"
+      max_parallel:
+        description: "Concurrent condition jobs"
+        required: false
+        default: "4"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-perf-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - id: matrix
+        env:
+          ECOSYSTEMS: ${{ inputs.ecosystems }}
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          node - <<'NODE' >> "$GITHUB_OUTPUT"
+          const ecosystems = (process.env.ECOSYSTEMS || "").split(",").map(v => v.trim()).filter(Boolean);
+          const platforms = (process.env.PLATFORMS || "").split(",").map(v => v.trim()).filter(Boolean);
+          const knownEcosystems = new Set(["go", "npm", "pnpm", "rust", "python", "java", "ruby", "c", "playwright"]);
+          const osByPlatform = {
+            "linux-x64": "ubuntu-latest",
+            "linux-arm64": "ubuntu-24.04-arm",
+            "macos": "macos-latest",
+            "windows": "windows-latest"
+          };
+          if (!ecosystems.length || !platforms.length) throw new Error("select at least one ecosystem and platform");
+          for (const ecosystem of ecosystems) {
+            if (!knownEcosystems.has(ecosystem)) throw new Error(`unknown ecosystem: ${ecosystem}`);
+          }
+          const include = [];
+          for (const platform of platforms) {
+            if (!osByPlatform[platform]) throw new Error(`unknown platform: ${platform}`);
+            for (const ecosystem of ecosystems) {
+              include.push({ id: `${ecosystem}-${platform}`, ecosystem, platform, os: osByPlatform[platform] });
+            }
+          }
+          console.log("matrix=" + JSON.stringify({ include }));
+          NODE
+
+  evaluate:
+    needs: plan
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      ECOSYSTEM: ${{ matrix.ecosystem }}
+      PLATFORM: ${{ matrix.platform }}
+      EVAL_ID: ${{ matrix.id }}
+      EVAL_ROUNDS: ${{ inputs.rounds }}
+      EVAL_FAST_REF: "yoshi-taka/fast-cache-action@v0.2.0"
+      EVAL_UPSTREAM_REF: "actions/cache@v6.1.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check out released fast-cache-action v0.2.0 distribution
+        uses: actions/checkout@v4
+        with:
+          repository: yoshi-taka/fast-cache-action
+          ref: 1cc9a0a35249fea291c6589f10fa2e2d4ddbf926
+          path: .eval-actions/fast
+          persist-credentials: false
+
+      - name: Check out actions/cache v6.1.0 distribution
+        uses: actions/checkout@v4
+        with:
+          repository: actions/cache
+          ref: 55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+          path: .eval-actions/upstream
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - if: matrix.ecosystem == 'go'
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+
+      - if: matrix.ecosystem == 'rust'
+        uses: dtolnay/rust-toolchain@stable
+
+      - if: matrix.ecosystem == 'python'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - if: matrix.ecosystem == 'python'
+        name: Install uv
+        run: python -m pip install --disable-pip-version-check uv
+
+      - if: matrix.ecosystem == 'java'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - if: matrix.ecosystem == 'ruby'
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: false
+
+      - if: matrix.ecosystem == 'pnpm'
+        name: Install pnpm
+        run: npm install -g pnpm@12.29.0
+
+      - if: matrix.ecosystem == 'c'
+        name: Install ccache and ninja
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            sudo apt-get update
+            sudo apt-get install -y ccache ninja-build
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            brew install ccache ninja
+          else
+            choco install ccache ninja -y --no-progress
+          fi
+
+      - name: Verify release distribution revisions
+        run: |
+          test "$(git -C .eval-actions/fast rev-parse HEAD)" = "1cc9a0a35249fea291c6589f10fa2e2d4ddbf926"
+          test "$(git -C .eval-actions/upstream rev-parse HEAD)" = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
+          echo "fast-cache-action v0.2.0 = $(git -C .eval-actions/fast rev-parse HEAD)"
+          echo "actions/cache v6.1.0 = $(git -C .eval-actions/upstream rev-parse HEAD)"
+
+      - name: Run alternating comparison
+        uses: ./bench/release-eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Upload condition result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-perf-${{ matrix.id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/results
+          if-no-files-found: ignore
+
+  report:
+    needs: evaluate
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: release-perf-*
+          path: artifacts
+      - name: Build report
+        run: bun bench/release-eval/report.ts artifacts --out report.md --json summary.json
+      - name: Publish job summary
+        if: always()
+        run: cat report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-perf-report-${{ github.run_attempt }}
+          path: |
+            report.md
+            summary.json
+          if-no-files-found: ignore
+
+  cleanup:
+    needs: evaluate
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Delete leftover cache entries for this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          prefix="relperf-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-"
+          ids=$(gh cache list --repo "$REPO" --limit 1000 --json id,key --jq ".[] | select(.key | startswith(\"$prefix\")) | .id" 2>/dev/null || true)
+          if [ -n "$ids" ]; then
+            for id in $ids; do
+              gh cache delete --repo "$REPO" "$id" >/dev/null 2>&1 || true
+            done
+            echo "deleted leftover caches for $prefix"
+          fi
