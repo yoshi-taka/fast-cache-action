@@ -39,7 +39,7 @@ cache service; compare pairs from the same run rather than mixing hosts.
 Cache dependencies and reuse them in later steps:
 
 ```yaml
-- uses: yoshi-taka/fast-cache-action@main
+- uses: yoshi-taka/fast-cache-action@v0.2.0
   with:
     path: ~/.npm
     key: ${{ runner.os }}-npm-${{ hashFiles('**/package-lock.json') }}
@@ -51,7 +51,7 @@ To restore and save at explicit points, use the `restore` and `save`
 sub-actions:
 
 ```yaml
-- uses: yoshi-taka/fast-cache-action/restore@main
+- uses: yoshi-taka/fast-cache-action/restore@v0.2.0
   id: cache
   with:
     path: path/to/dependencies
@@ -59,7 +59,7 @@ sub-actions:
 
 # ... install or build ...
 
-- uses: yoshi-taka/fast-cache-action/save@main
+- uses: yoshi-taka/fast-cache-action/save@v0.2.0
   if: steps.cache.outputs.cache-hit != 'true'
   with:
     path: path/to/dependencies
