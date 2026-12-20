@@ -480,10 +480,26 @@ interface CandidateSocket {
     error?: string;
 }
 
-function startCandidateSockets(count: number): Map<string, CandidateSocket> {
+const ActiveShardIndices = [
+    ...Array.from({ length: 20 }, (_, index) => index),
+    30,
+    31,
+    32
+];
+
+function candidateIndices(): number[] {
+    const set = (process.env["DIAG_CANDIDATE_SET"] ?? "active").toLowerCase();
+    if (set === "all") {
+        const count = Number(process.env["DIAG_CANDIDATE_COUNT"] ?? "33");
+        return Array.from({ length: count }, (_, index) => index);
+    }
+    return ActiveShardIndices;
+}
+
+function startCandidateSockets(indices: number[]): Map<string, CandidateSocket> {
     const map = new Map<string, CandidateSocket>();
     const started = performance.now();
-    for (let index = 0; index < count; index++) {
+    for (const index of indices) {
         const host = `productionresultssa${index}.blob.core.windows.net`;
         const socket = tls.connect({
             host,
@@ -570,15 +586,15 @@ async function httpsSingleMode(mode: "https-spec" | "https-cold"): Promise<void>
     const key = `diag-conn-https-${process.env["GITHUB_RUN_ID"] ?? "local"}-${process.env["GITHUB_RUN_ATTEMPT"] ?? "0"}-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const preconnectLog = new Map<string, { settledMs?: number; error?: string }>();
     startPreconnect("api", api, started, preconnectLog);
+    const reservationPromise = reserve(key);
     let candidates: Map<string, CandidateSocket> | undefined;
     let candidateStartMs = 0;
     if (speculative) {
-        const count = Number(process.env["DIAG_CANDIDATE_COUNT"] ?? "33");
         const t = performance.now();
-        candidates = startCandidateSockets(count);
+        candidates = startCandidateSockets(candidateIndices());
         candidateStartMs = performance.now() - t;
     }
-    const reserved = await reserve(key);
+    const reserved = await reservationPromise;
     const reservedAt = performance.now();
     const summary = reserveSummary(reserved);
     const blobHost = typeof summary.blobHost === "string" ? summary.blobHost : "";
@@ -664,7 +680,7 @@ async function httpsSingleMode(mode: "https-spec" | "https-cold"): Promise<void>
 }
 
 async function httpsAbMode(): Promise<void> {
-    const rounds = Number(process.env["DIAG_ROUNDS"] ?? "4");
+    const rounds = Number(process.env["DIAG_ROUNDS"] ?? "6");
     const modes = ["single", "https-spec", "https-cold"];
     const orders = [
         ["single", "https-spec", "https-cold"],
