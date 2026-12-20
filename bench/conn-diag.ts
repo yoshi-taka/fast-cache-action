@@ -10,7 +10,7 @@ const api = (process.env["ACTIONS_RESULTS_URL"] || process.env["ACTIONS_CACHE_UR
 const token = process.env["ACTIONS_RUNTIME_TOKEN"] || "";
 const mode = process.argv[2] || "flow";
 const base = new URL(api);
-const version = "diag-connection-v1";
+const version = "0123456789abcdef".repeat(4);
 const fetchImpl = fetch as typeof fetch & { preconnect?: (value: string | URL) => unknown };
 
 function emit(event: string, data: Record<string, unknown> = {}): void {
@@ -224,7 +224,7 @@ async function flow(usePreconnect: boolean): Promise<void> {
     payload.fill(7);
     const reservedAt = performance.now();
     const upload1 = await putBlob(first.url, payload);
-    emit("flow_upload", { index: 1, ms: round(upload1), sinceReserveMs: round(performance.now() - reservedAt - upload1) });
+    emit("flow_upload", { index: 1, ms: round(upload1), uploadStartAfterReserveMs: round(performance.now() - upload1 - reservedAt) });
     const finalize1 = await finalize(key1, payload.byteLength);
     emit("flow_finalize", { index: 1, ms: round(finalize1) });
 
