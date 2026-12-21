@@ -226,7 +226,10 @@ async function openRangesScheduled(
     const enableHedge = has("F");
     const slowMs = Math.max(20, Math.floor(rangeNumberEnv("FAST_CACHE_RANGE_SLOW_MS", 400)));
     const maxHedges = enableHedge
-        ? Math.floor(rangeNumberEnv("FAST_CACHE_RANGE_MAX_HEDGES", 2))
+        ? Math.floor(rangeNumberEnv("FAST_CACHE_RANGE_MAX_HEDGES", 4))
+        : 0;
+    const maxConcurrentHedges = enableHedge
+        ? Math.max(1, Math.floor(rangeNumberEnv("FAST_CACHE_RANGE_MAX_CONCURRENT_HEDGES", 2)))
         : 0;
     const splitParts = Math.max(
         2,
@@ -254,7 +257,8 @@ async function openRangesScheduled(
         hedges: 0,
         splits: 0,
         splitParts: 0,
-        hedgeReservedBytes: 0
+        hedgeReservedBytes: 0,
+        duplicateBytes: 0
     };
     const deliverChunk = (chunk: Uint8Array): void => {
         counters.logicalBytes += chunk.byteLength;
@@ -402,6 +406,8 @@ async function openRangesScheduled(
     // Helper slots are reserved out of the normal prefetch window so a
     // split/hedge never exceeds the configured request concurrency.
     let helperActive = 0;
+    let activeHedges = 0;
+    let activeHedgeReserved = 0;
     const helperWaiters: Array<(granted: boolean) => void> = [];
     const acquireHelper = (): Promise<boolean> =>
         new Promise(resolve => {
@@ -646,14 +652,22 @@ async function openRangesScheduled(
     const triggerHedge = (entry: ScheduledEntry): boolean => {
         if (!enableHedge || entry.splitStarted || entry.settled) return false;
         if (entry.hedgeAttempts > 0 || counters.hedges >= maxHedges) return false;
+        if (activeHedges >= maxConcurrentHedges) return false;
         if (helperActive >= helperCapacity) return false;
         const snapshot = entry.received;
         const remaining = entry.size - snapshot;
         if (remaining <= 0) return false;
-        if (counters.hedgeReservedBytes + remaining > maxDuplicateBytes) return false;
+        if (
+            counters.duplicateBytes + activeHedgeReserved + remaining >
+            maxDuplicateBytes
+        ) {
+            return false;
+        }
         entry.hedgeAttempts++;
         counters.hedges++;
         counters.hedgeReservedBytes += remaining;
+        activeHedgeReserved += remaining;
+        activeHedges++;
         helperActive++;
         const startOffset = entry.start + snapshot;
         const endOffset = entry.end;
@@ -661,6 +675,16 @@ async function openRangesScheduled(
         entry.controllers.add(controller);
         counters.requests++;
         const hedgeBuffer = new Uint8Array(remaining);
+        let hedgeReceived = 0;
+        let accounted = false;
+        let won = false;
+        const concludeHedge = (duplicate: number): void => {
+            if (accounted) return;
+            accounted = true;
+            activeHedgeReserved = Math.max(0, activeHedgeReserved - remaining);
+            activeHedges = Math.max(0, activeHedges - 1);
+            counters.duplicateBytes += Math.max(0, duplicate);
+        };
         void (async () => {
             try {
                 const response = await fetchRange(
@@ -686,6 +710,7 @@ async function openRangesScheduled(
                     }
                     hedgeBuffer.set(chunk, local);
                     local += chunk.byteLength;
+                    hedgeReceived += chunk.byteLength;
                     counters.wireBytes += chunk.byteLength;
                 };
                 if (stream.first.byteLength > 0) write(stream.first);
@@ -708,10 +733,13 @@ async function openRangesScheduled(
                     entry.buffer.set(hedgeBuffer.subarray(overlap), current);
                 }
                 entry.received = entry.size;
+                won = true;
+                concludeHedge(Math.max(0, current - snapshot));
                 finishEntry(entry);
             } catch {
                 // A hedged request is optional; the primary attempt continues.
             } finally {
+                if (!won) concludeHedge(hedgeReceived);
                 entry.controllers.delete(controller);
                 if (!controller.signal.aborted) controller.abort();
                 releaseHelper();
@@ -877,6 +905,9 @@ async function openRangesScheduled(
                         );
                         telemetryField(index + 1, "yieldMs", nowOffset());
                         activeIndices.delete(index);
+                        // Drop the consumed block so its buffer can be reclaimed
+                        // while later ranges are still downloading.
+                        entries[index] = undefined;
                         fill(regularLimit);
                         deliverChunk(block);
                         yield block;
@@ -896,6 +927,7 @@ async function openRangesScheduled(
                     setMeta("rangeLogicalBytes", counters.logicalBytes);
                     setMeta("rangeWireBytes", counters.wireBytes);
                     setMeta("rangeDuplicateBytes", Math.max(0, counters.wireBytes - counters.logicalBytes));
+                    setMeta("rangeHedgeDuplicateBytes", counters.duplicateBytes);
                     setMeta("rangeHedgeReservedBytes", counters.hedgeReservedBytes);
                     setMeta("rangeMaxDuplicateBytes", maxDuplicateBytes);
                     setMeta("rangeRequestCount", counters.requests);
