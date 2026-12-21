@@ -3563,15 +3563,28 @@ async function runArchiveLevelRestore(): Promise<any> {
         `archive-level-restore env path=${cachePath} method=${probeMethod} version=${getCacheVersion([cachePath], probeMethod, false)} tools=${JSON.stringify(tools)}`
     );
     const replica = Math.max(0, parseInt(process.env["LEVEL_REPLICA"] ?? "0", 10) || 0);
-    const levels = replica % 2 === 0 ? ["L3", "L2"] : ["L2", "L3"];
+    const restoreRounds = Math.max(1, parseInt(process.env["LEVEL_RESTORE_ROUNDS"] ?? "1", 10) || 1);
+    const levels: string[] = [];
+    const first = replica % 2 === 0 ? "L3" : "L2";
+    for (let step = 0; step < restoreRounds * 2; step++) {
+        levels.push(step % 2 === 0 ? first : first === "L3" ? "L2" : "L3");
+    }
     const restores: any[] = [];
-    for (const label of levels) {
+    for (let step = 0; step < levels.length; step++) {
+        const label = levels[step];
         const key = levelKey(label);
         removeLocalPath(cachePath);
-        const restore = await invokeRestoreMeasured(`level-${label}`, 1, key, {}, "fast");
-        runHelper(["stats-check", `archive-level-${label}-replica${replica}`]);
+        const restore = await invokeRestoreMeasured(
+            `level-${label}-s${step}`,
+            1,
+            key,
+            {},
+            "fast"
+        );
+        runHelper(["stats-check", `archive-level-${label}-replica${replica}-s${step}`]);
         restores.push({
             label,
+            step,
             key,
             ms: restore.ms,
             wallMs: restore.wallMs ?? null,
@@ -3581,13 +3594,14 @@ async function runArchiveLevelRestore(): Promise<any> {
             meta: restore.meta
         });
         console.log(
-            `archive-level-restore ${label} replica=${replica}: ${restore.ms}ms host=${restore.meta?.downloadHost ?? "-"}`
+            `archive-level-restore ${label} replica=${replica} step=${step}: ${restore.ms}ms host=${restore.meta?.downloadHost ?? "-"}`
         );
     }
     return {
         suite: "archive-level-restore",
         tools,
         replica,
+        restoreRounds,
         levels,
         restores
     };

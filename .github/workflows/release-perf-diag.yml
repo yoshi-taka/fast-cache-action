@@ -41,6 +41,10 @@ on:
         description: "Independent restore VMs per condition for archive-level comparison"
         required: false
         default: "2"
+      level_rounds:
+        description: "Restore rounds per level per VM for archive-level comparison"
+        required: false
+        default: "2"
       frames_ecosystems:
         description: "Frames suite ecosystems (default all 9)"
         required: false
@@ -2538,6 +2542,7 @@ jobs:
       EVAL_SCRIPT: diag.ts
       DIAG_ROUNDS: "1"
       LEVEL_REPLICA: ${{ matrix.replica }}
+      LEVEL_RESTORE_ROUNDS: ${{ inputs.level_rounds }}
       EVAL_FAST_DIR: "."
       EVAL_FAST_REF: "yoshi-taka/fast-cache-action@research/v0.3-performance"
     steps:
