@@ -10,12 +10,17 @@
   parallel-decompression study runs `50728861301`/`50731196487`, compression
   ratio study run `50730521423`, LDM action validation run `50735487371`,
   real-service parallel restore run `50743952547`, LDM/frame compatibility
-  runs `50744016670`/`50746426220`, and tar placement study run
-  `50755907920`). The v0.3 fixes and measurements are on this branch, **not
-  yet merged to main**.
-- Branch validation: `bun check --no-script`, `bun test` (202 pass / 2 skip),
+  runs `50744016670`/`50746426220`, tar placement study run `50755907920`,
+  pnpm store structure run `50761332866`, single-pass ordered writer run
+  `50763029956`, LDM memory sweep run `50763716493`, pnpm macOS
+  order-action run `50765523819`, and three-way 36-condition runs
+  `50763668280` + `50770650485`; the last two mac queue-canceled conditions
+  were completed in the second run). The v0.3 fixes and measurements are on
+  this branch, **not yet merged to main**.
+- Branch validation: `bun check --no-script`, `bun test` (204 pass / 2 skip),
   `bun run build` and `verify:release` pass; tracked `dist/` includes the
-  experimental code, opt-in parallel restore (`FAST_CACHE_PARALLEL_DECOMPRESS`)
+  experimental code, opt-in parallel restore (`FAST_CACHE_PARALLEL_DECOMPRESS`),
+  env-gated research ordered writer (`FAST_CACHE_PLACEMENT`, default off),
   and decoder window-log-29 support.
 - Local disk is nearly full. Do not add local clones or large local builds;
   run measurements on GitHub-hosted runners and clean cache entries/temp
@@ -194,6 +199,44 @@
       extracts every placed tar and verifies manifest/PAX/hardlink order.
     - Results in `bench/v0.3-placement-study.md`; module/research suite only,
       no production writer integration and unchanged `dist/`.
+13. **pnpm store structure analysis (P0)**
+    - `pnpm-structure` diag suite + `pnpm-structure-report.ts`: warmed pnpm
+      store analysis across 4 platforms (same lockfile/pnpm 12.29.0/options):
+      file/inode counts, logical bytes, store prefixes, exact content hashes
+      (duplicate bytes by path and distinct inode), extension/size histograms,
+      sampled 4KiB MinHash-LSH similarity components.
+    - Run `50761332866` completed 4/4; found macOS-only pnpm
+      `v11/dir-clone-cache` (31,293 files / 653.21 MiB = 49.9% duplicate
+      bytes) explaining the 11.6% placement+long28 outlier. Report:
+      `bench/v0.3-pnpm-structure.md`.
+14. **Single-pass research ordered writer + action/ldm suites (P1)**
+    - `src/archive/orderedWriter.ts` (env `FAST_CACHE_PLACEMENT`, default
+      off): metadata index from native walker `encode=false` on Linux / JS
+      walk elsewhere, dependency-safe topological ordering, direct streaming
+      tar emission without intermediate raw tar. Modes `pass`, `dir`,
+      `window` (`FAST_CACHE_PLACEMENT_WINDOW`), `large`
+      (`FAST_CACHE_PLACEMENT_LARGE_MIB`), global controls
+      `path`/`ext`/`sizeext`/`basename`. `test/orderedWriter.test.ts` covers
+      all modes, PAX/hardlinks/dependencies and large grouping. Hooked into
+      `createArchiveStream` only when env is set; default path/dist behavior
+      unchanged.
+    - `ordered` suite (24 conditions, 8 modes × 5 zstd configs, no double tar;
+      run `50763029956`), `order-action` suite (real action Save+Restore with
+      placement+windows; pnpm macOS run `50765523819`), `ldm-memory` suite
+      (Java/Ruby/Go ×4 platforms, windows 22–29, action Save+Restore with
+      tree RSS/CPU; run `50763716493`), `ordered-report.ts` and
+      `action-variants-report.ts`. Reports:
+      `bench/v0.3-ordered-writer.md`, `bench/v0.3-order-action.md`,
+      `bench/v0.3-ldm-memory.md`.
+15. **Three-way 36-condition comparison (P2)**
+    - `run.ts` accepts optional candidate arm via `EVAL_CANDIDATE_DIR/ENV/REF`;
+      `release-perf.yml` on `research/v0.3-performance` adds candidate
+      (branch checkout, `FAST_CACHE_ADAPTIVE_COMPRESSION=0`) to v0.2.0 and
+      actions/cache; `report-3way.ts` outputs arms, gap-to-50, loss>5%,
+      platform/ecosystem tables and per-condition results.
+    - Runs `50763668280` (34 conditions; 2 macOS jobs canceled in runner queue)
+      + `50770650485` (c + playwright macOS) = 36 conditions ×2 rounds ×3
+      arms. Results in `bench/v0.3-3way-36.md`.
 
 ## Latest measurements
 
@@ -270,6 +313,78 @@
   creation; almost all method cost is the second full tar scan/rewrite, so
   streaming-compatible integration and real-service Save/Restore/memory
   checks are required before any production use.
+- **P0 pnpm structure (`bench/v0.3-pnpm-structure.md`, run `50761332866`,
+  4 VMs):** same lockfile/pnpm 12.29.0/install options; Linux/Windows stores
+  are ~640–687 MiB / ~31.2k files with 0–0.7% exact duplicate bytes, while
+  macOS has 1,308 MiB / 62.5k files because pnpm created
+  `v11/dir-clone-cache` (653.21 MiB, 31,293 files) duplicating `v11/files`
+  content (another 31,206 files). No hardlinks (`unique inodes == files`);
+  27,233 exact duplicate groups / 31,296 extra files / **49.9% duplicate
+  bytes**; 93.6% of files / 98.7% of bytes in similar components (max 361)
+  vs 0.5–0.6% / 0.7–2.3% elsewhere. Largest duplicate pair is 147.1 MiB
+  `workerd`; 16–32 MiB has 8 files (163.5 MiB total), 128–256 MiB 2 files
+  (294.2 MiB total). Ordering groups clone-cache copies next to originals,
+  and long28's 256 MiB window spans the 147 MiB pairs/clusters; hence D/F/G
+  reach 11.6–11.9% at long28 while long24 can only reach 17.2–22.7%.
+  Root cause is pnpm's macOS clone-cache store layout; direct detection/
+  dedup of clone-cache/duplicate content would be far cheaper than long28+sort.
+- **P0/P1 real-service pnpm macOS reproduction (`bench/v0.3-order-action.md`,
+  run `50765523819`, independent VM, 2 rounds):** `FAST_CACHE_PLACEMENT=sizeext`
+  + `FAST_CACHE_ZSTD_LONG=28` produced 165.5 MiB vs 361.9 MiB L3 baseline
+  (−54.3% archive size; exactly 11.6% of raw), stats-checked restores passed.
+  Cost: Save 17.0 s vs 12.4 s (+36.6%), Restore 11.7 s vs 14.1 s (−16.4%),
+  Save RSS 573 vs 307 MiB, Restore RSS 580 vs 273 MiB. `pass+long28` gave
+  identical bytes to plain long28 (lossless metadata pass) but Save 21.9 vs
+  13.2 s (+66%) on 68k macOS entries; `dir` gave +0.1% size at 20.0 s;
+  `large1+long28` reached 198.1 MiB (−45.3%) with Save 17.7 s / Restore
+  11.3 s. Not an adoption recommendation for pnpm macOS; direct clone-cache
+  dedup is the right fix.
+- **P1 single-pass ordered writer (`bench/v0.3-ordered-writer.md`, run
+  `50763029956`, 24 conditions, 8 modes ×5 zstd configs, no double tar):**
+  directory-local `dir` and `window128` are neutral/slightly negative
+  (median 0.00% vs native; Rust up to −1.8%); `large0.25` (≥256 KiB sampled
+  content LSH only) is the best low-cost heuristic: median saving vs native
+  +1.54% L3, +1.86% long24, +1.56% long27, +0.41% long28; L3 ecosystem
+  medians Playwright +2.5%, Ruby +1.9%, Java +1.5%, Go +1.2%, pnpm +0.7%,
+  Rust 0% (can regress Rust long24 −1.0% / macOS long28 −1.8%). `sizeext`
+  reproduces offline D (pnpm macOS long28 11.6%); `basename` reproduces E.
+  `large0.25` reads only 16 KiB/file for large files. Overhead: on Linux
+  x64/arm64 (native C encoder active), metadata+JS streaming adds median
+  +69–88% generation and +48–59% write time vs native; `large0.25` sample cost
+  is negligible over metadata pass. On macOS/Windows (existing async JS
+  writer) ordered is 16–51% faster except pnpm macOS (68k entries, ~2x slower).
+  Preserving native walker speed on Linux requires moving ordered emission
+  into C/native encoder, not another JS pass.
+- **P1 LDM memory/speed Java/Ruby/Go (`bench/v0.3-ldm-memory.md`, run
+  `50763716493`, 12 conditions ×9 windows, action Save+Restore):** Go gets
+  99% of its LDM gain by long26 (64 MiB, +5.0% vs long29 +5.1%) with Save/
+  Restore RSS ~217 MiB vs ~346/318 MiB at long29 (−37%/−32%) and no
+  compression speed penalty; long24 (16 MiB) gives +4.1% at ~167/175 MiB.
+  Ruby plateaus at long27 (128 MiB, +9.8% = long29) and since its tar is
+  <128 MiB long27+ uses similar ~230–244 MiB restore RSS; long26 saves less
+  (+6.0%) at ~200 MiB. Java needs long29 for full +4.8% (long26 only +1.0%,
+  long27 +1.8%) at Restore RSS ~783 vs ~329 MiB L3 (long26 ~374 MiB);
+  offline placement+long24 already matches long29 ratio for Java, so that is
+  the path to low memory if placement is ever integrated. Action wall-time
+  deltas are noisy (e.g Java long29 Save −3.9%, Go long29 Restore +15.8%
+  median over 8 samples; no stable timing win), while memory/bytes are stable.
+- **P2 three-way 36-condition (`bench/v0.3-3way-36.md`, runs `50763668280` +
+  `50770650485`, 2 rounds, 72 paired samples/op):** candidate (`v0.3` branch
+  fixed L3, adaptive off, experimental opt-ins off) vs actions/cache:
+  **Save median −45.3% (gap 4.7 pts to 50%; 71/72 wins, >5% loss 1.4%, P95
+  −16.9%), Restore −34.7% (gap 15.3 pts; 71/72, loss 1.4%, P95 −11.1%),
+  Restore+install/build −15.1% (gap 34.9 pts; 65/72), full cycle −22.6% (gap
+  27.4 pts; 69/72)**. v0.2.0 vs actions/cache: Save −44.1%, Restore −33.4%,
+  Restore+install/build −12.5%, full cycle −16.8%. Candidate vs v0.2 median
+  Save −2.9% (40/32), Restore −1.8% (40/32), restore+install −0.7%, full
+  −1.7%; gains concentrated macOS Save (−21.3% platform median) and Linux
+  arm (−4.9%) while Linux x64/Windows Save slightly worse (+0.9/+1.3%);
+  candidate vs v0.2 tail losses >5% are 19.4% Save / 26.4% Restore and
+  `macos ruby` Save +77% outlier. Candidate archive total 4,630.5 MiB vs
+  v0.2 4,591.5 (+39 MiB, all macOS due v0.2 level5→L3) and upstream 4,645.0.
+  Windows Save already exceeds 50% (−57.0%), but Restore lags by 5.3 pts there
+  and 15.3 pts median overall; macOS/c/Playwright/Python Save still need
+  16–21 pts.
 - **Hardlink restore (6 VMs × 2 rounds, balanced ABBA/BAAB):** fast restore
   median 2.47 s vs upstream 3.06 s; 11/12 wins; paired median −18.1%,
   mean −19.8%; restore+build 10/12 wins. ABBA 6/6 wins (−18.1% median),
@@ -318,38 +433,44 @@
      up to −31%; it fails both the 50%-median and ≤5%-loss targets. The local
      C gain (17–27% median) is real but action/network overhead, worker
      startup and whole-frame ordered output dominate ~2s restores.
-   - Next: measure per-condition action restore P50/P95, loss rate and memory;
-     reduce worker startup/ordered-output cost (chunked/staged frames, bounded
-     memory independent of concurrency×frame size, overlap extraction), and
-     validate combinations with LDM/long29. Do not adopt C as default yet.
-   - Re-evaluate `pnpm-macos`/`pnpm-windows` writer bottleneck (D independent-
-     entry parallel writer) because C alone cannot help them.
-2. **P0 LDM × frame compatibility: redesign history across frames**
-   - Naively combining LDM long29 with independent 16–64 MiB frames cancels
-     most of the benefit (single long29 saves ~14% median on 24 conditions;
-     per-frame long29 only 1–4%; Playwright/Java/pnpm lose cross-frame
-     matches). `bench/v0.3-frame-ldm.md` has window-radius curves and
-     per-condition ratios.
-   - Placement/clustering study completed (`50755907920`,
-     `bench/v0.3-placement-study.md`): cheap E/F capture most benefit, Java/
-     Ruby can use 16–64 MiB windows, Playwright works at 256 MiB single-stream
-     but not independent 16–64 MiB frames, and prototype prep overhead is too
-     high (second full tar write + 40–1577 ms fingerprint). Next: reproduce the
-     pnpm macOS store outlier; test whether basename/extension/size ordering
-     or bounded sampling can be integrated into the walker without losing
-     native speed; if promising, validate real-service Save/Restore/memory.
-     Otherwise keep research-only. Shared dictionaries/context across frames
-     remains an alternative for Playwright independent frames.
-3. **P0 compression policy: long29 memory/speed and adaptive determinism**
-   - Long29 gives 9–11% smaller archives on the 20-condition action run but
-     actual Save is near parity (+2.1% median), Restore +0.7% median (no
-     clear speedup), and decoder requires a 512 MiB window (`ZSTD_d_windowLogMax
-     =29` fix). Measure peak RSS/memory and restore decode cost, then run
-     focused multi-round repeats on Playwright/pnpm macOS/Linux-arm; compare
-     long27 (128 MiB window) vs long29. Keep opt-in until proven.
+   - Next: Windows Save already passes 50% (−57.0%); median Restore still
+     needs 15.3 points (even with current candidate, v0.2.0 baseline −33.4%),
+     and Restore+install/build needs 34.9 points because shared install/build
+     noise dominates P95 (+1.3%). Focus on restore path/network/action/decode
+     overhead and P95/loss control, not only compression ratio.
+2. **P0 pnpm macOS clone-cache dedup / low-cost ordering decision**
+   - Root cause identified (`bench/v0.3-pnpm-structure.md`, `50761332866`):
+     pnpm 12.29.0 macOS creates `v11/dir-clone-cache` duplicating every
+     `v11/files` entry (653 MiB / 49.9% duplicate bytes; 147 MiB `workerd`
+     pair explains the 256 MiB long28 threshold). Real-service reproduction:
+     165.5 MiB (11.6%) vs 361.9 MiB L3 (−54.3%) but Save +36.6%, Restore
+     −16.4%, RSS +266/+307 MiB (`bench/v0.3-order-action.md`, run
+     `50765523819`).
+   - Next: detect/deduplicate clone-cache/duplicate content or exclude
+     `dir-clone-cache` safely (validation/symlink semantics), then measure
+     Save/Restore/memory on pnpm macOS. Do not adopt long28+global ordering
+     for this outlier; `large1` only recovers 45.3% at lower cost. For general
+     ordering, move emission into the native C encoder before claiming
+     native-walker speed; current metadata-index JS pass adds +69–88% gen on
+     Linux and ~2x on pnpm macOS. `dir`/`window128` are rejected (neutral).
+     Placement is still not a general 25–30% lever (23 other conditions
+     0.4–7.9% at L3; Playwright independent frames still 12.6–20.6% larger
+     than long29).
+3. **P1 LDM/adaptive policy**
+   - LDM memory sweep (`bench/v0.3-ldm-memory.md`, run `50763716493`):
+     Go → long24–long26 (16–64 MiB; long26 gets 98% of long29 saving with
+     −37% Save/−32% Restore RSS); Ruby → long27 plateau (128 MiB, same
+     saving as long29, tar <128 MiB so same decoder bound); Java → long29
+     only if full +4.8% is required (~783 MiB restore RSS vs ~329 MiB L3;
+     long26 +1.0% at ~374 MiB), otherwise placement+long24 offline matches
+     long29 ratio. Implement these per-ecosystem window caps only after
+     fixing adaptive determinism and validating action memory on Java/Ruby/
+     Go; do not enable one global long29 for all.
    - Fix adaptive sampling nondeterminism (L1 vs L3 flip across rounds on the
-     same tree) with deterministic/hysteretic selection or disable before
-     any default policy change.
+     same tree) with deterministic/hysteretic selection or keep disabled
+     (`FAST_CACHE_ADAPTIVE_COMPRESSION=0` used for candidate). Validate the
+     candidate vs v0.2 tail regressions (P95 +16.7% Save/+34.2% Restore,
+     macos ruby/npm) with repeats before adopting any new defaults.
 4. **P1 heavy extract/save pockets**: parallel extraction/I/O and writer
    improvements for `pnpm-macos`/`pnpm-windows` (floor local extract
    7.88s/5.92s), macOS Ruby (2.21s), macOS/Windows Java/Ruby/Go; Linux x64
@@ -423,6 +544,36 @@ gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
   -f comp_platforms=linux-x64,linux-arm64,macos,windows \
   -f comp_rounds=1 -f comp_max_parallel=8
 
+# P0 pnpm store structure analysis (4 platforms)
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=pnpm-structure -f comp_ecosystems=pnpm \
+  -f comp_platforms=linux-x64,linux-arm64,macos,windows \
+  -f comp_max_parallel=4
+
+# P1 single-pass ordered writer study (24 conditions)
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=ordered \
+  -f comp_ecosystems=pnpm,java,ruby,go,playwright,rust \
+  -f comp_platforms=linux-x64,linux-arm64,macos,windows \
+  -f comp_rounds=1 -f comp_max_parallel=8
+
+# P0/P1 pnpm macOS real-service order-action reproduction
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=order-action -f comp_ecosystems=pnpm -f comp_platforms=macos \
+  -f comp_rounds=2 -f comp_max_parallel=1
+
+# P1 LDM memory/speed sweep for Java/Ruby/Go
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=ldm-memory -f comp_ecosystems=java,ruby,go \
+  -f comp_platforms=linux-x64,linux-arm64,macos,windows \
+  -f comp_rounds=2 -f comp_max_parallel=8
+
+# P2 three-way 36-condition evaluation (v0.2.0 / v0.3 candidate / actions/cache)
+gh workflow run release-perf.yml --ref research/v0.3-performance \
+  -f ecosystems=go,npm,pnpm,rust,python,java,ruby,c,playwright \
+  -f platforms=linux-x64,linux-arm64,macos,windows \
+  -f rounds=2 -f max_parallel=5
+
 # Release v0.2.0 evaluation (main workflow)
 gh workflow run release-perf.yml --ref main \
   -f ecosystems=go,npm,pnpm,rust,python,java,ruby,c,playwright \
@@ -435,4 +586,7 @@ Key docs: `bench/v0.3-perf-investigation.md`,
 `bench/v0.3-stream-frames.md`, `bench/v0.3-parallel-decompress.md`,
 `bench/v0.3-restore-parallel.md`, `bench/v0.3-compression-study.md`,
 `bench/v0.3-longstudy.md`, `bench/v0.3-frame-ldm.md`,
-`bench/v0.3-placement-study.md`, `bench/release-eval/README.md`.
+`bench/v0.3-placement-study.md`, `bench/v0.3-pnpm-structure.md`,
+`bench/v0.3-ordered-writer.md`, `bench/v0.3-order-action.md`,
+`bench/v0.3-ldm-memory.md`, `bench/v0.3-3way-36.md`,
+`bench/release-eval/README.md`.

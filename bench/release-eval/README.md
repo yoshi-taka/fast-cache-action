@@ -322,7 +322,9 @@ gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
 
 Artifacts are `diag-order-*` / `diag-orderact-*`; summarize with
 `bench/release-eval/ordered-report.ts` and
-`bench/release-eval/action-variants-report.ts`.
+`bench/release-eval/action-variants-report.ts`; results in
+[`bench/v0.3-ordered-writer.md`](../v0.3-ordered-writer.md) and
+[`bench/v0.3-order-action.md`](../v0.3-order-action.md).
 
 ## LDM memory/speed action sweep
 
@@ -339,7 +341,8 @@ gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
 ```
 
 Artifacts are `diag-ldmmem-*`; summarize with
-`bench/release-eval/action-variants-report.ts`.
+`bench/release-eval/action-variants-report.ts`; results in
+[`bench/v0.3-ldm-memory.md`](../v0.3-ldm-memory.md).
 
 ## Three-way 36-condition release performance
 
@@ -357,4 +360,5 @@ gh workflow run release-perf.yml --ref research/v0.3-performance \
 ```
 
 Artifacts are `release-perf-*`; report with
-`bench/release-eval/report-3way.ts`.
+`bench/release-eval/report-3way.ts`; results in
+[`bench/v0.3-3way-36.md`](../v0.3-3way-36.md).
