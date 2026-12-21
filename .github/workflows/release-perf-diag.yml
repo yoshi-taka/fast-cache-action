@@ -57,22 +57,6 @@ on:
         description: "Consumer wait before split/hedge in range-variant-restore"
         required: false
         default: "300"
-      range_hedge_margin:
-        description: "Adaptive hedge required primary/hedge time ratio margin"
-        required: false
-        default: "1.5"
-      range_hedge_min_remaining:
-        description: "Adaptive hedge minimum remaining bytes"
-        required: false
-        default: "1048576"
-      range_hedge_rate_window:
-        description: "Adaptive hedge recent-rate window in ms"
-        required: false
-        default: "500"
-      range_hedge_poll:
-        description: "Adaptive hedge decision poll interval in ms"
-        required: false
-        default: "50"
       frames_ecosystems:
         description: "Frames suite ecosystems (default all 9)"
         required: false
@@ -2625,10 +2609,6 @@ jobs:
       RANGE_ROUNDS: ${{ inputs.range_rounds }}
       RANGE_SLOW_MS: ${{ inputs.range_slow_ms }}
       RANGE_VARIANTS: ${{ inputs.range_variants }}
-      RANGE_HEDGE_MARGIN: ${{ inputs.range_hedge_margin }}
-      RANGE_HEDGE_MIN_REMAINING: ${{ inputs.range_hedge_min_remaining }}
-      RANGE_HEDGE_RATE_WINDOW: ${{ inputs.range_hedge_rate_window }}
-      RANGE_HEDGE_POLL: ${{ inputs.range_hedge_poll }}
       EVAL_FAST_DIR: "."
       EVAL_FAST_REF: "yoshi-taka/fast-cache-action@research/v0.3-performance"
     steps:
