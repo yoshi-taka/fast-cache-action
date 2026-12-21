@@ -34,6 +34,12 @@ import { FrameDecoderPool, feedFramedStreamParallel } from "../../src/archive/pa
 import { TarExtractor } from "../../src/archive/reader";
 import { allowedRootsForPatterns, workspacePath } from "../../src/archive/paths";
 import { createArchiveStream } from "../../src/archive/writer";
+import {
+    PLACEMENT_DESCRIPTIONS,
+    PLACEMENT_METHODS,
+    applyPlacement,
+    type PlacementMethod
+} from "../../src/archive/placement";
 
 type Variant = "fast" | "upstream";
 interface VariantSpec {
@@ -1375,6 +1381,224 @@ async function runRestoreParallel(): Promise<any> {
 }
 
 /**
+ * Tar entry placement experiment A-G across key zstd compression settings.
+ * Raw tar is materialized once, then each placement writes a reordered copy
+ * (preserving every byte/header, hardlink/dir/duplicate dependencies) and is
+ * compressed across single/framed, level 1/3, no-LDM/LDM settings.
+ */
+async function runPlacement(): Promise<any> {
+    runHelper(["warm"]);
+    const tools = probeTools();
+    const rawFile = path.join(diagTmp, "placement-raw.tar");
+    const outFile = path.join(diagTmp, "placement-out.zst");
+    const fd = openSync(rawFile, "w");
+    let rawBytes = 0;
+    const rawStart = performance.now();
+    try {
+        const source = createArchiveStream(
+            { workspace: workspacePath(), roots: [cachePath] },
+            null
+        );
+        for await (const chunk of source) {
+            writeAll(fd, chunk);
+            rawBytes += chunk.byteLength;
+        }
+    } finally {
+        closeSync(fd);
+    }
+    const rawMs = Math.round(performance.now() - rawStart);
+    const cpuCount = cpus().length;
+    const defaultThreads = process.platform === "darwin"
+        ? "0"
+        : cpuCount >= 3
+            ? String(cpuCount - 1)
+            : "0";
+    interface PConfig {
+        label: string;
+        kind: "single" | "frame";
+        level: 1 | 3;
+        ldm: number | null;
+        frameMiB?: number;
+        args: string[];
+    }
+    const makeArgs = (level: number, ldm: number | null): string[] => [
+        "-q",
+        `-${level}`,
+        `-T${defaultThreads}`,
+        ...(ldm === null ? [] : [`--long=${ldm}`])
+    ];
+    const configs: PConfig[] = [
+        { label: "single-l1", kind: "single", level: 1, ldm: null, args: makeArgs(1, null) },
+        { label: "single-l3", kind: "single", level: 3, ldm: null, args: makeArgs(3, null) },
+        { label: "single-l3-long24", kind: "single", level: 3, ldm: 24, args: makeArgs(3, 24) },
+        { label: "single-l3-long27", kind: "single", level: 3, ldm: 27, args: makeArgs(3, 27) },
+        { label: "single-l3-long29", kind: "single", level: 3, ldm: 29, args: makeArgs(3, 29) }
+    ];
+    for (const [frameMiB, longLog] of [[16, 24], [32, 25], [64, 26]] as const) {
+        configs.push(
+            {
+                label: `frames${frameMiB}-l3`,
+                kind: "frame",
+                level: 3,
+                ldm: null,
+                frameMiB,
+                args: makeArgs(3, null)
+            },
+            {
+                label: `frames${frameMiB}-l1`,
+                kind: "frame",
+                level: 1,
+                ldm: null,
+                frameMiB,
+                args: makeArgs(1, null)
+            },
+            {
+                label: `frames${frameMiB}-l3-long${longLog}`,
+                kind: "frame",
+                level: 3,
+                ldm: longLog,
+                frameMiB,
+                args: makeArgs(3, longLog)
+            }
+        );
+    }
+    const results: any[] = [];
+    const placements: any[] = [];
+    const compressSingle = (file: string, args: string[]): { ms: number; bytes: number } => {
+        rmSync(outFile, { force: true });
+        const inputFd = openSync(file, "r");
+        const outputFd = openSync(outFile, "w");
+        const started = performance.now();
+        let proc;
+        try {
+            proc = spawnSync("zstd", args, { stdio: [inputFd, outputFd, "ignore"] });
+        } finally {
+            closeSync(inputFd);
+            closeSync(outputFd);
+        }
+        const ms = Math.round(performance.now() - started);
+        if (proc.error) throw proc.error;
+        if (proc.status !== 0) throw new Error(`zstd ${args.join(" ")} failed (${proc.status})`);
+        const bytes = statSync(outFile).size;
+        rmSync(outFile, { force: true });
+        return { ms, bytes };
+    };
+    const compressFrames = (
+        file: string,
+        fileBytes: number,
+        frameBytes: number,
+        args: string[]
+    ): { ms: number; bytes: number; frames: number } => {
+        const inputFd = openSync(file, "r");
+        let position = 0;
+        let bytes = 0;
+        let frames = 0;
+        const started = performance.now();
+        try {
+            while (position < fileBytes) {
+                const length = Math.min(frameBytes, fileBytes - position);
+                const buffer = Buffer.allocUnsafe(length);
+                let filled = 0;
+                while (filled < length) {
+                    const count = readSync(inputFd, buffer, filled, length - filled, position + filled);
+                    if (count <= 0) throw new Error("unexpected EOF reading placed tar");
+                    filled += count;
+                }
+                position += length;
+                const proc = spawnSync("zstd", args, {
+                    input: buffer,
+                    maxBuffer: Math.max(32 * 1024 * 1024, frameBytes * 2 + 4 * 1024 * 1024)
+                });
+                if (proc.error) throw proc.error;
+                if (proc.status !== 0) throw new Error(`frame zstd failed (${proc.status})`);
+                bytes += proc.stdout.byteLength;
+                frames++;
+            }
+        } finally {
+            closeSync(inputFd);
+        }
+        return { ms: Math.round(performance.now() - started), bytes, frames };
+    };
+    try {
+        for (const method of PLACEMENT_METHODS) {
+            const placedFile = method === "A"
+                ? rawFile
+                : path.join(diagTmp, `placement-${method}.tar`);
+            let plan: any;
+            if (method === "A") {
+                plan = {
+                    method,
+                    rawBytes,
+                    recordCount: 0,
+                    scanMs: 0,
+                    fingerprintMs: 0,
+                    sortMs: 0,
+                    writeMs: 0,
+                    totalMs: 0
+                };
+            } else {
+                plan = applyPlacement(rawFile, placedFile, method as PlacementMethod);
+            }
+            plan.description = PLACEMENT_DESCRIPTIONS[method as PlacementMethod];
+            plan.rawCreationMs = rawMs;
+            plan.fullArchiveGenerationMs = rawMs + plan.totalMs;
+            placements.push(plan);
+            console.log(
+                `placement ${method}: records=${plan.recordCount} scan=${plan.scanMs}ms fp=${plan.fingerprintMs}ms sort=${plan.sortMs}ms write=${plan.writeMs}ms total=${plan.totalMs}ms components=${plan.components ?? "-"}`
+            );
+            try {
+                for (let round = 1; round <= rounds; round++) {
+                    const ordered = round % 2 === 1 ? configs : [...configs].reverse();
+                    for (const config of ordered) {
+                        const measured = config.kind === "single"
+                            ? compressSingle(placedFile, config.args)
+                            : compressFrames(placedFile, rawBytes, config.frameMiB! * 1024 * 1024, config.args);
+                        results.push({
+                            placement: method,
+                            config: config.label,
+                            kind: config.kind,
+                            level: config.level,
+                            ldm: config.ldm,
+                            frameMiB: config.frameMiB ?? null,
+                            round,
+                            ms: measured.ms,
+                            bytes: measured.bytes,
+                            frames: (measured as any).frames ?? null,
+                            ratioPct: Math.round((measured.bytes / rawBytes) * 1000) / 10
+                        });
+                    }
+                }
+            } finally {
+                if (method !== "A") rmSync(placedFile, { force: true });
+            }
+        }
+    } finally {
+        rmSync(outFile, { force: true });
+        rmSync(rawFile, { force: true });
+        for (const method of PLACEMENT_METHODS) {
+            if (method !== "A") rmSync(path.join(diagTmp, `placement-${method}.tar`), { force: true });
+        }
+    }
+    return {
+        suite: "placement",
+        tools,
+        rawBytes,
+        rawMs,
+        defaultThreads,
+        configs: configs.map(config => ({
+            label: config.label,
+            kind: config.kind,
+            level: config.level,
+            ldm: config.ldm,
+            frameMiB: config.frameMiB ?? null,
+            args: config.args
+        })),
+        placements,
+        results
+    };
+}
+
+/**
  * Actual Save+Restore action validation for the LDM candidates that looked
  * promising in the ratio study: baseline vs --long=27 vs --long=29, with the
  * same warmed source swap as runFrames and stats-check after every restore.
@@ -1452,6 +1676,7 @@ try {
     else if (suite === "longstudy") payload = await runLongStudy();
     else if (suite === "restore-parallel") payload = await runRestoreParallel();
     else if (suite === "frame-ldm") payload = await runFrameLdm();
+    else if (suite === "placement") payload = await runPlacement();
     else throw new Error(`unknown DIAG_SUITE ${suite}`);
 } catch (error) {
     failure = String((error as Error)?.stack || error);
