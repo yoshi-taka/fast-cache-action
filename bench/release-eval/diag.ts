@@ -3922,7 +3922,11 @@ try {
     process.exitCode = 1;
 } finally {
     try {
-        cleanupPrefix();
+        // Archive-level comparison splits generation and restore across jobs;
+        // keys must survive until the workflow cleanup job runs.
+        if (suite !== "archive-level-save" && suite !== "archive-level-restore") {
+            cleanupPrefix();
+        }
     } catch (error) {
         console.error(`cleanup failed: ${error}`);
     }
