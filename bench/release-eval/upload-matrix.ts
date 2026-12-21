@@ -98,6 +98,12 @@ async function main(): Promise<void> {
                 false
             );
             const reserveMs = Math.round(performance.now() - reserveStart);
+            let shardHost = "";
+            try {
+                shardHost = new URL(reservation.uploadUrl).hostname;
+            } catch {
+                // leave empty
+            }
             const sink = new AzureBlockSink(reservation.uploadUrl, {
                 blockSize: variant.blockSize,
                 concurrency: variant.concurrency,
@@ -126,6 +132,7 @@ async function main(): Promise<void> {
             const requests = (internal.ids?.length ?? 0) + 1;
             rows.push({
                 label: variant.label,
+                shardHost,
                 blockSize: variant.blockSize,
                 concurrency: variant.concurrency,
                 round,

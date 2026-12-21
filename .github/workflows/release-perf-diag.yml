@@ -2015,7 +2015,7 @@ jobs:
         uses: ./bench/release-eval
         env:
           EVAL_SCRIPT: upload-matrix.ts
-          UPLOAD_MATRIX_ROUNDS: "5"
+          UPLOAD_MATRIX_ROUNDS: "8"
           EVAL_ID: diag-uploadmatrix-${{ matrix.platform }}
           GH_TOKEN: ${{ github.token }}
       - name: Upload upload matrix diagnostics
