@@ -2900,6 +2900,14 @@ async function runRestoreStages(): Promise<any> {
     const save = await invokeSaveMeasured(saveSpec, 1, true);
     const visible = waitForCacheVisible(save.key);
     save.archiveBytes = visible.sizeInBytes ?? null;
+    const upstreamSaveSpec: VariantSpec = {
+        label: "stages-upstream-base",
+        action: "upstream",
+        env: stageEnv
+    };
+    const upstreamSave = await invokeSaveMeasured(upstreamSaveSpec, 1, true);
+    const upstreamVisible = waitForCacheVisible(upstreamSave.key);
+    upstreamSave.archiveBytes = upstreamVisible.sizeInBytes ?? null;
     const archiveFile = path.join(diagTmp, "restore-stages-archive.zst");
     rmSync(archiveFile, { force: true });
     const localArchiveBytes = await downloadArchiveToFile(save.key, archiveFile);
@@ -2914,7 +2922,7 @@ async function runRestoreStages(): Promise<any> {
     const stages: any[] = [];
     try {
         for (let round = 1; round <= rounds; round++) {
-            const cases = ["A", "B", "C", "D", "E"];
+            const cases = ["A", "U", "B", "C", "D", "E"];
             const ordered = round % 2 === 1 ? cases : [...cases].reverse();
             for (const kind of ordered) {
                 if (kind === "A") {
@@ -2937,6 +2945,25 @@ async function runRestoreStages(): Promise<any> {
                         meta: restore.meta
                     });
                     console.log(`restore-stages A r${round}: ${restore.ms}ms`);
+                    continue;
+                }
+                if (kind === "U") {
+                    removeLocalPath(cachePath);
+                    const restore = await invokeRestoreMeasured(
+                        "stages-U",
+                        round,
+                        upstreamSave.key,
+                        stageEnv,
+                        "upstream"
+                    );
+                    runHelper(["stats-check", `restore-stages-U-r${round}`]);
+                    stages.push({
+                        round,
+                        kind,
+                        wallMs: restore.ms,
+                        treePeakRssBytes: restore.treePeakRssBytes
+                    });
+                    console.log(`restore-stages U r${round}: ${restore.ms}ms`);
                     continue;
                 }
                 if (kind === "B" || kind === "C") {
@@ -3024,6 +3051,7 @@ async function runRestoreStages(): Promise<any> {
         rmSync(archiveFile, { force: true });
         removeLocalPath(altRoot);
         cacheInfoAndDelete(save.key);
+        cacheInfoAndDelete(upstreamSave.key);
     }
     return {
         suite: "restore-stages",
@@ -3033,6 +3061,11 @@ async function runRestoreStages(): Promise<any> {
             ms: save.ms,
             archiveBytes: save.archiveBytes,
             localArchiveBytes
+        },
+        upstreamSave: {
+            label: upstreamSave.label,
+            ms: upstreamSave.ms,
+            archiveBytes: upstreamSave.archiveBytes
         },
         altRoot,
         altOnTmpfs,
