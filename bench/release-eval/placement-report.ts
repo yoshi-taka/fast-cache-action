@@ -214,6 +214,7 @@ const keyConfigs = [
     "single-l3",
     "single-l3-long24",
     "single-l3-long27",
+    "single-l3-long28",
     "single-l3-long29",
     "frames16-l3",
     "frames16-l3-long24",

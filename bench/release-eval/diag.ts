@@ -1432,6 +1432,7 @@ async function runPlacement(): Promise<any> {
         { label: "single-l3", kind: "single", level: 3, ldm: null, args: makeArgs(3, null) },
         { label: "single-l3-long24", kind: "single", level: 3, ldm: 24, args: makeArgs(3, 24) },
         { label: "single-l3-long27", kind: "single", level: 3, ldm: 27, args: makeArgs(3, 27) },
+        { label: "single-l3-long28", kind: "single", level: 3, ldm: 28, args: makeArgs(3, 28) },
         { label: "single-l3-long29", kind: "single", level: 3, ldm: 29, args: makeArgs(3, 29) }
     ];
     for (const [frameMiB, longLog] of [[16, 24], [32, 25], [64, 26]] as const) {
