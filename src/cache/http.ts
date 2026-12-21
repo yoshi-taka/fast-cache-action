@@ -759,6 +759,7 @@ export class AzureBlockSink {
         this.builder = new UploadBlockBuilder(this.blockSize, this.concurrency);
         try {
             const parsed = new URL(url);
+            setMeta("uploadHost", parsed.hostname);
             if (parsed.protocol === "https:") {
                 this.preconnected = claimUploadPreconnect(parsed.hostname);
             }

@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       suites:
-        description: "Comma-separated suites (playwright,pnpm,python,hardlink,cios,floor,frames,pdecompress,compression,longstudy,restore-parallel,frame-ldm,placement,pnpm-structure,ordered,order-action,ldm-memory,pnpm-targets,restore-tuning,save-tuning,restore-stages,save-local,save-restore-matrix,restore-coldstart,restore-netprobe,rustfs-diff,native-smallfile,upload-matrix)"
+        description: "Comma-separated suites (playwright,pnpm,python,hardlink,cios,floor,frames,pdecompress,compression,longstudy,restore-parallel,frame-ldm,placement,pnpm-structure,ordered,order-action,ldm-memory,pnpm-targets,restore-tuning,save-tuning,restore-stages,save-local,save-restore-matrix,restore-coldstart,restore-netprobe,archive-level-save,archive-level-restore,blob-host-probe,rustfs-diff,native-smallfile,upload-matrix)"
         required: false
         default: "playwright,pnpm,python"
       fast_source:
@@ -37,6 +37,10 @@ on:
         description: "Optional macOS runner label override (e.g. macos-14)"
         required: false
         default: ""
+      level_replicas:
+        description: "Independent restore VMs per condition for archive-level comparison"
+        required: false
+        default: "2"
       frames_ecosystems:
         description: "Frames suite ecosystems (default all 9)"
         required: false
@@ -2377,6 +2381,232 @@ jobs:
           path: ${{ runner.temp }}/diag-results
           if-no-files-found: ignore
 
+  level-plan:
+    runs-on: ubuntu-latest
+    outputs:
+      save_matrix: ${{ steps.matrix.outputs.save_matrix }}
+      restore_matrix: ${{ steps.matrix.outputs.restore_matrix }}
+    steps:
+      - id: matrix
+        env:
+          INCLUDE_LEVEL: ${{ contains(inputs.suites, 'archive-level-save') || contains(inputs.suites, 'archive-level-restore') }}
+          ECOSYSTEMS: ${{ inputs.floor_ecosystems }}
+          PLATFORMS: ${{ inputs.floor_platforms }}
+          REPLICAS: ${{ inputs.level_replicas }}
+        run: |
+          if [ "$INCLUDE_LEVEL" != "true" ]; then
+            echo 'save_matrix={"include":[{"id":"skip","ecosystem":"none","platform":"linux-x64","os":"ubuntu-latest"}]}' >> "$GITHUB_OUTPUT"
+            echo 'restore_matrix={"include":[{"id":"skip","ecosystem":"none","platform":"linux-x64","os":"ubuntu-latest","replica":0}]}' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          node - <<'NODE' >> "$GITHUB_OUTPUT"
+          const ecosystems = (process.env.ECOSYSTEMS || "").split(",").map(v => v.trim()).filter(Boolean);
+          const platforms = (process.env.PLATFORMS || "").split(",").map(v => v.trim()).filter(Boolean);
+          const replicas = Math.max(1, Number(process.env.REPLICAS || "2"));
+          const knownEcosystems = new Set(["go", "npm", "pnpm", "rust", "python", "java", "ruby", "c", "playwright"]);
+          const knownPlatforms = new Set(["linux-x64", "linux-arm64", "macos", "windows"]);
+          if (!ecosystems.length || !platforms.length) throw new Error("select at least one ecosystem and platform");
+          for (const ecosystem of ecosystems) if (!knownEcosystems.has(ecosystem)) throw new Error("unknown ecosystem: " + ecosystem);
+          for (const platform of platforms) if (!knownPlatforms.has(platform)) throw new Error("unknown platform: " + platform);
+          const osByPlatform = { "linux-x64": "ubuntu-latest", "linux-arm64": "ubuntu-24.04-arm", "macos": "macos-latest", "windows": "windows-latest" };
+          const save = [];
+          const restore = [];
+          for (const platform of platforms) {
+            for (const ecosystem of ecosystems) {
+              const id = `${ecosystem}-${platform}`;
+              save.push({ id, ecosystem, platform, os: osByPlatform[platform] });
+              for (let replica = 0; replica < replicas; replica++) {
+                restore.push({ id, ecosystem, platform, os: osByPlatform[platform], replica });
+              }
+            }
+          }
+          console.log("save_matrix=" + JSON.stringify({ include: save }));
+          console.log("restore_matrix=" + JSON.stringify({ include: restore }));
+          NODE
+
+  archive-level-save:
+    if: contains(inputs.suites, 'archive-level-save')
+    needs: level-plan
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.floor_max_parallel) }}
+      matrix: ${{ fromJSON(needs.level-plan.outputs.save_matrix) }}
+    runs-on: ${{ inputs.mac_runner_os != '' && matrix.platform == 'macos' && inputs.mac_runner_os || matrix.os }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      ECOSYSTEM: ${{ matrix.ecosystem }}
+      PLATFORM: ${{ matrix.platform }}
+      EVAL_ID: diag-lvl-${{ matrix.id }}
+      DIAG_SUITE: archive-level-save
+      EVAL_SCRIPT: diag.ts
+      DIAG_ROUNDS: "1"
+      EVAL_FAST_DIR: "."
+      EVAL_FAST_REF: "yoshi-taka/fast-cache-action@research/v0.3-performance"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - if: matrix.ecosystem == 'go'
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - if: matrix.ecosystem == 'rust'
+        uses: dtolnay/rust-toolchain@stable
+      - if: matrix.ecosystem == 'python'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - if: matrix.ecosystem == 'python'
+        name: Install uv
+        run: python -m pip install --disable-pip-version-check uv
+      - if: matrix.ecosystem == 'java'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - if: matrix.ecosystem == 'ruby'
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: false
+      - if: matrix.ecosystem == 'pnpm'
+        name: Install pnpm
+        run: npm install -g pnpm@12.29.0
+      - if: matrix.ecosystem == 'c'
+        name: Install ccache and ninja
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            sudo apt-get update
+            sudo apt-get install -y ccache ninja-build
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            brew install ccache ninja
+          else
+            choco install ccache ninja -y --no-progress
+          fi
+      - name: Save L3 and L2 archives
+        uses: ./bench/release-eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Upload archive-level save diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-lvl-${{ matrix.id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diag-results
+          if-no-files-found: ignore
+      - name: Upload expected tree snapshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lvl-expected-${{ matrix.id }}
+          path: ${{ runner.temp }}/results/expected.json
+          if-no-files-found: ignore
+
+  archive-level-restore:
+    if: contains(inputs.suites, 'archive-level-restore')
+    needs: [level-plan, archive-level-save]
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.floor_max_parallel) }}
+      matrix: ${{ fromJSON(needs.level-plan.outputs.restore_matrix) }}
+    runs-on: ${{ inputs.mac_runner_os != '' && matrix.platform == 'macos' && inputs.mac_runner_os || matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      ECOSYSTEM: ${{ matrix.ecosystem }}
+      PLATFORM: ${{ matrix.platform }}
+      EVAL_ID: diag-lvl-${{ matrix.id }}
+      DIAG_SUITE: archive-level-restore
+      EVAL_SCRIPT: diag.ts
+      DIAG_ROUNDS: "1"
+      LEVEL_REPLICA: ${{ matrix.replica }}
+      EVAL_FAST_DIR: "."
+      EVAL_FAST_REF: "yoshi-taka/fast-cache-action@research/v0.3-performance"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v4
+        with:
+          name: lvl-expected-${{ matrix.id }}
+          path: ${{ runner.temp }}/results
+      - name: Restore L3 and L2 archives on independent VM
+        uses: ./bench/release-eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Upload archive-level restore diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-lvlrestore-${{ matrix.id }}-r${{ matrix.replica }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diag-results
+          if-no-files-found: ignore
+
+  blob-host-probe:
+    if: contains(inputs.suites, 'blob-host-probe')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      ECOSYSTEM: c
+      PLATFORM: linux-x64
+      EVAL_ID: diag-blobhost
+      DIAG_SUITE: blob-host-probe
+      EVAL_SCRIPT: diag.ts
+      DIAG_ROUNDS: "1"
+      EVAL_FAST_DIR: "."
+      EVAL_FAST_REF: "yoshi-taka/fast-cache-action@research/v0.3-performance"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Probe blob host assignment for distinct keys
+        uses: ./bench/release-eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Upload blob host probe diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-blobhost-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diag-results
+          if-no-files-found: ignore
+
   rustfs-diff:
     if: contains(inputs.suites, 'rustfs-diff')
     runs-on: ubuntu-24.04
@@ -2437,7 +2667,7 @@ jobs:
           if-no-files-found: ignore
 
   cleanup:
-    needs: [floor, restore-stages, save-local, save-restore-matrix, restore-coldstart, restore-netprobe, rustfs-diff, native-smallfile, upload-matrix, frames, pdecompress, restore-parallel, frame-ldm, pnpm-structure, ordered, order-action, ldm-memory, pnpm-targets, restore-tuning, save-tuning, placement, compression, longstudy, playwright-macos, pnpm-linux-arm64, python-macos-restore, hardlink-macos, cios-pnpm, cios-rust, cios-python]
+    needs: [floor, restore-stages, save-local, save-restore-matrix, restore-coldstart, restore-netprobe, archive-level-save, archive-level-restore, blob-host-probe, rustfs-diff, native-smallfile, upload-matrix, frames, pdecompress, restore-parallel, frame-ldm, pnpm-structure, ordered, order-action, ldm-memory, pnpm-targets, restore-tuning, save-tuning, placement, compression, longstudy, playwright-macos, pnpm-linux-arm64, python-macos-restore, hardlink-macos, cios-pnpm, cios-rust, cios-python]
     if: always()
     runs-on: ubuntu-latest
     permissions:

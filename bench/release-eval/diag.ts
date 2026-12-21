@@ -3404,21 +3404,65 @@ async function runRestoreNetProbe(): Promise<any> {
     }
     const probeCode = `
 const tls = require("node:tls");
+const https = require("node:https");
 const host = process.argv[1];
-const start = performance.now();
-const marks = {};
-const socket = tls.connect({ host, port: 443, servername: host });
-socket.on("lookup", () => { marks.lookupMs = +(performance.now() - start).toFixed(1); });
-socket.on("connect", () => { marks.tcpMs = +(performance.now() - start).toFixed(1); });
-socket.on("secureConnect", () => {
-  marks.tlsMs = +(performance.now() - start).toFixed(1);
-  socket.end();
-  console.log(JSON.stringify(marks));
-});
-socket.on("error", error => {
-  console.log(JSON.stringify({ error: String(error && error.message ? error.message : error) }));
-  process.exit(1);
-});
+function connect(session) {
+  return new Promise(resolve => {
+    const start = performance.now();
+    const marks = {};
+    let settled = false;
+    const socket = tls.connect({ host, port: 443, servername: host, ...(session ? { session } : {}) });
+    const finish = error => {
+      if (settled) return;
+      settled = true;
+      if (error) marks.error = String(error.message || error);
+      try { socket.end(); } catch {}
+      resolve({ marks, session: typeof socket.getSession === "function" ? socket.getSession() : null });
+    };
+    socket.on("lookup", () => { marks.lookupMs = +(performance.now() - start).toFixed(1); });
+    socket.on("connect", () => { marks.tcpMs = +(performance.now() - start).toFixed(1); });
+    socket.on("secureConnect", () => {
+      marks.tlsMs = +(performance.now() - start).toFixed(1);
+      marks.reused = typeof socket.isSessionReused === "function" ? socket.isSessionReused() : null;
+      finish();
+    });
+    socket.on("error", error => finish(error));
+    setTimeout(() => finish(new Error("timeout")), 8000).unref?.();
+  });
+}
+function request(agent) {
+  return new Promise(resolve => {
+    const start = performance.now();
+    const req = https.request({ host, port: 443, path: "/", method: "HEAD", agent, servername: host }, res => {
+      res.resume();
+      res.on("end", () => resolve({ ms: +(performance.now() - start).toFixed(1), port: req.socket?.localPort ?? null, status: res.statusCode }));
+    });
+    req.on("error", error => resolve({ ms: +(performance.now() - start).toFixed(1), error: String(error.message || error) }));
+    req.setTimeout(8000, () => req.destroy(new Error("timeout")));
+    req.end();
+  });
+}
+(async () => {
+  const fresh = await connect();
+  const resumed = await connect(fresh.session);
+  const agent = new https.Agent({ keepAlive: true, maxSockets: 1 });
+  const first = await request(agent);
+  const second = await request(agent);
+  agent.destroy();
+  console.log(JSON.stringify({
+    fresh: fresh.marks,
+    resumed: resumed.marks,
+    sessionBytes: fresh.session?.length ?? null,
+    reuse: {
+      firstMs: first.ms,
+      secondMs: second.ms,
+      samePort: first.port !== null && first.port === second.port,
+      firstStatus: first.status ?? null,
+      secondStatus: second.status ?? null,
+      error: first.error || second.error || null
+    }
+  }));
+})();
 `;
     const probes: any[] = [];
     for (const [kind, host] of [["cache", cacheHost], ["blob", blobHost]] as const) {
@@ -3446,7 +3490,12 @@ socket.on("error", error => {
                     typeof parsed?.tlsMs === "number" && typeof parsed?.tcpMs === "number"
                         ? Math.round((parsed.tlsMs - parsed.tcpMs) * 10) / 10
                         : null,
-                error: parsed?.error ?? null
+                error: parsed?.error ?? parsed?.fresh?.error ?? null,
+                sessionBytes: parsed?.sessionBytes ?? null,
+                resumedTlsMs: parsed?.resumed?.tlsMs ?? null,
+                resumedReused: parsed?.resumed?.reused ?? null,
+                reuse: parsed?.reuse ?? null,
+                raw: parsed
             });
             console.log(
                 `restore-netprobe ${kind} r${round}: lookup=${parsed?.lookupMs ?? "-"} tcp=${parsed?.tcpMs ?? "-"} tls=${parsed?.tlsMs ?? "-"}`
@@ -3457,6 +3506,110 @@ socket.on("error", error => {
         suite: "restore-netprobe",
         cacheHost,
         blobHost,
+        probes
+    };
+}
+
+function levelKey(label: string): string {
+    return `${keyPrefix}-${label}-r1`;
+}
+
+async function runArchiveLevelSave(): Promise<any> {
+    runHelper(["warm"]);
+    const tools = probeTools();
+    const base = {
+        FAST_CACHE_ADAPTIVE_COMPRESSION: "0",
+        CACHE_UPLOAD_CONCURRENCY: "8"
+    };
+    const saves: any[] = [];
+    for (const level of ["3", "2"]) {
+        const label = `L${level}`;
+        const spec: VariantSpec = {
+            label,
+            action: "fast",
+            env: { ...base, FAST_CACHE_ZSTD_LEVEL: level }
+        };
+        const save = await invokeSaveMeasured(spec, 1, true);
+        const visible = waitForCacheVisible(save.key);
+        save.archiveBytes = visible.sizeInBytes ?? null;
+        saves.push({
+            label,
+            key: save.key,
+            ms: save.ms,
+            archiveBytes: save.archiveBytes,
+            uploadHost: save.uploadMeta?.meta?.uploadHost ?? null,
+            uploadedBytes: save.uploadMeta?.meta?.uploadedBytes ?? null,
+            save
+        });
+        console.log(
+            `archive-level-save ${label}: ${save.ms}ms bytes=${save.archiveBytes} host=${save.uploadMeta?.meta?.uploadHost ?? "-"} key=${save.key}`
+        );
+    }
+    return {
+        suite: "archive-level-save",
+        tools,
+        saves
+    };
+}
+
+async function runArchiveLevelRestore(): Promise<any> {
+    const tools = probeTools();
+    const replica = Math.max(0, parseInt(process.env["LEVEL_REPLICA"] ?? "0", 10) || 0);
+    const levels = replica % 2 === 0 ? ["L3", "L2"] : ["L2", "L3"];
+    const restores: any[] = [];
+    for (const label of levels) {
+        const key = levelKey(label);
+        removeLocalPath(cachePath);
+        const restore = await invokeRestoreMeasured(`level-${label}`, 1, key, {}, "fast");
+        runHelper(["stats-check", `archive-level-${label}-replica${replica}`]);
+        restores.push({
+            label,
+            key,
+            ms: restore.ms,
+            wallMs: restore.wallMs ?? null,
+            treePeakRssBytes: restore.treePeakRssBytes,
+            spans: restore.spans,
+            bytes: restore.bytes,
+            meta: restore.meta
+        });
+        console.log(
+            `archive-level-restore ${label} replica=${replica}: ${restore.ms}ms host=${restore.meta?.downloadHost ?? "-"}`
+        );
+    }
+    return {
+        suite: "archive-level-restore",
+        tools,
+        replica,
+        levels,
+        restores
+    };
+}
+
+async function runBlobHostProbe(): Promise<any> {
+    const versionPaths = [cachePath];
+    const probes: any[] = [];
+    for (let index = 0; index < 48; index++) {
+        const key = `${keyPrefix}-host-${String(index).padStart(2, "0")}`;
+        try {
+            const reservation = await createCacheEntryV2(
+                key,
+                versionPaths,
+                CompressionMethod.ZstdWithoutLong,
+                false
+            );
+            const host = new URL(reservation.uploadUrl).hostname;
+            probes.push({
+                index,
+                key,
+                keySha256: createHash("sha256").update(key).digest("hex").slice(0, 16),
+                host
+            });
+        } catch (error) {
+            probes.push({ index, key, error: (error as Error).message });
+        }
+    }
+    return {
+        suite: "blob-host-probe",
         probes
     };
 }
@@ -3749,6 +3902,9 @@ try {
     else if (suite === "restore-coldstart") payload = await runRestoreColdStart();
     else if (suite === "save-restore-matrix") payload = await runSaveRestoreMatrix();
     else if (suite === "restore-netprobe") payload = await runRestoreNetProbe();
+    else if (suite === "archive-level-save") payload = await runArchiveLevelSave();
+    else if (suite === "archive-level-restore") payload = await runArchiveLevelRestore();
+    else if (suite === "blob-host-probe") payload = await runBlobHostProbe();
     else if (suite === "save-local") payload = await runSaveLocal();
     else if (suite === "ldm-memory") payload = await runLdmMemory();
     else throw new Error(`unknown DIAG_SUITE ${suite}`);

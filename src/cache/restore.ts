@@ -436,6 +436,11 @@ export async function restoreCache(
         core.debug(`Cache not found for version of keys: ${keys.join(", ")}`);
         return undefined;
     }
+    try {
+        metrics.setMeta("downloadHost", new URL(entry.archiveLocation).hostname);
+    } catch {
+        // Diagnostic host only; invalid URLs are reported by the download.
+    }
 
     if (serviceVersion === "v2") {
         if (entry.cacheKey !== primaryKey) {

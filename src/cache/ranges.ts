@@ -8,7 +8,7 @@
  */
 import { USER_AGENT } from "../constants";
 import { HttpError } from "../errors";
-import { addBytes, markOnce, setMeta } from "../metrics";
+import { addBytes, markOnce, metricsEnabled, setMeta } from "../metrics";
 import { openDownload, streamResponse, type DownloadStream } from "./http";
 import { hostedLinuxRunner, hostedMacRunner, hostedWindowsRunner } from "./config";
 
@@ -176,9 +176,28 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
         return openDownload(url, { idleTimeoutMs, signal: options.signal });
     };
 
+    const telemetryEnabled = metricsEnabled();
+    const telemetryOrigin = performance.now();
+    const telemetryEvents: any[] | null = telemetryEnabled ? [] : null;
+    const telemetry = (index: number, fields: Record<string, unknown>): void => {
+        if (!telemetryEvents) return;
+        telemetryEvents[index] = { index, ...fields };
+    };
+    const nowOffset = (): number => Math.round((performance.now() - telemetryOrigin) * 10) / 10;
     markOnce("downloadRequestStart");
     const initial = await fetchRange(url, 0, blockBytes - 1, undefined, controller, idleTimeoutMs);
     markOnce("downloadResponseHeaders");
+    if (telemetryEvents) {
+        telemetry(0, {
+            bytes: 0,
+            startMs: 0,
+            headersMs: nowOffset(),
+            firstChunkMs: null,
+            bodyDoneMs: null,
+            yieldMs: null,
+            consumerWaitMs: null
+        });
+    }
     // A server that ignored Range is already the full response.
     if (initial.status === 200) {
         return streamResponse(url, initial, controller, { idleTimeoutMs, onChunk });
@@ -248,8 +267,22 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
             index === 1 ? firstBlock : firstBlock + (index - 1) * followBlockBytes;
         const endOffset = Math.min(startOffset + followBlockBytes, total) - 1;
         const expected = endOffset - startOffset + 1;
+        if (telemetryEvents) {
+            telemetry(index, {
+                bytes: expected,
+                startMs: nowOffset(),
+                headersMs: null,
+                bodyDoneMs: null,
+                yieldMs: null,
+                consumerWaitMs: null,
+                consumerWaitStartMs: null
+            });
+        }
         const promise = (async (): Promise<Uint8Array> => {
             const response = await fetchRange(url, startOffset, endOffset, etag, controller, idleTimeoutMs);
+            if (telemetryEvents && telemetryEvents[index]) {
+                telemetryEvents[index].headersMs = nowOffset();
+            }
             if (response.status === 412) {
                 throw new Error("ETag changed while downloading; range request rejected");
             }
@@ -297,6 +330,9 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
                 throw new Error(`Range ${index} ended after ${offset} of ${expected} bytes`);
             }
             if (index === followBlocks) markOnce("downloadNetworkLastByte");
+            if (telemetryEvents && telemetryEvents[index]) {
+                telemetryEvents[index].bodyDoneMs = nowOffset();
+            }
             return buffer;
         })();
         // Handle the rejection here, but keep it for the consumer to observe:
@@ -319,12 +355,18 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
     let initialStream: DownloadStream;
     try {
         initialStream = await streamResponse(url, initial, controller, { idleTimeoutMs, onChunk });
+        if (telemetryEvents && telemetryEvents[0]) {
+            telemetryEvents[0].firstChunkMs = nowOffset();
+        }
     } catch (err) {
         controller.abort();
         options.signal?.removeEventListener("abort", onAbort);
         throw failure ?? err;
     }
     const initialBytes = range.end - range.start + 1;
+    if (telemetryEvents && telemetryEvents[0]) {
+        telemetryEvents[0].bytes = initialBytes;
+    }
     if (initialStream.first.byteLength > initialBytes) {
         controller.abort();
         options.signal?.removeEventListener("abort", onAbort);
@@ -363,6 +405,11 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
                             initialBytes - initialStream.first.byteLength,
                             "Initial range"
                         );
+                        if (telemetryEvents && telemetryEvents[0]) {
+                            telemetryEvents[0].bodyDoneMs = nowOffset();
+                            telemetryEvents[0].yieldMs = nowOffset();
+                            telemetryEvents[0].consumerWaitMs = 0;
+                        }
                     } catch (err) {
                         throw failure ?? err;
                     }
@@ -374,6 +421,9 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
                             throw failure ?? new Error("Range request was not started");
                         }
                         const waitStart = performance.now();
+                        if (telemetryEvents && telemetryEvents[index]) {
+                            telemetryEvents[index].consumerWaitStartMs = nowOffset();
+                        }
                         let block: Uint8Array;
                         try {
                             block = await pending;
@@ -381,6 +431,10 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
                             throw failure ?? err;
                         }
                         const blockMs = performance.now() - waitStart;
+                        if (telemetryEvents && telemetryEvents[index]) {
+                            telemetryEvents[index].consumerWaitMs = Math.round(blockMs * 10) / 10;
+                            telemetryEvents[index].yieldMs = nowOffset();
+                        }
                         const consumerMs = waitStart - lastYield;
                         if (adaptive) {
                             limit = adaptWindow(limit, window, consumerMs, blockMs);
@@ -395,6 +449,10 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
                     }
                 } finally {
                     setMeta("downloadWindowFinal", limit);
+                    if (telemetryEvents) {
+                        setMeta("downloadRangeEvents", telemetryEvents);
+                        setMeta("downloadRangeCount", telemetryEvents.length);
+                    }
                     closed = true;
                     options.signal?.removeEventListener("abort", onAbort);
                     if (blocks.size) {
