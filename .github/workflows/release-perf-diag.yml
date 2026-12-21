@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       suites:
-        description: "Comma-separated suites (playwright,pnpm,python,hardlink,cios,floor,frames,pdecompress,compression,longstudy,restore-parallel)"
+        description: "Comma-separated suites (playwright,pnpm,python,hardlink,cios,floor,frames,pdecompress,compression,longstudy,restore-parallel,frame-ldm)"
         required: false
         default: "playwright,pnpm,python"
       fast_source:
@@ -552,7 +552,7 @@ jobs:
     steps:
       - id: matrix
         env:
-          INCLUDE_COMP: ${{ contains(inputs.suites, 'compression') || contains(inputs.suites, 'longstudy') }}
+          INCLUDE_COMP: ${{ contains(inputs.suites, 'compression') || contains(inputs.suites, 'longstudy') || contains(inputs.suites, 'frame-ldm') }}
           ECOSYSTEMS: ${{ inputs.comp_ecosystems }}
           PLATFORMS: ${{ inputs.comp_platforms }}
         run: |
@@ -751,6 +751,88 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: diag-long-${{ matrix.id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diag-results
+          if-no-files-found: ignore
+
+  frame-ldm:
+    if: contains(inputs.suites, 'frame-ldm')
+    needs: comp-plan
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.comp_max_parallel) }}
+      matrix: ${{ fromJSON(needs.comp-plan.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      ECOSYSTEM: ${{ matrix.ecosystem }}
+      PLATFORM: ${{ matrix.platform }}
+      EVAL_ID: diag-frameldm-${{ matrix.id }}
+      DIAG_SUITE: frame-ldm
+      EVAL_SCRIPT: diag.ts
+      DIAG_ROUNDS: ${{ inputs.comp_rounds }}
+      EVAL_FAST_DIR: "."
+      EVAL_FAST_REF: "yoshi-taka/fast-cache-action@research/v0.3-performance"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - if: matrix.ecosystem == 'go'
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - if: matrix.ecosystem == 'python'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - if: matrix.ecosystem == 'python'
+        name: Install uv
+        run: python -m pip install --disable-pip-version-check uv
+      - if: matrix.ecosystem == 'java'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - if: matrix.ecosystem == 'ruby'
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: false
+      - if: matrix.ecosystem == 'pnpm'
+        name: Install pnpm
+        run: npm install -g pnpm@12.29.0
+      - if: matrix.ecosystem == 'c'
+        name: Install ccache and ninja
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            sudo apt-get update
+            sudo apt-get install -y ccache ninja-build
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            brew install ccache ninja
+          else
+            choco install ccache ninja -y --no-progress
+          fi
+      - name: Run LDM vs frame compatibility study
+        uses: ./bench/release-eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Upload LDM/frame diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-frameldm-${{ matrix.id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/diag-results
           if-no-files-found: ignore
 
@@ -1262,7 +1344,7 @@ jobs:
           if-no-files-found: ignore
 
   cleanup:
-    needs: [floor, frames, pdecompress, restore-parallel, compression, longstudy, playwright-macos, pnpm-linux-arm64, python-macos-restore, hardlink-macos, cios-pnpm, cios-rust, cios-python]
+    needs: [floor, frames, pdecompress, restore-parallel, frame-ldm, compression, longstudy, playwright-macos, pnpm-linux-arm64, python-macos-restore, hardlink-macos, cios-pnpm, cios-rust, cios-python]
     if: always()
     runs-on: ubuntu-latest
     permissions:

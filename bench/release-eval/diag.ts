@@ -1097,6 +1097,178 @@ async function runCompression(): Promise<any> {
 }
 
 /**
+ * LDM vs frame-splitting compatibility and similarity-distance sweep:
+ * - materialize raw tar once;
+ * - single-stream --long=24..29 window sweep (distance-radius curve);
+ * - split raw tar into 16/32/64 MiB independent frames and compress each frame
+ *   with L3 and with --long=29 per frame.
+ */
+async function runFrameLdm(): Promise<any> {
+    runHelper(["warm"]);
+    const tools = probeTools();
+    const rawFile = path.join(diagTmp, "frameldm-raw.tar");
+    const outFile = path.join(diagTmp, "frameldm-out.zst");
+    const fd = openSync(rawFile, "w");
+    let rawBytes = 0;
+    const rawStart = performance.now();
+    try {
+        const source = createArchiveStream(
+            { workspace: workspacePath(), roots: [cachePath] },
+            null
+        );
+        for await (const chunk of source) {
+            writeAll(fd, chunk);
+            rawBytes += chunk.byteLength;
+        }
+    } finally {
+        closeSync(fd);
+    }
+    const rawMs = Math.round(performance.now() - rawStart);
+    const cpuCount = cpus().length;
+    const defaultThreads = process.platform === "darwin"
+        ? "0"
+        : cpuCount >= 3
+            ? String(cpuCount - 1)
+            : "0";
+    const baseArgs = ["-q", "-3", `-T${defaultThreads}`];
+    const singleVariants = [
+        { label: "single-l3", args: baseArgs },
+        ...["24", "25", "26", "27", "28", "29"].map(window => ({
+            label: `single-long${window}`,
+            args: [...baseArgs, `--long=${window}`]
+        }))
+    ];
+    const frameSpecs = [16, 32, 64].map(mib => ({ mib, bytes: mib * 1024 * 1024 }));
+    const results: any[] = [];
+
+    const compressSingle = (args: string[]): { ms: number; bytes: number } => {
+        rmSync(outFile, { force: true });
+        const inputFd = openSync(rawFile, "r");
+        const outputFd = openSync(outFile, "w");
+        const started = performance.now();
+        let proc;
+        try {
+            proc = spawnSync("zstd", args, { stdio: [inputFd, outputFd, "ignore"] });
+        } finally {
+            closeSync(inputFd);
+            closeSync(outputFd);
+        }
+        const ms = Math.round(performance.now() - started);
+        if (proc.error) throw proc.error;
+        if (proc.status !== 0) throw new Error(`zstd ${args.join(" ")} failed (${proc.status})`);
+        const bytes = statSync(outFile).size;
+        rmSync(outFile, { force: true });
+        return { ms, bytes };
+    };
+
+    const compressFrames = (
+        frameBytes: number,
+        args: string[]
+    ): { ms: number; bytes: number; frames: number } => {
+        const inputFd = openSync(rawFile, "r");
+        let position = 0;
+        let bytes = 0;
+        let frames = 0;
+        const started = performance.now();
+        try {
+            while (position < rawBytes) {
+                const length = Math.min(frameBytes, rawBytes - position);
+                const buffer = Buffer.allocUnsafe(length);
+                let filled = 0;
+                while (filled < length) {
+                    const count = readSync(inputFd, buffer, filled, length - filled, position + filled);
+                    if (count <= 0) throw new Error("unexpected EOF reading raw tar for frames");
+                    filled += count;
+                }
+                position += length;
+                const proc = spawnSync("zstd", args, {
+                    input: buffer,
+                    maxBuffer: Math.max(32 * 1024 * 1024, frameBytes * 2 + 4 * 1024 * 1024)
+                });
+                if (proc.error) throw proc.error;
+                if (proc.status !== 0) throw new Error(`frame zstd failed (${proc.status})`);
+                bytes += proc.stdout.byteLength;
+                frames++;
+            }
+        } finally {
+            closeSync(inputFd);
+        }
+        return { ms: Math.round(performance.now() - started), bytes, frames };
+    };
+
+    try {
+        for (let round = 1; round <= rounds; round++) {
+            const tasks: Array<{ kind: "single" | "frame"; label: string; args: string[]; frameBytes?: number; mib?: number }> = [
+                ...singleVariants.map(variant => ({
+                    kind: "single" as const,
+                    label: variant.label,
+                    args: variant.args
+                })),
+                ...frameSpecs.flatMap(spec => [
+                    {
+                        kind: "frame" as const,
+                        label: `frames${spec.mib}-l3`,
+                        args: baseArgs,
+                        frameBytes: spec.bytes,
+                        mib: spec.mib
+                    },
+                    {
+                        kind: "frame" as const,
+                        label: `frames${spec.mib}-long29`,
+                        args: [...baseArgs, "--long=29"],
+                        frameBytes: spec.bytes,
+                        mib: spec.mib
+                    }
+                ])
+            ];
+            const ordered = round % 2 === 1 ? tasks : [...tasks].reverse();
+            for (const task of ordered) {
+                if (task.kind === "single") {
+                    const measured = compressSingle(task.args);
+                    results.push({
+                        kind: "single",
+                        variant: task.label,
+                        round,
+                        ms: measured.ms,
+                        bytes: measured.bytes,
+                        ratioPct: Math.round((measured.bytes / rawBytes) * 1000) / 10
+                    });
+                    console.log(
+                        `frameldm ${task.label} r${round}: ${measured.bytes} bytes (${((measured.bytes / rawBytes) * 100).toFixed(2)}%) ${measured.ms}ms`
+                    );
+                } else {
+                    const measured = compressFrames(task.frameBytes!, task.args);
+                    results.push({
+                        kind: "frame",
+                        variant: task.label,
+                        frameMiB: task.mib,
+                        round,
+                        ms: measured.ms,
+                        frames: measured.frames,
+                        bytes: measured.bytes,
+                        ratioPct: Math.round((measured.bytes / rawBytes) * 1000) / 10
+                    });
+                    console.log(
+                        `frameldm ${task.label} r${round}: ${measured.bytes} bytes (${((measured.bytes / rawBytes) * 100).toFixed(2)}%) frames=${measured.frames} ${measured.ms}ms`
+                    );
+                }
+            }
+        }
+    } finally {
+        rmSync(outFile, { force: true });
+        rmSync(rawFile, { force: true });
+    }
+    return {
+        suite: "frame-ldm",
+        tools,
+        rawBytes,
+        rawMs,
+        defaultThreads,
+        results
+    };
+}
+
+/**
  * Actual cache-service restore validation of parallel frame decompression:
  * create one archive per frame size (single/16/32/64) and reuse the same
  * entry across restore-action variants, alternating order across rounds.
@@ -1279,6 +1451,7 @@ try {
     else if (suite === "compression") payload = await runCompression();
     else if (suite === "longstudy") payload = await runLongStudy();
     else if (suite === "restore-parallel") payload = await runRestoreParallel();
+    else if (suite === "frame-ldm") payload = await runFrameLdm();
     else throw new Error(`unknown DIAG_SUITE ${suite}`);
 } catch (error) {
     failure = String((error as Error)?.stack || error);
