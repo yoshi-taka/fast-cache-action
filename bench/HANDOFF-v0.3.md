@@ -9,6 +9,9 @@
   all-condition floor suite run `50664045065` and the stream-frame splitter /
   comparison run `50713321705`). The v0.3 fixes and measurements are on this
   branch, **not yet merged to main**.
+- Branch validation after the stream-frame work: `bun check --no-script`,
+  `bun test` (198 pass / 2 skip), `bun run build` and `verify:release` pass;
+  tracked `dist/` includes the stream-frame experiment code.
 - Local disk is nearly full. Do not add local clones or large local builds;
   run measurements on GitHub-hosted runners and clean cache entries/temp
   files after each run.
