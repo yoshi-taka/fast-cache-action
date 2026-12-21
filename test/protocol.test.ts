@@ -454,6 +454,18 @@ test("v2 stream-framed archive round-trips through save and restore", async () =
         expect(await treeManifest(path.join(restoreRoot, "tree"))).toEqual(
             await treeManifest(path.join(saveRoot, "tree"))
         );
+        const parallelRoot = await tempDir();
+        try {
+            process.env.FAST_CACHE_PARALLEL_DECOMPRESS = "2";
+            process.env.GITHUB_WORKSPACE = parallelRoot;
+            expect(await restoreCache(["tree"], "stream-framed-key")).toBe("stream-framed-key");
+            expect(await treeManifest(path.join(parallelRoot, "tree"))).toEqual(
+                await treeManifest(path.join(saveRoot, "tree"))
+            );
+        } finally {
+            delete process.env.FAST_CACHE_PARALLEL_DECOMPRESS;
+            await cleanup(parallelRoot);
+        }
     } finally {
         delete process.env["FAST_CACHE_STREAM_FRAME_BYTES"];
         await cleanup(saveRoot);

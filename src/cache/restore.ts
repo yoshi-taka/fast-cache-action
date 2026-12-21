@@ -25,6 +25,7 @@ import {
     SINGLE_STREAM_MARKER
 } from "../archive/framed";
 import { feedFramedStream } from "../archive/framedRestore";
+import { FrameDecoderPool, feedFramedStreamParallel } from "../archive/parallelFrames";
 import { detectCompressionMethod } from "./version";
 import {
     getCacheMode,
@@ -74,6 +75,21 @@ export function noatimeRootsForPaths(paths: string[], workspace: string): string
     return allowedRootsForPatterns(literals, resolvedWorkspace).filter(
         root => root !== resolvedWorkspace && root !== path.parse(root).root
     );
+}
+
+/**
+ * Experimental parallel framed decompression concurrency.
+ * FAST_CACHE_PARALLEL_DECOMPRESS=0/unset keeps the current restore path;
+ * a positive integer enables that many worker-thread decoders (1..32).
+ */
+export function parallelDecompressConcurrency(
+    env: Record<string, string | undefined> = process.env
+): number {
+    const raw = env["FAST_CACHE_PARALLEL_DECOMPRESS"];
+    if (!raw) return 0;
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < 1) return 0;
+    return Math.min(32, Math.floor(value));
 }
 
 /**
@@ -493,10 +509,14 @@ export async function restoreCache(
         extractor.setArchiveBytes(stream.contentLength);
         // Node needs frame-aware decoding because its zstd decoder stops after
         // the first frame. Bun can decode the concatenated stream, which is
-        // faster on macOS too in the measured samples.
-        const frameStream = framed && typeof Bun === "undefined";
+        // faster on macOS too in the measured samples. A positive
+        // FAST_CACHE_PARALLEL_DECOMPRESS value selects the worker-pool path.
+        const parallelConcurrency = framed ? parallelDecompressConcurrency() : 0;
+        const frameStream =
+            framed && typeof Bun === "undefined" && parallelConcurrency === 0;
         const pipelinedZstd =
             !frameStream &&
+            parallelConcurrency === 0 &&
             shouldPipelineZstd({
                 bun: typeof Bun !== "undefined",
                 platform: process.platform,
@@ -508,6 +528,38 @@ export async function restoreCache(
                 connectMs
             });
         metrics.setMeta("pipelinedZstd", pipelinedZstd);
+        if (framed && parallelConcurrency > 0) {
+            metrics.start("restore.extract");
+            const pool = new FrameDecoderPool(parallelConcurrency);
+            try {
+                const frameResult = await feedFramedStreamParallel(
+                    download.first,
+                    download.rest,
+                    extractor,
+                    pool
+                );
+                const stats = await extractor.finish();
+                if (body) reportBodyTiming(body.timing);
+                metrics.end("restore.extract", {
+                    meta: { format, framed: true, parallelDecompress: parallelConcurrency }
+                });
+                metrics.setMeta("parallelDecompressConcurrency", parallelConcurrency);
+                metrics.setMeta("parallelDecompressFrames", frameResult.frames);
+                metrics.setMeta("parallelDecompressedBytes", frameResult.decompressedBytes);
+                metrics.setMeta("entries", stats.entries);
+                metrics.setMeta("files", stats.files);
+                metrics.setMeta("directories", stats.directories);
+                metrics.setMeta("symlinks", stats.symlinks);
+                metrics.setMeta("hardlinks", stats.hardlinks);
+                metrics.setMeta("peakExtractBuffer", stats.maxBufferedBytes);
+                metrics.setMeta("inlineNativeFiles", stats.inlineNativeFiles);
+                metrics.setMeta("noatimeRoots", stats.noatimeRoots);
+                core.info("Cache restored successfully");
+                return entry.cacheKey;
+            } finally {
+                await pool.close().catch(() => undefined);
+            }
+        }
         if (frameStream) {
             metrics.start("restore.extract");
             await feedFramedStream(download.first, download.rest, extractor);

@@ -1097,6 +1097,112 @@ async function runCompression(): Promise<any> {
 }
 
 /**
+ * Actual cache-service restore validation of parallel frame decompression:
+ * create one archive per frame size (single/16/32/64) and reuse the same
+ * entry across restore-action variants, alternating order across rounds.
+ * Every restore is stats-checked; source cache is swapped aside while the
+ * restored target is measured and then restored.
+ */
+async function runRestoreParallel(): Promise<any> {
+    runHelper(["warm"]);
+    const tools = probeTools();
+    const backupPath = path.join(work, "cache-source-backup");
+    const archives: any[] = [];
+    const results: any[] = [];
+    try {
+        for (const label of ["single", "16", "32", "64"]) {
+            const spec: VariantSpec = {
+                label: `restpar-${label}`,
+                action: "fast",
+                env: { FAST_CACHE_STREAM_FRAME_MIB: label === "single" ? "0" : label }
+            };
+            const save = invokeSave(spec, 0, true);
+            const visible = waitForCacheVisible(save.key);
+            const archiveBytes = visible.sizeInBytes ?? null;
+            const meta = save.uploadMeta?.meta ?? {};
+            archives.push({
+                label,
+                key: save.key,
+                saveMs: save.ms,
+                archiveBytes,
+                frames: meta.streamFrames ?? null
+            });
+            console.log(
+                `restpar archive ${label}: bytes=${archiveBytes} frames=${meta.streamFrames ?? "single"}`
+            );
+            const variants: Array<{ label: string; concurrency: number | null; env: Record<string, string> }> =
+                label === "single"
+                    ? [{ label: "current", concurrency: null, env: {} }]
+                    : label === "64"
+                        ? [
+                              { label: "current", concurrency: null, env: {} },
+                              {
+                                  label: "par4",
+                                  concurrency: 4,
+                                  env: { FAST_CACHE_PARALLEL_DECOMPRESS: "4" }
+                              }
+                          ]
+                        : [
+                              { label: "current", concurrency: null, env: {} },
+                              {
+                                  label: "par2",
+                                  concurrency: 2,
+                                  env: { FAST_CACHE_PARALLEL_DECOMPRESS: "2" }
+                              },
+                              {
+                                  label: "par4",
+                                  concurrency: 4,
+                                  env: { FAST_CACHE_PARALLEL_DECOMPRESS: "4" }
+                              }
+                          ];
+            try {
+                for (let round = 1; round <= rounds; round++) {
+                    const ordered = round % 2 === 1 ? variants : [...variants].reverse();
+                    for (const variant of ordered) {
+                        removeLocalPath(backupPath);
+                        renameSync(cachePath, backupPath);
+                        try {
+                            const restoreLabel = `${label}-${variant.label}`;
+                            const restore = invokeRestore(
+                                restoreLabel,
+                                round,
+                                save.key,
+                                variant.env,
+                                "fast"
+                            );
+                            runHelper([
+                                "stats-check",
+                                `restpar-${label}-${variant.label}-r${round}`
+                            ]);
+                            results.push({
+                                archive: label,
+                                archiveBytes,
+                                variant: variant.label,
+                                concurrency: variant.concurrency,
+                                round,
+                                ms: restore.ms,
+                                metrics: restore.metrics
+                            });
+                            console.log(
+                                `restpar restore ${label}/${variant.label} r${round}: ${restore.ms}ms`
+                            );
+                        } finally {
+                            removeLocalPath(cachePath);
+                            if (existsSync(backupPath)) renameSync(backupPath, cachePath);
+                        }
+                    }
+                }
+            } finally {
+                cacheInfoAndDelete(save.key);
+            }
+        }
+    } finally {
+        removeLocalPath(cachePath);
+    }
+    return { suite: "restore-parallel", tools, archives, results };
+}
+
+/**
  * Actual Save+Restore action validation for the LDM candidates that looked
  * promising in the ratio study: baseline vs --long=27 vs --long=29, with the
  * same warmed source swap as runFrames and stats-check after every restore.
@@ -1172,6 +1278,7 @@ try {
     else if (suite === "pdecompress") payload = await runPdecompress();
     else if (suite === "compression") payload = await runCompression();
     else if (suite === "longstudy") payload = await runLongStudy();
+    else if (suite === "restore-parallel") payload = await runRestoreParallel();
     else throw new Error(`unknown DIAG_SUITE ${suite}`);
 } catch (error) {
     failure = String((error as Error)?.stack || error);
