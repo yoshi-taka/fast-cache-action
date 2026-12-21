@@ -294,6 +294,46 @@ Artifacts are `diag-pstore-*`; summarize with
 `bench/release-eval/pnpm-structure-report.ts`. Findings are in
 [`bench/v0.3-pnpm-structure.md`](../v0.3-pnpm-structure.md).
 
+## pnpm macOS cache-target comparison (A/B/C/D)
+
+`pnpm-targets` runs fresh warm/install cycles for pnpm macOS and compares:
+A full store; B store without `dir-clone-cache` (prepared after warm);
+C `PNPM_PACKAGE_IMPORT_METHOD=hardlink` and `copy` (passed to pnpm install
+during warm and post-restore measure); D exact-content dedup by replacing
+duplicate files with hardlinks before save (`D-dedup-hardlink`), plus
+`D-dedup-clone` restoring hardlinks via Node `COPYFILE_FICLONE` (APFS clone
+research). Every variant runs action Save, reset, Restore, stats-check, and
+offline `pnpm install` + build (and a test), recording archive bytes, restore
+and install+build times.
+
+```sh
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=pnpm-targets -f comp_ecosystems=pnpm -f comp_platforms=macos \
+  -f comp_rounds=2 -f comp_max_parallel=1
+```
+
+Artifacts are `diag-pnpmtarget-*`; summarize with
+`bench/release-eval/pnpm-targets-report.ts`.
+
+## Restore tuning (identity skip and small-file path options)
+
+`restore-tuning` saves one archive per condition and repeats restores with
+variant env: baseline fresh and warm (existing identical destination),
+`FAST_CACHE_FAST_PARENT=1` (cheaper parent path / Windows canonical target),
+`FAST_CACHE_SYNC_EXTRACT_LIMIT=1048576`, `FAST_CACHE_WRITE_WORKERS=0/2`, and
+`FAST_CACHE_SKIP_IDENTICAL=1` fresh and warm. Warm runs test repeated
+restores with identical existing files; fresh runs show new-VM overhead.
+
+```sh
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=restore-tuning -f comp_ecosystems=pnpm,npm,python \
+  -f comp_platforms=linux-x64,macos,windows \
+  -f comp_rounds=2 -f comp_max_parallel=4
+```
+
+Artifacts are `diag-resttune-*`; summarize with
+`bench/release-eval/restore-tuning-report.ts`.
+
 ## Single-pass ordered writer (low-cost placement candidates)
 
 `src/archive/orderedWriter.ts` is an env-gated research path
