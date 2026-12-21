@@ -29,7 +29,7 @@ export const PLACEMENT_DESCRIPTIONS: Record<PlacementMethod, string> = {
     D: "size-bucket + extension: group similarly sized same-extension files",
     E: "basename order: group same filenames across versions/directories",
     F: "cheap content sample MinHash-LSH clustering (fixed 4 KiB samples)",
-    G: "full-content CDC MinHash-LSH clustering (theoretical/expensive oracle)"
+    G: "full-content CDC MinHash-LSH clustering with nearest-neighbor ordering (theoretical/expensive oracle)"
 };
 
 export interface TarRecord {

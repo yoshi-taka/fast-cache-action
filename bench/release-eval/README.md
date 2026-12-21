@@ -242,3 +242,35 @@ gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
 Artifacts are `diag-frameldm-*`; summarize with
 `bench/release-eval/frame-ldm-report.ts`. Results are in
 [`bench/v0.3-frame-ldm.md`](../v0.3-frame-ldm.md).
+
+## Tar entry placement study
+
+`src/archive/placement.ts` implements research-only tar ordering transforms
+that preserve every record byte/header and enforce directory-ancestor,
+duplicate-entry and hardlink target-before-link dependencies:
+
+- `A`: baseline original archive order
+- `B`: lexicographic path order
+- `C`: extension grouping then path
+- `D`: size bucket + extension grouping
+- `E`: basename grouping (same filenames across versions/directories)
+- `F`: cheap fixed-sample content MinHash-LSH clustering
+- `G`: full-content content-defined-chunk MinHash-LSH clustering with
+  nearest-neighbor ordering (expensive theoretical bound)
+
+The `placement` suite materializes raw tar once and compares all placements
+over level 1/3, no-LDM/`long24`/`long27`/`long28`/`long29` single-stream, and
+independent 16/32/64 MiB frames (with window radius matched to frame size),
+recording archive ratios and preparation-time breakdown (scan, fingerprint,
+sort, rewrite):
+
+```sh
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=placement \
+  -f comp_ecosystems=pnpm,java,ruby,go,playwright,rust \
+  -f comp_platforms=linux-x64,linux-arm64,macos,windows \
+  -f comp_rounds=1 -f comp_max_parallel=8
+```
+
+Artifacts are `diag-place-*`; summarize with
+`bench/release-eval/placement-report.ts`.

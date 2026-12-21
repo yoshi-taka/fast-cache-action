@@ -9,10 +9,11 @@
   floor suite run `50664045065`, stream-frame comparison run `50713321705`,
   parallel-decompression study runs `50728861301`/`50731196487`, compression
   ratio study run `50730521423`, LDM action validation run `50735487371`,
-  real-service parallel restore run `50743952547`, and LDM/frame compatibility
-  runs `50744016670`/`50746426220`). The v0.3 fixes and measurements are on
-  this branch, **not yet merged to main**.
-- Branch validation: `bun check --no-script`, `bun test` (201 pass / 2 skip),
+  real-service parallel restore run `50743952547`, LDM/frame compatibility
+  runs `50744016670`/`50746426220`, and tar placement study run
+  `50755907920`). The v0.3 fixes and measurements are on this branch, **not
+  yet merged to main**.
+- Branch validation: `bun check --no-script`, `bun test` (202 pass / 2 skip),
   `bun run build` and `verify:release` pass; tracked `dist/` includes the
   experimental code, opt-in parallel restore (`FAST_CACHE_PARALLEL_DECOMPRESS`)
   and decoder window-log-29 support.
@@ -176,6 +177,23 @@
       16/32/64 MiB frames with L3 and per-frame `--long=29`. Runs
       `50744016670` + rust `50746426220` completed 24/24 conditions
       (`bench/v0.3-frame-ldm.md`).
+12. **Research-only tar entry placement study (A–G, not wired into action)**
+    - `src/archive/placement.ts`: parses raw tar including PAX/global headers,
+      enforces parent-directory, duplicate-entry and hardlink-target-first
+      dependencies via stable topological sort, then copies original record
+      bytes unchanged into the reordered tar. Methods A baseline, B path,
+      C extension, D size-bucket+extension, E basename, F fixed-4KiB-sample
+      MinHash-LSH clustering, G full-content CDC MinHash-LSH with greedy
+      nearest-neighbor ordering (expensive theoretical oracle).
+    - `placement` diag suite + `placement-report.ts` + workflow job: raw tar
+      once per condition, prepare all A–G placements with timing breakdown,
+      compress across single/framed × L1/L3 × no-LDM/long24/27/28/29 grid
+      (matched-window frames long24/25/26). Runs `50750830207` (smoke),
+      `50753748349` (24 conditions initial) and `50755907920` (24 conditions
+      with long28; 15 configs × 7 placements). Test `test/placement.test.ts`
+      extracts every placed tar and verifies manifest/PAX/hardlink order.
+    - Results in `bench/v0.3-placement-study.md`; module/research suite only,
+      no production writer integration and unchanged `dist/`.
 
 ## Latest measurements
 
@@ -234,6 +252,24 @@
   long-range similarity, Go mostly within 16 MiB. Naively combining LDM and
   independent small frames cancels the benefit for Playwright/pnpm/Java;
   tar placement/clustering or shared cross-frame context is needed instead.
+- **Tar placement A–G (`bench/v0.3-placement-study.md`, run `50755907920`,
+  24 conditions, 1 round):** best placement vs original order saves median
+  **+2.0%** / mean **+3.5%** at single-stream L3, +1.9–2.0% on framed L3, and
+  +0.9% on L1; gains are skewed (pnpm macOS 19.7%, Ruby Linux 7.7–7.9%, other
+  pnpm 4.5%, Playwright 0.7–4.3%, Java 1.8–2.0%, Go 1.6–2.0%, Rust 0.4–1.6%).
+  Placement + small windows recovers LDM-like size for Java (long24 62.1–62.4%
+  vs unplaced long29 61.9–62.2%), Ruby (within ~0.6 pp) and Playwright at
+  256 MiB single-stream (macOS 38.3% vs long29 38.2%; Linux/Windows 4–5%
+  larger). Playwright 16–64 MiB independent frames remain 12.6–20.6% larger
+  than long29 even after placement: huge binaries span frames and need
+  cross-frame/internal long-range history. pnpm macOS is a major outlier but
+  suspicious: 68,444 records / 1425 MiB raw vs ~31.5k / 694–741 MiB on other
+  platforms — reproduce and explain store/layout difference before trusting
+  as portable. Prototype preparation cost is 272–288 ms (B–E), 374 ms (F; only
+  ~40 ms fingerprint), 1928 ms (G; 1577 ms full-content scan) over 629 ms raw
+  creation; almost all method cost is the second full tar scan/rewrite, so
+  streaming-compatible integration and real-service Save/Restore/memory
+  checks are required before any production use.
 - **Hardlink restore (6 VMs × 2 rounds, balanced ABBA/BAAB):** fast restore
   median 2.47 s vs upstream 3.06 s; 11/12 wins; paired median −18.1%,
   mean −19.8%; restore+build 10/12 wins. ABBA 6/6 wins (−18.1% median),
@@ -294,14 +330,16 @@
      per-frame long29 only 1–4%; Playwright/Java/pnpm lose cross-frame
      matches). `bench/v0.3-frame-ldm.md` has window-radius curves and
      per-condition ratios.
-   - Next high-interest experiment: **tar entry placement/clustering**
-     (group same-library versions, similar JS/TS sources, type definitions,
-     platform binaries, common generated outputs) to bring similar data
-     within smaller windows/frames while preserving hardlink
-     target-before-link, duplicate-entry and directory/dependency ordering.
-     Compare small frames with ordinary window/LDM after clustering, and
-     preserve leading/trailing metadata semantics. Also consider shared
-     dictionaries/context across frames as an alternative.
+   - Placement/clustering study completed (`50755907920`,
+     `bench/v0.3-placement-study.md`): cheap E/F capture most benefit, Java/
+     Ruby can use 16–64 MiB windows, Playwright works at 256 MiB single-stream
+     but not independent 16–64 MiB frames, and prototype prep overhead is too
+     high (second full tar write + 40–1577 ms fingerprint). Next: reproduce the
+     pnpm macOS store outlier; test whether basename/extension/size ordering
+     or bounded sampling can be integrated into the walker without losing
+     native speed; if promising, validate real-service Save/Restore/memory.
+     Otherwise keep research-only. Shared dictionaries/context across frames
+     remains an alternative for Playwright independent frames.
 3. **P0 compression policy: long29 memory/speed and adaptive determinism**
    - Long29 gives 9–11% smaller archives on the 20-condition action run but
      actual Save is near parity (+2.1% median), Restore +0.7% median (no
@@ -378,6 +416,13 @@ gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
   -f comp_platforms=linux-x64,linux-arm64,macos,windows \
   -f comp_rounds=2 -f comp_max_parallel=8
 
+# Tar entry placement study (A-G × compression grid)
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=placement \
+  -f comp_ecosystems=pnpm,java,ruby,go,playwright,rust \
+  -f comp_platforms=linux-x64,linux-arm64,macos,windows \
+  -f comp_rounds=1 -f comp_max_parallel=8
+
 # Release v0.2.0 evaluation (main workflow)
 gh workflow run release-perf.yml --ref main \
   -f ecosystems=go,npm,pnpm,rust,python,java,ruby,c,playwright \
@@ -390,4 +435,4 @@ Key docs: `bench/v0.3-perf-investigation.md`,
 `bench/v0.3-stream-frames.md`, `bench/v0.3-parallel-decompress.md`,
 `bench/v0.3-restore-parallel.md`, `bench/v0.3-compression-study.md`,
 `bench/v0.3-longstudy.md`, `bench/v0.3-frame-ldm.md`,
-`bench/release-eval/README.md`.
+`bench/v0.3-placement-study.md`, `bench/release-eval/README.md`.
