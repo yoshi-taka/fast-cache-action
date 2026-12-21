@@ -536,14 +536,15 @@
 - **L2 default reverted; upload concurrency default back to 8.** L3-c8
   remains the default (deterministic adaptive chooses L1 only when L3 is
   incompressible; it no longer flips to L1 on Rust or defaults to L2).
-  See `bench/v0.3-save-restore-matrix.md` (run `50885136123`, 35 conditions
-  x 2 rounds; python-macos follow-up `50889945239` pending):
-  L3-c8 Save -47.2% / Restore -37.4%; L3-c16 -47.8% / -36.5%; L2-c8
-  -48.9% / -35.6%; L2-c16 -53.8% / -39.7% (shard/VM noise large at 2
-  rounds). B alone does not reach 50%; L2 costs +4% archive bytes and
-  earlier registered Restore loss. Weighted Save+N*Restore medians:
-  L3-c8 -42.2/-39.7/-38.4% and L2-c16 -47.3/-42.2/-39.2% for N=1/3/10;
-  keep L3 default, use L2 only for Save-heavy/low-repeat opt-in.
+  See `bench/v0.3-save-restore-matrix.md` (run `50885136123` +
+  python-macos `50889945239`, all 36 conditions x 2 rounds):
+  L3-c8 Save -46.7% / Restore -36.4%; L3-c16 -47.3% / -36.1%; L2-c8
+  -48.5% / -35.0%; L2-c16 -53.1% / -38.6% (restore ignores upload
+  concurrency; L2-c16 restore better than L3 is shard/2-round noise and
+  conflicts with the 3-way L2 Restore loss). B alone does not reach 50%;
+  L2 costs +4% archive bytes. Weighted Save+N*Restore medians: L3-c8
+  -41.3/-39.6/-37.8% and L2-c16 -47.0/-41.9/-38.9% for N=1/3/10; keep
+  L3/c8 default, expose L2 only as opt-in for save-heavy/low-repeat jobs.
 - **Restore cold-start fixed cost (`bench/v0.3-restore-coldstart.md`,
   run `50884785627` + netprobe `50886079005`):** startup spawn→metrics
   begin median 52.4 ms with Node bootstrap vs 20.3 ms direct Bun (saves
