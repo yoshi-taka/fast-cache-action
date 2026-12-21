@@ -216,10 +216,20 @@ function defaultZstdThreads(): string {
     return count >= 3 ? String(count - 1) : "0";
 }
 
-export function createSaveCompressor(method: CompressionMethod): Transform {
+export interface SaveCompressorOptions {
+    /** Override the adaptive/level-3 selection for one compressor instance. */
+    level?: number;
+    /** Override the zstd worker count (e.g. one thread per parallel frame). */
+    threads?: string;
+}
+
+export function createSaveCompressor(
+    method: CompressionMethod,
+    options: SaveCompressorOptions = {}
+): Transform {
+    const level = options.level ?? saveZstdLevel();
     if (method !== CompressionMethod.Gzip && zstdProcessAvailable()) {
-        const level = saveZstdLevel();
-        let threads = process.env["FAST_CACHE_ZSTD_THREADS"];
+        let threads = options.threads ?? process.env["FAST_CACHE_ZSTD_THREADS"];
         if (threads === undefined) {
             threads = adaptivePolicy?.threads === "all" ? "0" : defaultZstdThreads();
         }
@@ -227,7 +237,7 @@ export function createSaveCompressor(method: CompressionMethod): Transform {
     }
     return createCompressor(
         method,
-        method === CompressionMethod.Gzip ? undefined : saveZstdLevel()
+        method === CompressionMethod.Gzip ? undefined : level
     );
 }
 

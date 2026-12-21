@@ -9,6 +9,11 @@ import { ValidationError } from "../errors";
 import * as metrics from "../metrics";
 import { createArchiveStream, estimateArchiveWithinLimit, planParallelFragments, type TarCreateStats } from "../archive/writer";
 import { createFramedArchiveStream, SINGLE_STREAM_MARKER } from "../archive/framed";
+import {
+    createStreamFramedArchive,
+    selectStreamFrameBytes,
+    streamFrameConcurrency
+} from "../archive/streamFrames";
 import { recordAdaptiveMetrics, sampleAdaptiveCompression, type AdaptiveCompressionPlan } from "../archive/adaptive";
 import { resolvePaths, workspacePath } from "../archive/paths";
 import { compressSaveIterable, setAdaptiveCompressionPolicy } from "../archive/compression";
@@ -254,9 +259,24 @@ export async function streamArchive(
         destination.catch(() => undefined);
     }
     // Plan once per save: framing and the single-stream fallback share the
-    // same top-level listing / size estimate.
-    const plan = method === CompressionMethod.Gzip ? null : planParallelFragments(archiveOptions);
-    const framed = createFramedArchiveStream(archiveOptions, method, plan);
+    // same top-level listing / size estimate. An explicit experimental stream
+    // frame target bypasses the top-level fragment planner and splits the
+    // ordinary tar byte stream instead.
+    const streamFrameBytes =
+        method === CompressionMethod.Gzip ? null : selectStreamFrameBytes(method, adaptivePlan);
+    let plan: ReturnType<typeof planParallelFragments> = null;
+    let framed: AsyncGenerator<Uint8Array> | undefined;
+    if (streamFrameBytes !== null) {
+        framed = createStreamFramedArchive(
+            createArchiveStream(archiveOptions, null),
+            method,
+            streamFrameBytes,
+            streamFrameConcurrency()
+        );
+    } else {
+        plan = method === CompressionMethod.Gzip ? null : planParallelFragments(archiveOptions);
+        framed = createFramedArchiveStream(archiveOptions, method, plan);
+    }
     const rawSource: AsyncIterable<Uint8Array> =
         framed ??
         compressSaveIterable(

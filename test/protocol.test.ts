@@ -437,6 +437,30 @@ test("v2 framed archive round-trips through frame-aware restore", async () => {
     }
 });
 
+test("v2 stream-framed archive round-trips through save and restore", async () => {
+    process.env["ACTIONS_CACHE_SERVICE_V2"] = "1";
+    process.env["FAST_CACHE_STREAM_FRAME_BYTES"] = "4096";
+    const saveRoot = await tempDir();
+    const restoreRoot = await tempDir();
+    try {
+        await makeSampleTree(saveRoot);
+        process.env["GITHUB_WORKSPACE"] = saveRoot;
+        await saveCache(["tree"], "stream-framed-key");
+        const archive = entries.get("stream-framed-key")!.data;
+        expect(isSkippableMagic(archive)).toBe(true);
+        expect(archive.toString("latin1").match(/"k":"chunk"/g)?.length ?? 0).toBeGreaterThan(1);
+        process.env["GITHUB_WORKSPACE"] = restoreRoot;
+        expect(await restoreCache(["tree"], "stream-framed-key")).toBe("stream-framed-key");
+        expect(await treeManifest(path.join(restoreRoot, "tree"))).toEqual(
+            await treeManifest(path.join(saveRoot, "tree"))
+        );
+    } finally {
+        delete process.env["FAST_CACHE_STREAM_FRAME_BYTES"];
+        await cleanup(saveRoot);
+        await cleanup(restoreRoot);
+    }
+});
+
 function processAlive(pid: number): boolean {
     try {
         process.kill(pid, 0);

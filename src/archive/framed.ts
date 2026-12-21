@@ -48,7 +48,7 @@ function encodeSkippableFrame(payload: Uint8Array): Buffer {
     return frame;
 }
 
-function encodeSkippableJson(value: object): Buffer {
+export function encodeSkippableJson(value: object): Buffer {
     return encodeSkippableFrame(Buffer.from(JSON.stringify(value), "utf8"));
 }
 

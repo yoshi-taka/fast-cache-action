@@ -14,6 +14,7 @@ import {
     readdirSync,
     readFileSync,
     readSync,
+    renameSync,
     rmSync,
     statSync,
     writeFileSync
@@ -34,6 +35,7 @@ interface VariantSpec {
 
 const root = path.resolve(import.meta.dir, "../..");
 const evalSh = path.join(root, "bench", "release-eval", "eval.sh");
+const removeTs = path.join(root, "bench", "release-eval", "remove.ts");
 const workspace = process.env.GITHUB_WORKSPACE || root;
 const work = process.env.RUNNER_TEMP || process.env.TMPDIR || "/tmp";
 const cachePath = path.join(work, "cache");
@@ -56,6 +58,7 @@ const runAttempt = process.env.GITHUB_RUN_ATTEMPT || "1";
 const keyPrefix = `diag-${runId}-${runAttempt}-${evalId}`;
 const rounds = Math.max(1, Math.min(3, Number(process.env.DIAG_ROUNDS || "2")));
 const nodeBin = Bun.which("node") || "node";
+const bunBin = Bun.which("bun") || "bun";
 
 for (const dir of [diagDir, diagTmp, resultsDir]) mkdirSync(dir, { recursive: true });
 
@@ -279,12 +282,13 @@ function sleep(ms: number): void {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function waitForCacheVisible(key: string, timeoutMs = 30000): void {
+function waitForCacheVisible(key: string, timeoutMs = 30000): any {
     const deadline = performance.now() + timeoutMs;
     while (performance.now() < deadline) {
-        if (cacheQuery(`key=${encodeURIComponent(key)}`).some((item) => item.key === key)) {
+        const match = cacheQuery(`key=${encodeURIComponent(key)}`).find((item) => item.key === key);
+        if (match) {
             sleep(1000);
-            return;
+            return match;
         }
         sleep(500);
     }
@@ -626,12 +630,122 @@ async function runHardlink(): Promise<any> {
     return { suite: "hardlink", savedFast, savedUpstream, restores, verifyRestore };
 }
 
+function removeLocalPath(target: string): void {
+    if (!existsSync(target)) return;
+    const result = spawnSync(bunBin, [removeTs, target], {
+        cwd: root,
+        env: process.env,
+        encoding: "utf8"
+    });
+    if (result.error || result.status !== 0) {
+        rmSync(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+}
+
+/**
+ * Compare save compression framing strategies on one warmed cache:
+ * current single stream, fixed stream-frame targets 16/32/64/128 MiB,
+ * adaptive/structural dynamic target, and upstream for reference.
+ *
+ * After each save, the warmed source directory is renamed aside while the
+ * just-saved archive is restored into the original path, stats-checked,
+ * removed and the source renamed back. This reuses the source without a
+ * full tree copy and keeps only one remote cache entry per variant/round.
+ */
+async function runFrames(): Promise<any> {
+    runHelper(["warm"]);
+    const tools = probeTools();
+    const backupPath = path.join(work, "cache-source-backup");
+    const variants: VariantSpec[] = [
+        {
+            label: "fast-single",
+            action: "fast",
+            env: { FAST_CACHE_STREAM_FRAME_MIB: "0" }
+        },
+        {
+            label: "fast-frame16",
+            action: "fast",
+            env: { FAST_CACHE_STREAM_FRAME_MIB: "16" }
+        },
+        {
+            label: "fast-frame32",
+            action: "fast",
+            env: { FAST_CACHE_STREAM_FRAME_MIB: "32" }
+        },
+        {
+            label: "fast-frame64",
+            action: "fast",
+            env: { FAST_CACHE_STREAM_FRAME_MIB: "64" }
+        },
+        {
+            label: "fast-frame128",
+            action: "fast",
+            env: { FAST_CACHE_STREAM_FRAME_MIB: "128" }
+        },
+        {
+            label: "fast-dynamic",
+            action: "fast",
+            env: { FAST_CACHE_STREAM_FRAME_MIB: "dynamic" }
+        },
+        { label: "upstream", action: "upstream", env: {} }
+    ];
+    const saves: any[] = [];
+    const restores: any[] = [];
+    for (let round = 1; round <= rounds; round++) {
+        const ordered = round % 2 === 1 ? variants : [...variants].reverse();
+        for (const variant of ordered) {
+            const save = invokeSave(variant, round, true);
+            const visible = waitForCacheVisible(save.key);
+            save.archiveBytes = visible.sizeInBytes ?? null;
+            saves.push({ round, ...save });
+            console.log(
+                `frames save ${variant.label} r${round}: ${save.ms}ms, ${save.archiveBytes} bytes`
+            );
+            let swapped = false;
+            let restore: any;
+            try {
+                removeLocalPath(backupPath);
+                renameSync(cachePath, backupPath);
+                swapped = true;
+                restore = invokeRestore(
+                    variant.label,
+                    round,
+                    save.key,
+                    variant.env,
+                    variant.action
+                );
+                runHelper(["stats-check", `frames-${variant.label}-r${round}`]);
+                restores.push({ round, ...restore });
+                console.log(`frames restore ${variant.label} r${round}: ${restore.ms}ms`);
+            } finally {
+                if (swapped) {
+                    removeLocalPath(cachePath);
+                    if (existsSync(backupPath)) renameSync(backupPath, cachePath);
+                }
+                cacheInfoAndDelete(save.key);
+            }
+        }
+    }
+    return {
+        suite: "frames",
+        tools,
+        variants: variants.map(variant => ({
+            label: variant.label,
+            action: variant.action,
+            env: variant.env ?? {}
+        })),
+        saves,
+        restores
+    };
+}
+
 let failure: string | undefined;
 let payload: any;
 try {
     if (suite === "playwright") payload = await runPlaywright();
     else if (suite === "pnpm") payload = await runPnpm();
     else if (suite === "hardlink") payload = await runHardlink();
+    else if (suite === "frames") payload = await runFrames();
     else throw new Error(`unknown DIAG_SUITE ${suite}`);
 } catch (error) {
     failure = String((error as Error)?.stack || error);
