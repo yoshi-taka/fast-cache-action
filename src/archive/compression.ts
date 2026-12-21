@@ -223,6 +223,14 @@ export interface SaveCompressorOptions {
     threads?: string;
 }
 
+function zstdLongArgs(): string[] {
+    const raw = process.env["FAST_CACHE_ZSTD_LONG"];
+    if (raw === undefined || raw === "") return [];
+    const windowLog = Number(raw);
+    if (!Number.isFinite(windowLog) || windowLog <= 0 || windowLog > 31) return [];
+    return [`--long=${Math.floor(windowLog)}`];
+}
+
 /**
  * Command-line arguments for one external zstd save compressor, or null when
  * the method is gzip or no zstd process is available in this runtime.
@@ -239,7 +247,7 @@ export function saveZstdProcessArgs(
     if (threads === undefined) {
         threads = adaptivePolicy?.threads === "all" ? "0" : defaultZstdThreads();
     }
-    return ["-q", `-${level}`, `-T${threads}`];
+    return ["-q", `-${level}`, `-T${threads}`, ...zstdLongArgs()];
 }
 
 export function createSaveCompressor(

@@ -152,3 +152,50 @@ suite. Artifacts are `diag-frames-<ecosystem>-<platform>-<attempt>` containing
 the artifacts and paired deltas. The completed 36-condition comparison and
 its findings are in
 [`bench/v0.3-stream-frames.md`](../v0.3-stream-frames.md).
+
+## Parallel decompression study
+
+`src/archive/parallelFrames.ts` decodes independent framed zstd frames in a
+persistent worker-thread pool (`node:zlib zstdDecompressSync`) and emits output
+strictly in archive order. It is experimental and not the default restore path.
+The `pdecompress` diagnostic suite keeps Save untouched: it creates single/
+16/32/64 MiB archives once per condition with the current Save path, downloads
+each archive to a local file, deletes the remote entry, then times:
+
+- `A`: current single zstd decompressor + existing `TarExtractor`;
+- `B`: per-frame parallel decode with null sink (discarded in worker);
+- `C`: per-frame parallel decode with ordered output into `TarExtractor`.
+
+It sweeps concurrency 1/2/4/8 and frame sizes 16/32/64 MiB:
+
+```sh
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=pdecompress \
+  -f pdec_ecosystems=pnpm,java,ruby,go,playwright \
+  -f pdec_platforms=linux-x64,linux-arm64,macos,windows \
+  -f pdec_rounds=2 -f pdec_max_parallel=8
+```
+
+Artifacts are `diag-pdec-<ecosystem>-<platform>-<attempt>` containing
+`diag-results/result.json`; `bench/release-eval/pdecompress-report.ts` produces
+the summary and per-condition tables.
+
+## Compression ratio study
+
+The `compression` suite materializes the exact uncompressed tar stream once
+from the warmed cache and runs zstd CLI variants through stdin with the
+production default thread count:
+
+```sh
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=compression \
+  -f comp_ecosystems=pnpm,java,ruby,go,playwright \
+  -f comp_platforms=linux-x64,linux-arm64,macos,windows \
+  -f comp_rounds=2 -f comp_max_parallel=8
+```
+
+Variants compare level-3 baseline with larger window logs (`wlog=24`, `wlog=27`),
+long-distance matching (`--long=27`, `--long=29`) and higher strategies
+(`strategy=5`, `strategy=6`). Artifacts are
+`diag-comp-<ecosystem>-<platform>-<attempt>`; summarize with
+`bench/release-eval/compression-report.ts`.

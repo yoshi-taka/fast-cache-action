@@ -1096,6 +1096,70 @@ async function runCompression(): Promise<any> {
     };
 }
 
+/**
+ * Actual Save+Restore action validation for the LDM candidates that looked
+ * promising in the ratio study: baseline vs --long=27 vs --long=29, with the
+ * same warmed source swap as runFrames and stats-check after every restore.
+ */
+async function runLongStudy(): Promise<any> {
+    runHelper(["warm"]);
+    const tools = probeTools();
+    const backupPath = path.join(work, "cache-source-backup");
+    const variants: VariantSpec[] = [
+        { label: "fast-l3", action: "fast", env: {} },
+        { label: "fast-long27", action: "fast", env: { FAST_CACHE_ZSTD_LONG: "27" } },
+        { label: "fast-long29", action: "fast", env: { FAST_CACHE_ZSTD_LONG: "29" } }
+    ];
+    const saves: any[] = [];
+    const restores: any[] = [];
+    for (let round = 1; round <= rounds; round++) {
+        const ordered = round % 2 === 1 ? variants : [...variants].reverse();
+        for (const variant of ordered) {
+            const save = invokeSave(variant, round, true);
+            const visible = waitForCacheVisible(save.key);
+            save.archiveBytes = visible.size_in_bytes ?? null;
+            saves.push({ round, ...save });
+            console.log(
+                `longstudy save ${variant.label} r${round}: ${save.ms}ms bytes=${save.archiveBytes}`
+            );
+            let swapped = false;
+            let restore: any;
+            try {
+                removeLocalPath(backupPath);
+                renameSync(cachePath, backupPath);
+                swapped = true;
+                restore = invokeRestore(
+                    variant.label,
+                    round,
+                    save.key,
+                    variant.env,
+                    variant.action
+                );
+                runHelper(["stats-check", `longstudy-${variant.label}-r${round}`]);
+                restores.push({ round, ...restore });
+                console.log(`longstudy restore ${variant.label} r${round}: ${restore.ms}ms`);
+            } finally {
+                if (swapped) {
+                    removeLocalPath(cachePath);
+                    if (existsSync(backupPath)) renameSync(backupPath, cachePath);
+                }
+                cacheInfoAndDelete(save.key);
+            }
+        }
+    }
+    return {
+        suite: "longstudy",
+        tools,
+        variants: variants.map(variant => ({
+            label: variant.label,
+            action: variant.action,
+            env: variant.env ?? {}
+        })),
+        saves,
+        restores
+    };
+}
+
 let failure: string | undefined;
 let payload: any;
 try {
@@ -1105,6 +1169,7 @@ try {
     else if (suite === "frames") payload = await runFrames();
     else if (suite === "pdecompress") payload = await runPdecompress();
     else if (suite === "compression") payload = await runCompression();
+    else if (suite === "longstudy") payload = await runLongStudy();
     else throw new Error(`unknown DIAG_SUITE ${suite}`);
 } catch (error) {
     failure = String((error as Error)?.stack || error);
