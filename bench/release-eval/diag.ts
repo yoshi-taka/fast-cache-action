@@ -10,6 +10,7 @@ import {
     closeSync,
     createReadStream,
     existsSync,
+    linkSync,
     lstatSync,
     mkdirSync,
     openSync,
@@ -19,6 +20,7 @@ import {
     renameSync,
     rmSync,
     statSync,
+    unlinkSync,
     writeFileSync,
     writeSync
 } from "node:fs";
@@ -107,10 +109,10 @@ function runShell(command: string, options: { env?: Record<string, string>; time
     });
 }
 
-function runHelper(args: string[]): void {
+function runHelper(args: string[], extraEnv: Record<string, string> = {}): void {
     const result = spawnSync(bash, [evalSh, ...args], {
         cwd: root,
-        env: { ...process.env, ECOSYSTEM: ecosystem, PLATFORM: platform },
+        env: { ...process.env, ECOSYSTEM: ecosystem, PLATFORM: platform, ...extraEnv },
         stdio: "inherit"
     });
     if (result.error) throw result.error;
@@ -2210,6 +2212,9 @@ async function invokeRestoreMeasured(
               null
           )
         : null;
+    const meta = metrics && metrics.length
+        ? Object.assign({}, ...metrics.map((m: any) => m.meta || {}))
+        : null;
     return {
         label,
         action,
@@ -2218,7 +2223,8 @@ async function invokeRestoreMeasured(
         ms: run.ms,
         treePeakRssBytes: run.peakTreeRssBytes,
         childPeakRssBytes: run.peakChildRssBytes,
-        metrics: totalMetric
+        metrics: totalMetric,
+        meta
     };
 }
 
@@ -2277,6 +2283,334 @@ async function runActionVariants(
             env: variant.env ?? {}
         })),
         saves,
+        restores
+    };
+}
+
+function cloneCacheInfo(): { path: string; exists: boolean; files: number; bytes: number } {
+    const storeDir = path.join(cachePath, "pnpm-store");
+    const candidates = existsSync(storeDir)
+        ? readdirSync(storeDir).sort().map(v => path.join(storeDir, v, "dir-clone-cache"))
+        : [];
+    const cloneDir = candidates.find(candidate => existsSync(candidate)) ?? path.join(storeDir, "v11", "dir-clone-cache");
+    if (!existsSync(cloneDir)) {
+        return { path: cloneDir, exists: false, files: 0, bytes: 0 };
+    }
+    const stats = analyzeTree(cloneDir);
+    return { path: cloneDir, exists: true, files: stats.files, bytes: stats.bytes };
+}
+
+function removeCloneCache(): { removed: boolean; files: number; bytes: number } {
+    const info = cloneCacheInfo();
+    if (!info.exists) return { removed: false, files: 0, bytes: 0 };
+    rmSync(info.path, { recursive: true, force: true });
+    return { removed: true, files: info.files, bytes: info.bytes };
+}
+
+function dedupExactFiles(root: string): {
+    duplicateFiles: number;
+    duplicateBytes: number;
+    groups: number;
+    hashMs: number;
+    linkMs: number;
+} {
+    const started = performance.now();
+    const files: Array<{ rel: string; absolute: string; size: number }> = [];
+    const stack = [root];
+    while (stack.length > 0) {
+        const dir = stack.pop()!;
+        let names: string[];
+        try {
+            names = readdirSync(dir);
+        } catch {
+            continue;
+        }
+        for (const name of names) {
+            const full = path.join(dir, name);
+            let stat;
+            try {
+                stat = lstatSync(full);
+            } catch {
+                continue;
+            }
+            if (stat.isDirectory()) stack.push(full);
+            else if (stat.isFile()) {
+                files.push({
+                    rel: path.relative(root, full).split(path.sep).join("/"),
+                    absolute: full,
+                    size: stat.size
+                });
+            }
+        }
+    }
+    files.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+    const bySize = new Map<number, Array<{ rel: string; absolute: string; size: number }>>();
+    for (const file of files) {
+        const list = bySize.get(file.size);
+        if (list) list.push(file);
+        else bySize.set(file.size, [file]);
+    }
+    const hashes = new Map<string, string>();
+    const buffer = Buffer.alloc(1024 * 1024);
+    let hashMs = 0;
+    for (const list of bySize.values()) {
+        if (list.length < 2) continue;
+        const hashStart = performance.now();
+        for (const file of list) {
+            const hash = createHash("sha256");
+            const fd = openSync(file.absolute, "r");
+            try {
+                for (;;) {
+                    const count = readSync(fd, buffer, 0, buffer.length, null);
+                    if (count <= 0) break;
+                    hash.update(buffer.subarray(0, count));
+                }
+            } finally {
+                closeSync(fd);
+            }
+            hashes.set(file.rel, hash.digest("hex"));
+        }
+        hashMs += performance.now() - hashStart;
+    }
+    const firstByHash = new Map<string, { rel: string; absolute: string; size: number }>();
+    const linkStart = performance.now();
+    let duplicateFiles = 0;
+    let duplicateBytes = 0;
+    const groups = new Set<string>();
+    for (const file of files) {
+        const hash = hashes.get(file.rel);
+        if (!hash) continue;
+        const canonical = firstByHash.get(hash);
+        if (!canonical) {
+            firstByHash.set(hash, file);
+            continue;
+        }
+        if (canonical.absolute === file.absolute) continue;
+        try {
+            unlinkSync(file.absolute);
+            linkSync(canonical.absolute, file.absolute);
+            duplicateFiles++;
+            duplicateBytes += file.size;
+            groups.add(hash);
+        } catch (error) {
+            console.error(`dedup link failed for ${file.absolute}: ${(error as Error).message}`);
+        }
+    }
+    return {
+        duplicateFiles,
+        duplicateBytes,
+        groups: groups.size,
+        hashMs: Math.round(hashMs),
+        linkMs: Math.round(performance.now() - linkStart)
+    };
+}
+
+async function runPnpmTargets(): Promise<any> {
+    const tools = probeTools();
+    const variants: Array<{
+        label: string;
+        env: Record<string, string>;
+        prepare?: "no-clone-cache" | "dedup";
+    }> = [
+        { label: "A-full-store", env: {} },
+        { label: "B-no-clone-cache", env: {}, prepare: "no-clone-cache" },
+        { label: "C-import-hardlink", env: { PNPM_PACKAGE_IMPORT_METHOD: "hardlink" } },
+        { label: "C-import-copy", env: { PNPM_PACKAGE_IMPORT_METHOD: "copy" } },
+        { label: "D-dedup-hardlink", env: {}, prepare: "dedup" },
+        {
+            label: "D-dedup-clone",
+            env: { FAST_CACHE_CLONE_HARDLINKS: "1" },
+            prepare: "dedup"
+        }
+    ];
+    const saves: any[] = [];
+    const restores: any[] = [];
+    const installs: any[] = [];
+    const tests: any[] = [];
+    for (let round = 1; round <= rounds; round++) {
+        const ordered = round % 2 === 1 ? variants : [...variants].reverse();
+        for (const variant of ordered) {
+            const label = `target-${variant.label}-r${round}`;
+            runHelper(["reset"]);
+            const warmStart = performance.now();
+            runHelper(["warm"], variant.env);
+            const warmMs = Math.round(performance.now() - warmStart);
+            let prepared: Record<string, unknown> = {};
+            if (variant.prepare === "no-clone-cache") {
+                const before = cloneCacheInfo();
+                const removed = removeCloneCache();
+                prepared = {
+                    cloneCacheBefore: before,
+                    cloneCacheRemoved: removed
+                };
+            } else if (variant.prepare === "dedup") {
+                const before = cloneCacheInfo();
+                const dedup = dedupExactFiles(cachePath);
+                prepared = {
+                    cloneCacheBefore: before,
+                    dedup
+                };
+            }
+            const storeTree = analyzeTree(cachePath);
+            const cloneCache = cloneCacheInfo();
+            runHelper(["snapshot", label]);
+            const spec: VariantSpec = {
+                label: variant.label,
+                action: "fast",
+                env: { FAST_CACHE_ADAPTIVE_COMPRESSION: "0", ...variant.env }
+            };
+            const save = await invokeSaveMeasured(spec, round, true);
+            const visible = waitForCacheVisible(save.key);
+            save.archiveBytes = visible.sizeInBytes ?? null;
+            save.warmMs = warmMs;
+            save.prepared = prepared;
+            save.storeTree = storeTree;
+            save.cloneCacheAfterPrepare = cloneCache;
+            saves.push(save);
+            console.log(
+                `pnpm-targets save ${variant.label} r${round}: ${save.ms}ms bytes=${save.archiveBytes} warm=${warmMs}ms store=${storeTree.files}/${storeTree.bytes}`
+            );
+            let restored: any;
+            try {
+                runHelper(["reset"]);
+                restored = await invokeRestoreMeasured(
+                    variant.label,
+                    round,
+                    save.key,
+                    variant.env,
+                    "fast"
+                );
+                runHelper(["stats-check", label]);
+                const installStart = performance.now();
+                runHelper(["measure", label], variant.env);
+                const installMs = Math.round(performance.now() - installStart);
+                const builds = readJsonl(path.join(resultsDir, "builds.jsonl"));
+                const build = builds.findLast((entry: any) => entry.label === label);
+                const buildRecordedMs = typeof build?.ms === "number" ? build.ms : installMs;
+                installs.push({
+                    label: variant.label,
+                    round,
+                    ms: buildRecordedMs,
+                    wallMs: installMs,
+                    variant: variant.label
+                });
+                const testStart = performance.now();
+                runHelper(["test", label], variant.env);
+                tests.push({
+                    label: variant.label,
+                    round,
+                    ms: Math.round(performance.now() - testStart)
+                });
+                restores.push({ ...restored, restorePlusInstallMs: restored.ms + buildRecordedMs });
+                console.log(
+                    `pnpm-targets restore/install ${variant.label} r${round}: restore=${restored.ms}ms install+build=${buildRecordedMs}ms`
+                );
+            } finally {
+                cacheInfoAndDelete(save.key);
+            }
+        }
+    }
+    return {
+        suite: "pnpm-targets",
+        tools,
+        variants: variants.map(variant => ({
+            label: variant.label,
+            env: variant.env,
+            prepare: variant.prepare ?? null
+        })),
+        saves,
+        restores,
+        installs,
+        tests
+    };
+}
+
+async function runRestoreTuning(): Promise<any> {
+    runHelper(["warm"]);
+    const tools = probeTools();
+    const variants: Array<{ label: string; env: Record<string, string>; warm: boolean }> = [
+        { label: "baseline", env: {}, warm: true },
+        { label: "fast-parent", env: { FAST_CACHE_FAST_PARENT: "1" }, warm: false },
+        { label: "sync-limit-1m", env: { FAST_CACHE_SYNC_EXTRACT_LIMIT: "1048576" }, warm: false },
+        { label: "write-workers-0", env: { FAST_CACHE_WRITE_WORKERS: "0" }, warm: false },
+        { label: "write-workers-2", env: { FAST_CACHE_WRITE_WORKERS: "2" }, warm: false },
+        {
+            label: "skip-identical",
+            env: { FAST_CACHE_SKIP_IDENTICAL: "1" },
+            warm: true
+        }
+    ];
+    const saveSpec: VariantSpec = {
+        label: "restore-tuning-base",
+        action: "fast",
+        env: { FAST_CACHE_ADAPTIVE_COMPRESSION: "0" }
+    };
+    const save = await invokeSaveMeasured(saveSpec, 1, true);
+    const visible = waitForCacheVisible(save.key);
+    save.archiveBytes = visible.sizeInBytes ?? null;
+    console.log(`restore-tuning save ${save.ms}ms bytes=${save.archiveBytes}`);
+    const restores: any[] = [];
+    try {
+        for (let round = 1; round <= rounds; round++) {
+            const ordered = round % 2 === 1 ? variants : [...variants].reverse();
+            for (const variant of ordered) {
+                removeLocalPath(cachePath);
+                const fresh = await invokeRestoreMeasured(
+                    `${variant.label}-fresh`,
+                    round,
+                    save.key,
+                    variant.env,
+                    "fast"
+                );
+                runHelper(["stats-check", `restore-tuning-${variant.label}-fresh-r${round}`]);
+                restores.push({
+                    ...fresh,
+                    variant: variant.label,
+                    condition: "fresh",
+                    statsCheck: `fresh-${round}`
+                });
+                console.log(
+                    `restore-tuning ${variant.label} fresh r${round}: ${fresh.ms}ms skipped=${fresh.meta?.identicalSkipped ?? 0}`
+                );
+                if (variant.warm) {
+                    const warm = await invokeRestoreMeasured(
+                        `${variant.label}-warm`,
+                        round,
+                        save.key,
+                        variant.env,
+                        "fast"
+                    );
+                    runHelper(["stats-check", `restore-tuning-${variant.label}-warm-r${round}`]);
+                    restores.push({
+                        ...warm,
+                        variant: variant.label,
+                        condition: "warm",
+                        statsCheck: `warm-${round}`
+                    });
+                    console.log(
+                        `restore-tuning ${variant.label} warm r${round}: ${warm.ms}ms skipped=${warm.meta?.identicalSkipped ?? 0}`
+                    );
+                }
+            }
+        }
+    } finally {
+        cacheInfoAndDelete(save.key);
+        removeLocalPath(cachePath);
+    }
+    return {
+        suite: "restore-tuning",
+        tools,
+        variants: variants.map(variant => ({
+            label: variant.label,
+            env: variant.env,
+            warm: variant.warm
+        })),
+        save: {
+            label: save.label,
+            ms: save.ms,
+            archiveBytes: save.archiveBytes,
+            treePeakRssBytes: save.treePeakRssBytes
+        },
         restores
     };
 }
@@ -2536,6 +2870,8 @@ try {
     else if (suite === "pnpm-structure") payload = await runPnpmStructure();
     else if (suite === "ordered") payload = await runOrderedPlacement();
     else if (suite === "order-action") payload = await runOrderAction();
+    else if (suite === "pnpm-targets") payload = await runPnpmTargets();
+    else if (suite === "restore-tuning") payload = await runRestoreTuning();
     else if (suite === "ldm-memory") payload = await runLdmMemory();
     else throw new Error(`unknown DIAG_SUITE ${suite}`);
 } catch (error) {

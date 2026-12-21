@@ -224,10 +224,14 @@ install_build() {
       ;;
     pnpm)
       local store="$(native "$CACHE/pnpm-store")"
+      local import_opt=""
+      if [ -n "${PNPM_PACKAGE_IMPORT_METHOD:-}" ]; then
+        import_opt="--package-import-method=${PNPM_PACKAGE_IMPORT_METHOD}"
+      fi
       if [ "$mode" = "warm" ]; then
-        run_logged "install-$mode" pnpm install --frozen-lockfile --store-dir "$store"
+        run_logged "install-$mode" pnpm install --frozen-lockfile --store-dir "$store" $import_opt
       else
-        run_logged "install-$mode" pnpm install --frozen-lockfile --offline --store-dir "$store"
+        run_logged "install-$mode" pnpm install --frozen-lockfile --offline --store-dir "$store" $import_opt
       fi
       run_logged "build-$mode" pnpm build
       ;;
