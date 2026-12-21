@@ -148,7 +148,784 @@ function fetchRange(
  * blocks are fetched through a window of at most `concurrency` outstanding
  * requests (including the block currently being consumed).
  */
+function rangeNumberEnv(name: string, fallback: number): number {
+    const raw = process.env[name];
+    if (raw === undefined || raw === "") return fallback;
+    const value = Number(raw);
+    return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+function linkedAbortController(parent: AbortController): AbortController {
+    const child = new AbortController();
+    if (parent.signal.aborted) {
+        child.abort();
+    } else {
+        parent.signal.addEventListener("abort", () => child.abort(), { once: true });
+    }
+    return child;
+}
+
+interface ScheduledEntry {
+    index: number;
+    start: number;
+    end: number;
+    size: number;
+    buffer: Uint8Array;
+    received: number;
+    settled: boolean;
+    hedgeAttempts: number;
+    splitStarted: boolean;
+    controllers: Set<AbortController>;
+    promise: Promise<Uint8Array>;
+    resolve: (value: Uint8Array) => void;
+    reject: (error: unknown) => void;
+}
+
+/**
+ * Experimental scheduled ranged download (variants B/C/D/E/F). The default
+ * openRanges path is unchanged unless FAST_CACHE_RANGE_VARIANT is set:
+ *   B - small initial range (default 512 KiB; FAST_CACHE_RANGE_INITIAL_BYTES)
+ *   C - small prefix ranges (FAST_CACHE_RANGE_PREFIX_RANGES/PREFIX_BYTES)
+ *   D - consumer-priority lookahead (FAST_CACHE_RANGE_PRIORITY_AHEAD)
+ *   E - split the unreceived remainder of a blocked range
+ *   F - one bounded hedged GET for the unreceived remainder of a blocked range
+ */
+async function openRangesScheduled(
+    url: string,
+    options: RangeOptions = {}
+): Promise<DownloadStream> {
+    const variant = (process.env["FAST_CACHE_RANGE_VARIANT"] ?? "").trim().toUpperCase();
+    const has = (flag: string): boolean => variant.includes(flag);
+    const idleTimeoutMs = options.idleTimeoutMs ?? 30_000;
+    const concurrency = Math.min(MaxConcurrency, Math.max(1, Math.floor(options.concurrency ?? 1)));
+    const blockBytes = Math.max(1, Math.floor(options.blockBytes ?? rangeBlockBytes(concurrency)));
+    const configuredInitial = Math.floor(
+        rangeNumberEnv("FAST_CACHE_RANGE_INITIAL_BYTES", 512 * 1024)
+    );
+    const initialTarget = has("B")
+        ? Math.max(1, Math.min(blockBytes, configuredInitial))
+        : blockBytes;
+    const prefixCount = has("C")
+        ? Math.floor(rangeNumberEnv("FAST_CACHE_RANGE_PREFIX_RANGES", 2))
+        : 0;
+    const prefixBytes = has("C")
+        ? Math.max(
+              1,
+              Math.min(
+                  blockBytes,
+                  Math.floor(rangeNumberEnv("FAST_CACHE_RANGE_PREFIX_BYTES", 1024 * 1024))
+              )
+          )
+        : blockBytes;
+    const enablePriority = has("D");
+    const priorityAhead = Math.max(
+        1,
+        Math.floor(rangeNumberEnv("FAST_CACHE_RANGE_PRIORITY_AHEAD", 4))
+    );
+    const enableSplit = has("E");
+    const enableHedge = has("F");
+    const slowMs = Math.max(20, Math.floor(rangeNumberEnv("FAST_CACHE_RANGE_SLOW_MS", 400)));
+    const maxHedges = enableHedge
+        ? Math.floor(rangeNumberEnv("FAST_CACHE_RANGE_MAX_HEDGES", 2))
+        : 0;
+    const splitParts = Math.max(
+        2,
+        Math.floor(rangeNumberEnv("FAST_CACHE_RANGE_SPLIT_PARTS", 2))
+    );
+    const requestedReserve = Math.floor(
+        rangeNumberEnv("FAST_CACHE_RANGE_RESERVE_CONNECTIONS", 2)
+    );
+    const reserve =
+        (enableSplit || enableHedge) && concurrency > 1
+            ? Math.min(concurrency - 1, Math.max(1, requestedReserve))
+            : 0;
+    const helperCapacity = reserve;
+    const regularLimit = Math.max(1, concurrency - reserve);
+
+    const parentController = new AbortController();
+    const onParentAbort = (): void => parentController.abort();
+    options.signal?.throwIfAborted();
+    options.signal?.addEventListener("abort", onParentAbort, { once: true });
+
+    const counters = {
+        wireBytes: 0,
+        logicalBytes: 0,
+        requests: 0,
+        hedges: 0,
+        splits: 0,
+        splitParts: 0,
+        hedgeReservedBytes: 0
+    };
+    const deliverChunk = (chunk: Uint8Array): void => {
+        counters.logicalBytes += chunk.byteLength;
+        addBytes("download", chunk.byteLength);
+    };
+
+    const telemetryEvents: any[] | null = metricsEnabled() ? [] : null;
+    const telemetryOrigin = performance.now();
+    const nowOffset = (): number =>
+        Math.round((performance.now() - telemetryOrigin) * 10) / 10;
+    const telemetry = (index: number, fields: Record<string, unknown>): void => {
+        if (!telemetryEvents) return;
+        telemetryEvents[index] = { index, ...fields };
+    };
+    const telemetryField = (index: number, key: string, value: unknown): void => {
+        if (telemetryEvents && telemetryEvents[index]) {
+            telemetryEvents[index][key] = value;
+        }
+    };
+
+    const abortEarly = (): void => {
+        options.signal?.removeEventListener("abort", onParentAbort);
+        parentController.abort();
+    };
+    const fallback = async (): Promise<DownloadStream> => {
+        abortEarly();
+        return openDownload(url, { idleTimeoutMs, signal: options.signal });
+    };
+
+    markOnce("downloadRequestStart");
+    const initialController = linkedAbortController(parentController);
+    counters.requests++;
+    const initial = await fetchRange(
+        url,
+        0,
+        initialTarget - 1,
+        undefined,
+        initialController,
+        idleTimeoutMs
+    );
+    markOnce("downloadResponseHeaders");
+    telemetry(0, {
+        bytes: 0,
+        startMs: 0,
+        headersMs: nowOffset(),
+        firstChunkMs: null,
+        bodyDoneMs: null,
+        yieldMs: null,
+        consumerWaitMs: null
+    });
+    const initialOnChunk = (chunk: Uint8Array): void => {
+        counters.wireBytes += chunk.byteLength;
+        deliverChunk(chunk);
+    };
+    if (initial.status === 200) {
+        options.signal?.removeEventListener("abort", onParentAbort);
+        return streamResponse(url, initial, initialController, {
+            idleTimeoutMs,
+            onChunk: initialOnChunk
+        });
+    }
+    if (initial.status !== 206) {
+        initialController.abort();
+        return fallback();
+    }
+
+    let range: ContentRange;
+    try {
+        range = parseContentRange(initial.headers.get("content-range"));
+    } catch (error) {
+        initialController.abort();
+        abortEarly();
+        throw error;
+    }
+    const total = range.total;
+    const initialEnd = Math.min(initialTarget, total) - 1;
+    if (range.start !== 0 || range.end !== initialEnd) {
+        initialController.abort();
+        abortEarly();
+        throw new Error(
+            `Range response ${range.start}-${range.end} does not match 0-${initialEnd}/${total}`
+        );
+    }
+    const initialLength = initial.headers.get("content-length");
+    if (initialLength !== null && Number(initialLength) !== range.end - range.start + 1) {
+        initialController.abort();
+        abortEarly();
+        throw new Error("Range response Content-Length does not match Content-Range");
+    }
+    const etag = initial.headers.get("etag");
+    if (!etag || etag.startsWith("W/")) {
+        initialController.abort();
+        return fallback();
+    }
+    const initialBytes = range.end - range.start + 1;
+    telemetryField(0, "bytes", initialBytes);
+
+    let initialStream: DownloadStream;
+    try {
+        initialStream = await streamResponse(url, initial, initialController, {
+            idleTimeoutMs,
+            onChunk: initialOnChunk
+        });
+        telemetryField(0, "firstChunkMs", nowOffset());
+    } catch (error) {
+        initialController.abort();
+        abortEarly();
+        throw error;
+    }
+    if (initialStream.first.byteLength > initialBytes) {
+        initialController.abort();
+        abortEarly();
+        throw new Error("Initial range exceeded the expected bytes");
+    }
+
+    const plan: Array<{ start: number; end: number; size: number }> = [];
+    let planOffset = initialEnd + 1;
+    let followOrdinal = 0;
+    while (planOffset < total) {
+        const targetSize = followOrdinal < prefixCount ? prefixBytes : blockBytes;
+        const end = Math.min(planOffset + targetSize, total) - 1;
+        plan.push({ start: planOffset, end, size: end - planOffset + 1 });
+        planOffset = end + 1;
+        followOrdinal++;
+    }
+
+    const dupPctRaw = Number(process.env["FAST_CACHE_RANGE_MAX_DUPLICATE_PCT"] ?? "5");
+    const dupPct = Number.isFinite(dupPctRaw) ? Math.max(0, Math.min(100, dupPctRaw)) : 5;
+    const dupAbsCap = Math.floor(
+        rangeNumberEnv("FAST_CACHE_RANGE_MAX_DUPLICATE_BYTES", 16 * 1024 * 1024)
+    );
+    const maxDuplicateBytes = Math.min(
+        Math.floor((total * dupPct) / 100),
+        dupAbsCap
+    );
+
+    const entries: Array<ScheduledEntry | undefined> = [];
+    const activeIndices = new Set<number>();
+    let nextIndex = 0;
+    let consumerIndex = -1;
+    let completedEntries = 0;
+    let failure: unknown;
+    let closed = false;
+
+    // Helper slots are reserved out of the normal prefetch window so a
+    // split/hedge never exceeds the configured request concurrency.
+    let helperActive = 0;
+    const helperWaiters: Array<(granted: boolean) => void> = [];
+    const acquireHelper = (): Promise<boolean> =>
+        new Promise(resolve => {
+            if (parentController.signal.aborted || closed) {
+                resolve(false);
+                return;
+            }
+            if (helperActive < helperCapacity) {
+                helperActive++;
+                resolve(true);
+                return;
+            }
+            helperWaiters.push(resolve);
+        });
+    const releaseHelper = (): void => {
+        helperActive = Math.max(0, helperActive - 1);
+        while (helperActive < helperCapacity && helperWaiters.length > 0) {
+            const next = helperWaiters.shift()!;
+            helperActive++;
+            next(true);
+        }
+    };
+    const cancelHelperWaiters = (): void => {
+        while (helperWaiters.length > 0) {
+            helperWaiters.shift()!(false);
+        }
+    };
+
+    const validateResponse = (response: Response, startOffset: number, endOffset: number): void => {
+        if (response.status === 412) {
+            throw new Error("ETag changed while downloading; range request rejected");
+        }
+        if (response.status === 200) {
+            throw new Error("Server ignored the Range header on a subsequent request");
+        }
+        if (response.status !== 206) {
+            throw new HttpError(`Range request failed with ${response.status}`, response.status);
+        }
+        const got = parseContentRange(response.headers.get("content-range"));
+        if (got.start !== startOffset || got.end !== endOffset || got.total !== total) {
+            throw new Error(
+                `Range response ${got.start}-${got.end}/${got.total} does not match requested ${startOffset}-${endOffset}/${total}`
+            );
+        }
+        if (response.headers.get("etag") !== etag) {
+            throw new Error("ETag changed while downloading");
+        }
+        const length = response.headers.get("content-length");
+        const expected = endOffset - startOffset + 1;
+        if (length !== null && Number(length) !== expected) {
+            throw new Error("Range response Content-Length does not match Content-Range");
+        }
+    };
+
+    const markHeaders = (entry: ScheduledEntry): void => {
+        const event = telemetryEvents?.[entry.index + 1];
+        if (event && event.headersMs === null) event.headersMs = nowOffset();
+    };
+    const markFirstChunk = (entry: ScheduledEntry): void => {
+        const event = telemetryEvents?.[entry.index + 1];
+        if (event && event.firstChunkMs === null) event.firstChunkMs = nowOffset();
+    };
+
+    const finishEntry = (entry: ScheduledEntry): void => {
+        if (entry.settled) return;
+        entry.settled = true;
+        telemetryField(entry.index + 1, "bodyDoneMs", nowOffset());
+        for (const controller of entry.controllers) controller.abort();
+        entry.controllers.clear();
+        completedEntries++;
+        if (completedEntries === plan.length) markOnce("downloadNetworkLastByte");
+        entry.resolve(entry.buffer);
+    };
+
+    const failEntry = (entry: ScheduledEntry, error: unknown): void => {
+        if (failure === undefined) failure = error;
+        for (const candidate of entries) {
+            if (!candidate || candidate.settled) continue;
+            candidate.settled = true;
+            for (const controller of candidate.controllers) controller.abort();
+            candidate.controllers.clear();
+            candidate.reject(failure);
+        }
+        parentController.abort();
+    };
+
+    const runPrimary = async (entry: ScheduledEntry): Promise<void> => {
+        const controller = linkedAbortController(parentController);
+        entry.controllers.add(controller);
+        counters.requests++;
+        try {
+            const response = await fetchRange(
+                url,
+                entry.start,
+                entry.end,
+                etag,
+                controller,
+                idleTimeoutMs
+            );
+            if (entry.settled || controller.signal.aborted) return;
+            markHeaders(entry);
+            validateResponse(response, entry.start, entry.end);
+            const stream = await streamResponse(url, response, controller, { idleTimeoutMs });
+            let local = 0;
+            const write = (chunk: Uint8Array): void => {
+                if (entry.settled || controller.signal.aborted) return;
+                if (local + chunk.byteLength > entry.size) {
+                    throw new Error(`Range ${entry.index} exceeded the expected ${entry.size} bytes`);
+                }
+                entry.buffer.set(chunk, local);
+                local += chunk.byteLength;
+                entry.received = local;
+                counters.wireBytes += chunk.byteLength;
+                markFirstChunk(entry);
+            };
+            if (stream.first.byteLength > 0) write(stream.first);
+            for await (const chunk of stream.rest) {
+                if (entry.settled || controller.signal.aborted) break;
+                write(chunk);
+            }
+            if (entry.settled || controller.signal.aborted) return;
+            if (local !== entry.size) {
+                throw new Error(
+                    `Range ${entry.index} ended after ${local} of ${entry.size} bytes`
+                );
+            }
+            finishEntry(entry);
+        } catch (error) {
+            if (controller.signal.aborted || entry.settled) return;
+            failEntry(entry, error);
+        } finally {
+            entry.controllers.delete(controller);
+            if (!controller.signal.aborted) controller.abort();
+        }
+    };
+
+    const runSplitPart = async (
+        entry: ScheduledEntry,
+        startOffset: number,
+        endOffset: number,
+        destOffset: number
+    ): Promise<boolean> => {
+        const granted = await acquireHelper();
+        if (!granted) return false;
+        const controller = linkedAbortController(parentController);
+        entry.controllers.add(controller);
+        counters.requests++;
+        let completed = false;
+        try {
+            const response = await fetchRange(
+                url,
+                startOffset,
+                endOffset,
+                etag,
+                controller,
+                idleTimeoutMs
+            );
+            if (entry.settled || controller.signal.aborted) return false;
+            markHeaders(entry);
+            validateResponse(response, startOffset, endOffset);
+            const stream = await streamResponse(url, response, controller, { idleTimeoutMs });
+            const expected = endOffset - startOffset + 1;
+            let local = 0;
+            const write = (chunk: Uint8Array): void => {
+                if (entry.settled || controller.signal.aborted) return;
+                if (local + chunk.byteLength > expected) {
+                    throw new Error(
+                        `Range ${entry.index} split part exceeded the expected ${expected} bytes`
+                    );
+                }
+                entry.buffer.set(chunk, destOffset + local);
+                local += chunk.byteLength;
+                counters.wireBytes += chunk.byteLength;
+                markFirstChunk(entry);
+            };
+            if (stream.first.byteLength > 0) write(stream.first);
+            for await (const chunk of stream.rest) {
+                if (entry.settled || controller.signal.aborted) break;
+                write(chunk);
+            }
+            if (entry.settled || controller.signal.aborted) return false;
+            if (local !== expected) {
+                throw new Error(
+                    `Range ${entry.index} split part ended after ${local} of ${expected} bytes`
+                );
+            }
+            completed = true;
+            return true;
+        } catch (error) {
+            if (controller.signal.aborted || entry.settled) return false;
+            failEntry(entry, error);
+            return false;
+        } finally {
+            entry.controllers.delete(controller);
+            if (!controller.signal.aborted) controller.abort();
+            releaseHelper();
+        }
+    };
+
+    const triggerSplit = (entry: ScheduledEntry): boolean => {
+        if (!enableSplit || entry.splitStarted || entry.settled) return false;
+        entry.splitStarted = true;
+        entry.hedgeAttempts = maxHedges;
+        counters.splits++;
+        const snapshot = entry.received;
+        for (const controller of [...entry.controllers]) controller.abort();
+        entry.controllers.clear();
+        const remaining = entry.size - snapshot;
+        if (remaining <= 0) {
+            finishEntry(entry);
+            return true;
+        }
+        const partCount = Math.min(splitParts, remaining);
+        const partSize = Math.ceil(remaining / partCount);
+        const jobs: Array<Promise<boolean>> = [];
+        for (let partOffset = snapshot; partOffset < entry.size; partOffset += partSize) {
+            const partEnd = Math.min(entry.size, partOffset + partSize) - 1;
+            counters.splitParts++;
+            jobs.push(
+                runSplitPart(
+                    entry,
+                    entry.start + partOffset,
+                    entry.start + partEnd,
+                    partOffset
+                )
+            );
+        }
+        void Promise.all(jobs)
+            .then(results => {
+                if (entry.settled) return;
+                if (results.every(Boolean)) {
+                    entry.received = entry.size;
+                    finishEntry(entry);
+                }
+            })
+            .catch(error => {
+                if (!entry.settled) failEntry(entry, error);
+            });
+        return true;
+    };
+
+    const triggerHedge = (entry: ScheduledEntry): boolean => {
+        if (!enableHedge || entry.splitStarted || entry.settled) return false;
+        if (entry.hedgeAttempts > 0 || counters.hedges >= maxHedges) return false;
+        if (helperActive >= helperCapacity) return false;
+        const snapshot = entry.received;
+        const remaining = entry.size - snapshot;
+        if (remaining <= 0) return false;
+        if (counters.hedgeReservedBytes + remaining > maxDuplicateBytes) return false;
+        entry.hedgeAttempts++;
+        counters.hedges++;
+        counters.hedgeReservedBytes += remaining;
+        helperActive++;
+        const startOffset = entry.start + snapshot;
+        const endOffset = entry.end;
+        const controller = linkedAbortController(parentController);
+        entry.controllers.add(controller);
+        counters.requests++;
+        const hedgeBuffer = new Uint8Array(remaining);
+        void (async () => {
+            try {
+                const response = await fetchRange(
+                    url,
+                    startOffset,
+                    endOffset,
+                    etag,
+                    controller,
+                    idleTimeoutMs
+                );
+                if (entry.settled || controller.signal.aborted) return;
+                validateResponse(response, startOffset, endOffset);
+                const stream = await streamResponse(url, response, controller, {
+                    idleTimeoutMs
+                });
+                let local = 0;
+                const write = (chunk: Uint8Array): void => {
+                    if (entry.settled || controller.signal.aborted) return;
+                    if (local + chunk.byteLength > remaining) {
+                        throw new Error(
+                            `Range ${entry.index} hedge exceeded the expected ${remaining} bytes`
+                        );
+                    }
+                    hedgeBuffer.set(chunk, local);
+                    local += chunk.byteLength;
+                    counters.wireBytes += chunk.byteLength;
+                };
+                if (stream.first.byteLength > 0) write(stream.first);
+                for await (const chunk of stream.rest) {
+                    if (entry.settled || controller.signal.aborted) break;
+                    write(chunk);
+                }
+                if (entry.settled || controller.signal.aborted) return;
+                if (local !== remaining) {
+                    throw new Error(
+                        `Range ${entry.index} hedge ended after ${local} of ${remaining} bytes`
+                    );
+                }
+                for (const other of [...entry.controllers]) {
+                    if (other !== controller) other.abort();
+                }
+                const current = entry.received;
+                const overlap = current - snapshot;
+                if (overlap < remaining) {
+                    entry.buffer.set(hedgeBuffer.subarray(overlap), current);
+                }
+                entry.received = entry.size;
+                finishEntry(entry);
+            } catch {
+                // A hedged request is optional; the primary attempt continues.
+            } finally {
+                entry.controllers.delete(controller);
+                if (!controller.signal.aborted) controller.abort();
+                releaseHelper();
+            }
+        })();
+        return true;
+    };
+
+    const startEntry = (index: number): ScheduledEntry => {
+        const existing = entries[index];
+        if (existing) return existing;
+        const spec = plan[index];
+        let resolve!: (value: Uint8Array) => void;
+        let reject!: (error: unknown) => void;
+        const promise = new Promise<Uint8Array>((res, rej) => {
+            resolve = res;
+            reject = rej;
+        });
+        promise.catch(() => undefined);
+        const entry: ScheduledEntry = {
+            index,
+            start: spec.start,
+            end: spec.end,
+            size: spec.size,
+            buffer: new Uint8Array(spec.size),
+            received: 0,
+            settled: false,
+            hedgeAttempts: 0,
+            splitStarted: false,
+            controllers: new Set(),
+            promise,
+            resolve,
+            reject
+        };
+        entries[index] = entry;
+        activeIndices.add(index);
+        telemetry(index + 1, {
+            bytes: spec.size,
+            startMs: nowOffset(),
+            headersMs: null,
+            firstChunkMs: null,
+            bodyDoneMs: null,
+            yieldMs: null,
+            consumerWaitMs: null,
+            consumerWaitStartMs: null
+        });
+        void runPrimary(entry);
+        return entry;
+    };
+
+    const fill = (limit: number): void => {
+        while (
+            failure === undefined &&
+            nextIndex < plan.length &&
+            activeIndices.size < limit &&
+            (!enablePriority || nextIndex <= consumerIndex + priorityAhead)
+        ) {
+            startEntry(nextIndex++);
+        }
+    };
+
+    const check = async function* (
+        chunks: AsyncIterable<Uint8Array>,
+        expected: number,
+        label: string
+    ): AsyncGenerator<Uint8Array> {
+        let got = 0;
+        for await (const chunk of chunks) {
+            got += chunk.byteLength;
+            if (got > expected) {
+                throw new Error(`${label} exceeded the expected ${expected} bytes`);
+            }
+            yield chunk;
+        }
+        if (got !== expected) {
+            throw new Error(`${label} ended after ${got} of ${expected} bytes`);
+        }
+    };
+
+    const waitWithTimeout = (
+        promise: Promise<Uint8Array>,
+        ms: number
+    ): Promise<Uint8Array | null> =>
+        new Promise((resolve, reject) => {
+            let settled = false;
+            const timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                resolve(null);
+            }, ms);
+            (timer as { unref?: () => void }).unref?.();
+            promise.then(
+                value => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(timer);
+                    resolve(value);
+                },
+                error => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(timer);
+                    reject(error);
+                }
+            );
+        });
+
+    fill(Math.max(1, regularLimit - 1));
+
+    const rest: AsyncIterable<Uint8Array> = {
+        [Symbol.asyncIterator]() {
+            return (async function* () {
+                try {
+                    try {
+                        yield* check(
+                            initialStream.rest,
+                            initialBytes - initialStream.first.byteLength,
+                            "Initial range"
+                        );
+                        telemetryField(0, "bodyDoneMs", nowOffset());
+                        telemetryField(0, "yieldMs", nowOffset());
+                        telemetryField(0, "consumerWaitMs", 0);
+                        if (plan.length === 0) markOnce("downloadNetworkLastByte");
+                    } catch (error) {
+                        throw failure ?? error;
+                    }
+                    fill(regularLimit);
+                    for (let index = 0; index < plan.length; index++) {
+                        if (failure !== undefined) throw failure;
+                        consumerIndex = index;
+                        fill(regularLimit);
+                        const entry = startEntry(index);
+                        const waitStarted = performance.now();
+                        telemetryField(index + 1, "consumerWaitStartMs", nowOffset());
+                        let block: Uint8Array | null = null;
+                        for (;;) {
+                            block = await waitWithTimeout(entry.promise, slowMs).catch(error => {
+                                throw failure ?? error;
+                            });
+                            if (block !== null) break;
+                            let acted = false;
+                            if (enableSplit && !entry.splitStarted && !entry.settled) {
+                                acted = triggerSplit(entry);
+                            } else if (
+                                enableHedge &&
+                                !entry.splitStarted &&
+                                entry.hedgeAttempts === 0 &&
+                                !entry.settled
+                            ) {
+                                acted = triggerHedge(entry);
+                            }
+                            if (!acted) {
+                                block = await entry.promise.catch(error => {
+                                    throw failure ?? error;
+                                });
+                                break;
+                            }
+                        }
+                        telemetryField(
+                            index + 1,
+                            "consumerWaitMs",
+                            Math.round((performance.now() - waitStarted) * 10) / 10
+                        );
+                        telemetryField(index + 1, "yieldMs", nowOffset());
+                        activeIndices.delete(index);
+                        fill(regularLimit);
+                        deliverChunk(block);
+                        yield block;
+                    }
+                } finally {
+                    closed = true;
+                    options.signal?.removeEventListener("abort", onParentAbort);
+                    for (const entry of entries) {
+                        if (!entry) continue;
+                        for (const controller of entry.controllers) controller.abort();
+                        entry.controllers.clear();
+                    }
+                    cancelHelperWaiters();
+                    parentController.abort();
+                    if (!initialController.signal.aborted) initialController.abort();
+                    setMeta("rangeVariant", variant);
+                    setMeta("rangeLogicalBytes", counters.logicalBytes);
+                    setMeta("rangeWireBytes", counters.wireBytes);
+                    setMeta("rangeDuplicateBytes", Math.max(0, counters.wireBytes - counters.logicalBytes));
+                    setMeta("rangeHedgeReservedBytes", counters.hedgeReservedBytes);
+                    setMeta("rangeMaxDuplicateBytes", maxDuplicateBytes);
+                    setMeta("rangeRequestCount", counters.requests);
+                    setMeta("rangeHedgeCount", counters.hedges);
+                    setMeta("rangeSplitCount", counters.splits);
+                    setMeta("rangeSplitParts", counters.splitParts);
+                    if (telemetryEvents) {
+                        setMeta("downloadRangeEvents", telemetryEvents);
+                        setMeta("downloadRangeCount", telemetryEvents.length);
+                    }
+                }
+            })();
+        }
+    };
+
+    return {
+        status: 206,
+        contentLength: total,
+        first: initialStream.first,
+        rest,
+        bytesRead: () => counters.logicalBytes,
+        url,
+        concurrency: regularLimit
+    };
+}
+
 export async function openRanges(url: string, options: RangeOptions = {}): Promise<DownloadStream> {
+    if (process.env["FAST_CACHE_RANGE_VARIANT"]) {
+        return openRangesScheduled(url, options);
+    }
     const idleTimeoutMs = options.idleTimeoutMs ?? 30_000;
     const concurrency = Math.min(MaxConcurrency, Math.max(1, Math.floor(options.concurrency ?? 1)));
     const blockBytes = Math.max(1, Math.floor(options.blockBytes ?? rangeBlockBytes(concurrency)));

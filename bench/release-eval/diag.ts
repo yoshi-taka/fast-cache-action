@@ -3607,6 +3607,97 @@ async function runArchiveLevelRestore(): Promise<any> {
     };
 }
 
+function rangeVariantSpecs(): Array<{ label: string; env: Record<string, string> }> {
+    const labels = (process.env["RANGE_VARIANTS"] ?? "A,B,D,E,BDE,BDF")
+        .split(",")
+        .map(value => value.trim().toUpperCase())
+        .filter(Boolean);
+    const slowMs = process.env["RANGE_SLOW_MS"] ?? "300";
+    const priorityAhead = process.env["RANGE_PRIORITY_AHEAD"] ?? "4";
+    const common: Record<string, string> = {
+        FAST_CACHE_RANGE_INITIAL_BYTES: String(512 * 1024),
+        FAST_CACHE_RANGE_PREFIX_RANGES: "2",
+        FAST_CACHE_RANGE_PREFIX_BYTES: String(1024 * 1024),
+        FAST_CACHE_RANGE_PRIORITY_AHEAD: priorityAhead,
+        FAST_CACHE_RANGE_SLOW_MS: slowMs,
+        FAST_CACHE_RANGE_MAX_HEDGES: "2",
+        FAST_CACHE_RANGE_SPLIT_PARTS: "2",
+        FAST_CACHE_RANGE_RESERVE_CONNECTIONS: "2",
+        FAST_CACHE_RANGE_MAX_DUPLICATE_PCT: "5",
+        FAST_CACHE_RANGE_MAX_DUPLICATE_BYTES: String(16 * 1024 * 1024)
+    };
+    return labels.map(label => ({
+        label,
+        env: label === "A" ? {} : { ...common, FAST_CACHE_RANGE_VARIANT: label }
+    }));
+}
+
+async function runRangeVariantRestore(): Promise<any> {
+    const tools = probeTools();
+    const probeMethod = detectCompressionMethod();
+    console.log(
+        `range-variant-restore env path=${cachePath} method=${probeMethod} version=${getCacheVersion([cachePath], probeMethod, false)} tools=${JSON.stringify(tools)}`
+    );
+    const replica = Math.max(0, parseInt(process.env["LEVEL_REPLICA"] ?? "0", 10) || 0);
+    const rounds = Math.max(1, parseInt(process.env["RANGE_ROUNDS"] ?? "2", 10) || 1);
+    const specs = rangeVariantSpecs();
+    const seed = [...`${ecosystem}-${platform}`].reduce(
+        (hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0,
+        0
+    );
+    const key = levelKey("L3");
+    const restores: any[] = [];
+    const orders: string[][] = [];
+    let step = 0;
+    for (let round = 0; round < rounds; round++) {
+        const order = specs.map(
+            (_, index) => specs[(index + seed + replica + round * 3) % specs.length]
+        );
+        if (round % 2 === 1) order.reverse();
+        orders.push(order.map(spec => spec.label));
+        for (const spec of order) {
+            removeLocalPath(cachePath);
+            const restore = await invokeRestoreMeasured(
+                `range-${spec.label}-s${step}`,
+                1,
+                key,
+                spec.env,
+                "fast"
+            );
+            runHelper([
+                "stats-check",
+                `range-variant-${spec.label}-replica${replica}-s${step}`
+            ]);
+            restores.push({
+                label: spec.label,
+                step,
+                round,
+                key,
+                env: spec.env,
+                ms: restore.ms,
+                wallMs: restore.wallMs ?? null,
+                treePeakRssBytes: restore.treePeakRssBytes,
+                spans: restore.spans,
+                bytes: restore.bytes,
+                meta: restore.meta
+            });
+            console.log(
+                `range-variant-restore ${spec.label} replica=${replica} round=${round} step=${step}: ${restore.ms}ms host=${restore.meta?.downloadHost ?? "-"} moves=${restore.meta?.rangeSplitCount ?? 0} hedges=${restore.meta?.rangeHedgeCount ?? 0} dup=${restore.meta?.rangeDuplicateBytes ?? 0}`
+            );
+            step++;
+        }
+    }
+    return {
+        suite: "range-variant-restore",
+        tools,
+        replica,
+        rounds,
+        levels: specs.map(spec => spec.label),
+        orders,
+        restores
+    };
+}
+
 async function runBlobHostProbe(): Promise<any> {
     const versionPaths = [cachePath];
     const probes: any[] = [];
@@ -3926,6 +4017,7 @@ try {
     else if (suite === "restore-netprobe") payload = await runRestoreNetProbe();
     else if (suite === "archive-level-save") payload = await runArchiveLevelSave();
     else if (suite === "archive-level-restore") payload = await runArchiveLevelRestore();
+    else if (suite === "range-variant-restore") payload = await runRangeVariantRestore();
     else if (suite === "blob-host-probe") payload = await runBlobHostProbe();
     else if (suite === "save-local") payload = await runSaveLocal();
     else if (suite === "ldm-memory") payload = await runLdmMemory();
@@ -3938,7 +4030,11 @@ try {
     try {
         // Archive-level comparison splits generation and restore across jobs;
         // keys must survive until the workflow cleanup job runs.
-        if (suite !== "archive-level-save" && suite !== "archive-level-restore") {
+        if (
+            suite !== "archive-level-save" &&
+            suite !== "archive-level-restore" &&
+            suite !== "range-variant-restore"
+        ) {
             cleanupPrefix();
         }
     } catch (error) {

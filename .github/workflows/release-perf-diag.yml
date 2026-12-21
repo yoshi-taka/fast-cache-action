@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       suites:
-        description: "Comma-separated suites (playwright,pnpm,python,hardlink,cios,floor,frames,pdecompress,compression,longstudy,restore-parallel,frame-ldm,placement,pnpm-structure,ordered,order-action,ldm-memory,pnpm-targets,restore-tuning,save-tuning,restore-stages,save-local,save-restore-matrix,restore-coldstart,restore-netprobe,archive-level-save,archive-level-restore,blob-host-probe,rustfs-diff,native-smallfile,upload-matrix)"
+        description: "Comma-separated suites (playwright,pnpm,python,hardlink,cios,floor,frames,pdecompress,compression,longstudy,restore-parallel,frame-ldm,placement,pnpm-structure,ordered,order-action,ldm-memory,pnpm-targets,restore-tuning,save-tuning,restore-stages,save-local,save-restore-matrix,restore-coldstart,restore-netprobe,archive-level-save,archive-level-restore,range-variant-restore,blob-host-probe,rustfs-diff,native-smallfile,upload-matrix)"
         required: false
         default: "playwright,pnpm,python"
       fast_source:
@@ -45,6 +45,18 @@ on:
         description: "Restore rounds per level per VM for archive-level comparison"
         required: false
         default: "2"
+      range_variants:
+        description: "Comma-separated range variants for range-variant-restore (A,B,C,D,E,F,BDE,BDF)"
+        required: false
+        default: "A,B,D,E,BDE,BDF"
+      range_rounds:
+        description: "Restore rounds per variant per VM for range-variant-restore"
+        required: false
+        default: "2"
+      range_slow_ms:
+        description: "Consumer wait before split/hedge in range-variant-restore"
+        required: false
+        default: "300"
       frames_ecosystems:
         description: "Frames suite ecosystems (default all 9)"
         required: false
@@ -2393,7 +2405,7 @@ jobs:
     steps:
       - id: matrix
         env:
-          INCLUDE_LEVEL: ${{ contains(inputs.suites, 'archive-level-save') || contains(inputs.suites, 'archive-level-restore') }}
+          INCLUDE_LEVEL: ${{ contains(inputs.suites, 'archive-level-save') || contains(inputs.suites, 'archive-level-restore') || contains(inputs.suites, 'range-variant-restore') }}
           ECOSYSTEMS: ${{ inputs.floor_ecosystems }}
           PLATFORMS: ${{ inputs.floor_platforms }}
           REPLICAS: ${{ inputs.level_replicas }}
@@ -2429,7 +2441,7 @@ jobs:
           NODE
 
   archive-level-save:
-    if: contains(inputs.suites, 'archive-level-save')
+    if: contains(inputs.suites, 'archive-level-save') || contains(inputs.suites, 'range-variant-restore')
     needs: level-plan
     strategy:
       fail-fast: false
@@ -2571,6 +2583,60 @@ jobs:
           path: ${{ runner.temp }}/diag-results
           if-no-files-found: ignore
 
+  range-variant-restore:
+    if: contains(inputs.suites, 'range-variant-restore')
+    needs: [level-plan, archive-level-save]
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.floor_max_parallel) }}
+      matrix: ${{ fromJSON(needs.level-plan.outputs.restore_matrix) }}
+    runs-on: ${{ inputs.mac_runner_os != '' && matrix.platform == 'macos' && inputs.mac_runner_os || matrix.os }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      ECOSYSTEM: ${{ matrix.ecosystem }}
+      PLATFORM: ${{ matrix.platform }}
+      EVAL_ID: diag-lvl-${{ matrix.id }}
+      DIAG_SUITE: range-variant-restore
+      EVAL_SCRIPT: diag.ts
+      DIAG_ROUNDS: "1"
+      LEVEL_REPLICA: ${{ matrix.replica }}
+      RANGE_ROUNDS: ${{ inputs.range_rounds }}
+      RANGE_SLOW_MS: ${{ inputs.range_slow_ms }}
+      RANGE_VARIANTS: ${{ inputs.range_variants }}
+      EVAL_FAST_DIR: "."
+      EVAL_FAST_REF: "yoshi-taka/fast-cache-action@research/v0.3-performance"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v4
+        with:
+          name: lvl-expected-${{ matrix.id }}
+          path: ${{ runner.temp }}/results
+      - name: Restore range variants on independent VM
+        uses: ./bench/release-eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Upload range variant restore diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-ranges-${{ matrix.id }}-r${{ matrix.replica }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diag-results
+          if-no-files-found: ignore
+
   blob-host-probe:
     if: contains(inputs.suites, 'blob-host-probe')
     runs-on: ubuntu-latest
@@ -2672,7 +2738,7 @@ jobs:
           if-no-files-found: ignore
 
   cleanup:
-    needs: [floor, restore-stages, save-local, save-restore-matrix, restore-coldstart, restore-netprobe, archive-level-save, archive-level-restore, blob-host-probe, rustfs-diff, native-smallfile, upload-matrix, frames, pdecompress, restore-parallel, frame-ldm, pnpm-structure, ordered, order-action, ldm-memory, pnpm-targets, restore-tuning, save-tuning, placement, compression, longstudy, playwright-macos, pnpm-linux-arm64, python-macos-restore, hardlink-macos, cios-pnpm, cios-rust, cios-python]
+    needs: [floor, restore-stages, save-local, save-restore-matrix, restore-coldstart, restore-netprobe, archive-level-save, archive-level-restore, range-variant-restore, blob-host-probe, rustfs-diff, native-smallfile, upload-matrix, frames, pdecompress, restore-parallel, frame-ldm, pnpm-structure, ordered, order-action, ldm-memory, pnpm-targets, restore-tuning, save-tuning, placement, compression, longstudy, playwright-macos, pnpm-linux-arm64, python-macos-restore, hardlink-macos, cios-pnpm, cios-rust, cios-python]
     if: always()
     runs-on: ubuntu-latest
     permissions:

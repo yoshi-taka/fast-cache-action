@@ -17,6 +17,25 @@ for (let i = 0; i < payload.length; i++) {
 }
 
 const servers: ReturnType<typeof Bun.serve>[] = [];
+const variantEnv = [
+    "FAST_CACHE_RANGE_VARIANT",
+    "FAST_CACHE_RANGE_INITIAL_BYTES",
+    "FAST_CACHE_RANGE_PREFIX_RANGES",
+    "FAST_CACHE_RANGE_PREFIX_BYTES",
+    "FAST_CACHE_RANGE_PRIORITY_AHEAD",
+    "FAST_CACHE_RANGE_SLOW_MS",
+    "FAST_CACHE_RANGE_MAX_HEDGES",
+    "FAST_CACHE_RANGE_SPLIT_PARTS",
+    "FAST_CACHE_RANGE_RESERVE_CONNECTIONS",
+    "FAST_CACHE_RANGE_MAX_DUPLICATE_PCT",
+    "FAST_CACHE_RANGE_MAX_DUPLICATE_BYTES"
+];
+const releases: Array<() => void> = [];
+function setVariantEnv(variant: string, env: Record<string, string> = {}): void {
+    for (const key of variantEnv) delete process.env[key];
+    process.env.FAST_CACHE_RANGE_VARIANT = variant;
+    for (const [key, value] of Object.entries(env)) process.env[key] = value;
+}
 
 function makeServer(handler: (request: Request) => Response | Promise<Response>) {
     const server = Bun.serve({ port: 0, fetch: handler });
@@ -25,6 +44,8 @@ function makeServer(handler: (request: Request) => Response | Promise<Response>)
 }
 
 afterEach(() => {
+    for (const key of variantEnv) delete process.env[key];
+    for (const release of releases.splice(0)) release();
     for (const server of servers.splice(0)) {
         server.stop(true);
     }
@@ -403,4 +424,203 @@ test("parallel download defaults on GitHub-hosted Linux, macOS and Windows Bun",
     expect(isAzureBlobUrl("http://account.blob.core.windows.net/cache")).toBe(false);
     expect(isAzureBlobUrl("https://account.blob.core.windows.net.evil.test/cache")).toBe(false);
     expect(isAzureBlobUrl("https://example.test/cache")).toBe(false);
+});
+
+function gatedBlockResponse(
+    request: Request,
+    buffer: Uint8Array,
+    firstBytes: number,
+    gate: Promise<void>
+): Response {
+    const { start, end } = rangeOf(request);
+    const headers = {
+        "Content-Range": `bytes ${start}-${end}/${buffer.byteLength}`,
+        "Content-Length": String(end - start + 1),
+        ETag: etag
+    };
+    return new Response(
+        new ReadableStream<Uint8Array>({
+            async start(controller) {
+                const head = Math.min(firstBytes, end - start + 1);
+                if (head > 0) {
+                    controller.enqueue(buffer.subarray(start, start + head));
+                }
+                await gate;
+                try {
+                    if (head < end - start + 1) {
+                        controller.enqueue(buffer.subarray(start + head, end + 1));
+                    }
+                    controller.close();
+                } catch {
+                    // The client aborted the slow attempt.
+                }
+            }
+        }),
+        { status: 206, headers }
+    );
+}
+
+test("scheduled variants B and C use a small initial range and small prefix ranges", async () => {
+    const ranges: string[] = [];
+    const ifMatches: (string | null)[] = [];
+    const { url } = makeServer(request => {
+        ranges.push(request.headers.get("range") ?? "");
+        ifMatches.push(request.headers.get("if-match"));
+        return blockResponse(request);
+    });
+    setVariantEnv("BC", {
+        FAST_CACHE_RANGE_INITIAL_BYTES: "64",
+        FAST_CACHE_RANGE_PREFIX_RANGES: "1",
+        FAST_CACHE_RANGE_PREFIX_BYTES: "64"
+    });
+    const stream = await openRanges(url, { concurrency: 4, blockBytes: 128 });
+    expect(await collect(stream)).toEqual(payload);
+    expect(stream.bytesRead()).toBe(payload.byteLength);
+    expect(ranges[0]).toBe("bytes=0-63");
+    expect(ifMatches[0]).toBeNull();
+    expect(ranges).toContain("bytes=64-127");
+    expect(ranges).toContain("bytes=128-255");
+    for (let i = 1; i < ranges.length; i++) {
+        expect(ifMatches[i]).toBe(etag);
+    }
+});
+
+test("variant D prioritizes ranges near the consumer without dropping data", async () => {
+    const starts: number[] = [];
+    const { url } = makeServer(async request => {
+        starts.push(rangeOf(request).start);
+        return blockResponse(request);
+    });
+    setVariantEnv("D", { FAST_CACHE_RANGE_PRIORITY_AHEAD: "2" });
+    const stream = await openRanges(url, { concurrency: 4, blockBytes: 128 });
+    expect(await collect(stream)).toEqual(payload);
+    expect(stream.bytesRead()).toBe(payload.byteLength);
+    // With lookahead 2, the first request (start 0) starts only two follow-up
+    // requests, not the full concurrency window of three.
+    expect(starts.slice(0, 3).sort((a, b) => a - b)).toEqual([0, 128, 256]);
+});
+
+test("variant E splits only the unreceived remainder of a blocked range", async () => {
+    const size = 16 * 1024;
+    const big = new Uint8Array(size);
+    for (let i = 0; i < big.length; i++) big[i] = (i * 29) % 256;
+    let releaseSlow!: () => void;
+    const gate = new Promise<void>(resolve => {
+        releaseSlow = resolve;
+    });
+    releases.push(() => releaseSlow());
+    const ranges: string[] = [];
+    const { url } = makeServer(request => {
+        const range = rangeOf(request);
+        const label = `bytes=${range.start}-${range.end}`;
+        ranges.push(label);
+        if (range.start === 4096 && range.end === 5119 && ranges.filter(r => r === label).length === 1) {
+            return gatedBlockResponse(request, big, 0, gate);
+        }
+        return new Response(big.subarray(range.start, range.end + 1), {
+            status: 206,
+            headers: {
+                "Content-Range": `bytes ${range.start}-${range.end}/${big.byteLength}`,
+                "Content-Length": String(range.end - range.start + 1),
+                ETag: etag
+            }
+        });
+    });
+    setVariantEnv("E", {
+        FAST_CACHE_RANGE_SLOW_MS: "20",
+        FAST_CACHE_RANGE_SPLIT_PARTS: "2",
+        FAST_CACHE_RANGE_RESERVE_CONNECTIONS: "1"
+    });
+    const stream = await openRanges(url, { concurrency: 3, blockBytes: 1024 });
+    expect(await collect(stream)).toEqual(big);
+    expect(stream.bytesRead()).toBe(big.byteLength);
+    expect(ranges).toContain("bytes=4096-4607");
+    expect(ranges).toContain("bytes=4608-5119");
+    releaseSlow();
+});
+
+test("variant F hedges the unreceived remainder and adopts whichever completes", async () => {
+    const size = 8 * 1024;
+    const big = new Uint8Array(size);
+    for (let i = 0; i < big.length; i++) big[i] = (i * 13) % 256;
+    let releaseSlow!: () => void;
+    const gate = new Promise<void>(resolve => {
+        releaseSlow = resolve;
+    });
+    releases.push(() => releaseSlow());
+    const requests: Array<{ range: string; ifMatch: string | null }> = [];
+    const { url } = makeServer(request => {
+        const range = rangeOf(request);
+        requests.push({
+            range: `bytes=${range.start}-${range.end}`,
+            ifMatch: request.headers.get("if-match")
+        });
+        const slow =
+            range.start === 2048 &&
+            range.end === 4095 &&
+            requests.filter(r => r.range === "bytes=2048-4095").length === 1;
+        if (slow) {
+            return gatedBlockResponse(request, big, 256, gate);
+        }
+        return new Response(big.subarray(range.start, range.end + 1), {
+            status: 206,
+            headers: {
+                "Content-Range": `bytes ${range.start}-${range.end}/${big.byteLength}`,
+                "Content-Length": String(range.end - range.start + 1),
+                ETag: etag
+            }
+        });
+    });
+    setVariantEnv("F", {
+        FAST_CACHE_RANGE_SLOW_MS: "20",
+        FAST_CACHE_RANGE_MAX_HEDGES: "1",
+        FAST_CACHE_RANGE_MAX_DUPLICATE_PCT: "50",
+        FAST_CACHE_RANGE_RESERVE_CONNECTIONS: "1"
+    });
+    const stream = await openRanges(url, { concurrency: 3, blockBytes: 2048 });
+    expect(await collect(stream)).toEqual(big);
+    expect(stream.bytesRead()).toBe(big.byteLength);
+    expect(requests).toContainEqual({
+        range: "bytes=2304-4095",
+        ifMatch: etag
+    });
+    releaseSlow();
+});
+
+test("variant E fails closed when a split part has a changed ETag", async () => {
+    const size = 16 * 1024;
+    const big = new Uint8Array(size);
+    for (let i = 0; i < big.length; i++) big[i] = (i * 31) % 256;
+    let releaseSlow!: () => void;
+    const gate = new Promise<void>(resolve => {
+        releaseSlow = resolve;
+    });
+    releases.push(() => releaseSlow());
+    const seen = new Map<string, number>();
+    const { url } = makeServer(request => {
+        const range = rangeOf(request);
+        const label = `bytes=${range.start}-${range.end}`;
+        const count = (seen.get(label) ?? 0) + 1;
+        seen.set(label, count);
+        if (label === "bytes=2048-3071" && count === 1) {
+            return gatedBlockResponse(request, big, 0, gate);
+        }
+        const changed = label.startsWith("bytes=2048-") || label.startsWith("bytes=2560-");
+        return new Response(big.subarray(range.start, range.end + 1), {
+            status: 206,
+            headers: {
+                "Content-Range": `bytes ${range.start}-${range.end}/${big.byteLength}`,
+                "Content-Length": String(range.end - range.start + 1),
+                ETag: changed ? `"v2"` : etag
+            }
+        });
+    });
+    setVariantEnv("E", {
+        FAST_CACHE_RANGE_SLOW_MS: "20",
+        FAST_CACHE_RANGE_SPLIT_PARTS: "2",
+        FAST_CACHE_RANGE_RESERVE_CONNECTIONS: "1"
+    });
+    const stream = await openRanges(url, { concurrency: 3, blockBytes: 1024 });
+    await expect(collect(stream)).rejects.toThrow(/ETag/);
+    releaseSlow();
 });
