@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       suites:
-        description: "Comma-separated suites (playwright,pnpm,python,hardlink,cios,floor,frames,pdecompress,compression,longstudy,restore-parallel,frame-ldm,placement,pnpm-structure,ordered,order-action,ldm-memory,pnpm-targets,restore-tuning,save-tuning,restore-stages,save-local,save-restore-matrix,restore-coldstart,rustfs-diff,native-smallfile,upload-matrix)"
+        description: "Comma-separated suites (playwright,pnpm,python,hardlink,cios,floor,frames,pdecompress,compression,longstudy,restore-parallel,frame-ldm,placement,pnpm-structure,ordered,order-action,ldm-memory,pnpm-targets,restore-tuning,save-tuning,restore-stages,save-local,save-restore-matrix,restore-coldstart,restore-netprobe,rustfs-diff,native-smallfile,upload-matrix)"
         required: false
         default: "playwright,pnpm,python"
       fast_source:
@@ -2325,6 +2325,58 @@ jobs:
           path: ${{ runner.temp }}/diag-results
           if-no-files-found: ignore
 
+  restore-netprobe:
+    if: contains(inputs.suites, 'restore-netprobe')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            os: ubuntu-latest
+          - platform: linux-arm64
+            os: ubuntu-24.04-arm
+          - platform: macos
+            os: macos-latest
+          - platform: windows
+            os: windows-latest
+    runs-on: ${{ matrix.platform == 'macos' && inputs.mac_runner_os != '' && inputs.mac_runner_os || matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      ECOSYSTEM: c
+      PLATFORM: ${{ matrix.platform }}
+      EVAL_ID: diag-netprobe-${{ matrix.platform }}
+      DIAG_SUITE: restore-netprobe
+      EVAL_SCRIPT: diag.ts
+      DIAG_ROUNDS: "1"
+      EVAL_FAST_DIR: "."
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Run network DNS/TCP/TLS probe
+        uses: ./bench/release-eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Upload network probe diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-netprobe-${{ matrix.platform }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diag-results
+          if-no-files-found: ignore
+
   rustfs-diff:
     if: contains(inputs.suites, 'rustfs-diff')
     runs-on: ubuntu-24.04
@@ -2385,7 +2437,7 @@ jobs:
           if-no-files-found: ignore
 
   cleanup:
-    needs: [floor, restore-stages, save-local, save-restore-matrix, restore-coldstart, rustfs-diff, native-smallfile, upload-matrix, frames, pdecompress, restore-parallel, frame-ldm, pnpm-structure, ordered, order-action, ldm-memory, pnpm-targets, restore-tuning, save-tuning, placement, compression, longstudy, playwright-macos, pnpm-linux-arm64, python-macos-restore, hardlink-macos, cios-pnpm, cios-rust, cios-python]
+    needs: [floor, restore-stages, save-local, save-restore-matrix, restore-coldstart, restore-netprobe, rustfs-diff, native-smallfile, upload-matrix, frames, pdecompress, restore-parallel, frame-ldm, pnpm-structure, ordered, order-action, ldm-memory, pnpm-targets, restore-tuning, save-tuning, placement, compression, longstudy, playwright-macos, pnpm-linux-arm64, python-macos-restore, hardlink-macos, cios-pnpm, cios-rust, cios-python]
     if: always()
     runs-on: ubuntu-latest
     permissions:

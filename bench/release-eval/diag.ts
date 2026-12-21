@@ -3385,6 +3385,81 @@ async function runRestoreColdStart(): Promise<any> {
     };
 }
 
+
+async function runRestoreNetProbe(): Promise<any> {
+    const cacheUrl = process.env["ACTIONS_RESULTS_URL"] || process.env["ACTIONS_CACHE_URL"] || "";
+    const cacheHost = cacheUrl ? new URL(cacheUrl).hostname : "";
+    let blobHost = "";
+    const key = `${keyPrefix}-netprobe`;
+    try {
+        const reservation = await createCacheEntryV2(
+            key,
+            [cachePath],
+            CompressionMethod.ZstdWithoutLong,
+            false
+        );
+        blobHost = new URL(reservation.uploadUrl).hostname;
+    } catch (error) {
+        console.log(`netprobe reservation failed: ${(error as Error).message}`);
+    }
+    const probeCode = `
+const tls = require("node:tls");
+const host = process.argv[1];
+const start = performance.now();
+const marks = {};
+const socket = tls.connect({ host, port: 443, servername: host });
+socket.on("lookup", () => { marks.lookupMs = +(performance.now() - start).toFixed(1); });
+socket.on("connect", () => { marks.tcpMs = +(performance.now() - start).toFixed(1); });
+socket.on("secureConnect", () => {
+  marks.tlsMs = +(performance.now() - start).toFixed(1);
+  socket.end();
+  console.log(JSON.stringify(marks));
+});
+socket.on("error", error => {
+  console.log(JSON.stringify({ error: String(error && error.message ? error.message : error) }));
+  process.exit(1);
+});
+`;
+    const probes: any[] = [];
+    for (const [kind, host] of [["cache", cacheHost], ["blob", blobHost]] as const) {
+        if (!host) continue;
+        for (let round = 1; round <= 3; round++) {
+            const proc = spawnSync(bunBin, ["-e", probeCode, host], { encoding: "utf8", timeout: 10000 });
+            let parsed: any = null;
+            try {
+                parsed = JSON.parse((proc.stdout || "").trim());
+            } catch {
+                parsed = { error: (proc.stderr || proc.stdout || "").slice(0, 200), status: proc.status };
+            }
+            probes.push({
+                kind,
+                host,
+                round,
+                lookupMs: parsed?.lookupMs ?? null,
+                tcpMs: parsed?.tcpMs ?? null,
+                tlsMs: parsed?.tlsMs ?? null,
+                tcpAfterLookupMs:
+                    typeof parsed?.tcpMs === "number" && typeof parsed?.lookupMs === "number"
+                        ? Math.round((parsed.tcpMs - parsed.lookupMs) * 10) / 10
+                        : null,
+                tlsAfterTcpMs:
+                    typeof parsed?.tlsMs === "number" && typeof parsed?.tcpMs === "number"
+                        ? Math.round((parsed.tlsMs - parsed.tcpMs) * 10) / 10
+                        : null,
+                error: parsed?.error ?? null
+            });
+            console.log(
+                `restore-netprobe ${kind} r${round}: lookup=${parsed?.lookupMs ?? "-"} tcp=${parsed?.tcpMs ?? "-"} tls=${parsed?.tlsMs ?? "-"}`
+            );
+        }
+    }
+    return {
+        suite: "restore-netprobe",
+        cacheHost,
+        blobHost,
+        probes
+    };
+}
 async function runSaveRestoreMatrix(): Promise<any> {
     const base = { FAST_CACHE_ADAPTIVE_COMPRESSION: "0" };
     const variants: VariantSpec[] = [
@@ -3673,6 +3748,7 @@ try {
     else if (suite === "restore-stages") payload = await runRestoreStages();
     else if (suite === "restore-coldstart") payload = await runRestoreColdStart();
     else if (suite === "save-restore-matrix") payload = await runSaveRestoreMatrix();
+    else if (suite === "restore-netprobe") payload = await runRestoreNetProbe();
     else if (suite === "save-local") payload = await runSaveLocal();
     else if (suite === "ldm-memory") payload = await runLdmMemory();
     else throw new Error(`unknown DIAG_SUITE ${suite}`);
