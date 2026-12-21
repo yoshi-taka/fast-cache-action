@@ -15,6 +15,8 @@
  * first `concurrency` frames may be compressing at once and at most
  * `concurrency + 2` frames wait in the output queue.
  */
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import {
     createReadStream,
     createWriteStream,
@@ -25,12 +27,12 @@ import {
 import { availableParallelism, tmpdir } from "node:os";
 import * as path from "node:path";
 import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import { finished, pipeline } from "node:stream/promises";
 
 import { CompressionMethod } from "../constants";
 import * as metrics from "../metrics";
 import type { AdaptiveCompressionPlan } from "./adaptive";
-import { createSaveCompressor } from "./compression";
+import { createSaveCompressor, saveZstdProcessArgs } from "./compression";
 import { encodeSkippableJson } from "./framed";
 
 const MiB = 1024 * 1024;
@@ -125,6 +127,71 @@ interface FrameJob {
     promise: Promise<FrameResult>;
 }
 
+async function compressFrameToFile(
+    chunks: Uint8Array[],
+    file: string,
+    method: CompressionMethod,
+    threads: string
+): Promise<void> {
+    const args = saveZstdProcessArgs(method, { threads });
+    if (args) {
+        // A per-frame external zstd process writing straight to the spool
+        // file. This avoids a Bun pipeline/Transform hang seen when feeding a
+        // long chunk array through a custom child-stdio Transform.
+        const child = spawn("zstd", args, { stdio: ["pipe", "pipe", "pipe"] });
+        const output = createWriteStream(file, { highWaterMark: 1024 * 1024 });
+        child.stdout.pipe(output);
+        const stderrChunks: Buffer[] = [];
+        child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+        // EPIPE is reported through the child exit code/stderr instead.
+        child.stdin.on("error", () => undefined);
+        output.on("error", () => undefined);
+        const exited = new Promise<void>((resolve, reject) => {
+            child.on("error", reject);
+            child.on("exit", code => {
+                if (code === 0) {
+                    resolve();
+                } else {
+                    reject(
+                        new Error(
+                            `stream frame zstd exited ${code ?? "signal"}: ${Buffer.concat(stderrChunks).toString("utf8").slice(-500)}`
+                        )
+                    );
+                }
+            });
+        });
+        let inputError: unknown;
+        try {
+            for (const chunk of chunks) {
+                if (!child.stdin.write(chunk)) {
+                    await once(child.stdin, "drain");
+                }
+            }
+            child.stdin.end();
+        } catch (error) {
+            inputError = error;
+            child.stdin.destroy(error as Error);
+        }
+        try {
+            await exited;
+            await finished(output);
+        } catch (error) {
+            output.destroy();
+            throw error;
+        }
+        if (inputError) {
+            throw inputError;
+        }
+        return;
+    }
+    const compressor = createSaveCompressor(method, { threads });
+    await pipeline(
+        Readable.from(chunks, { objectMode: false }),
+        compressor,
+        createWriteStream(file, { highWaterMark: 1024 * 1024 })
+    );
+}
+
 export async function* createStreamFramedArchive(
     source: AsyncIterable<Uint8Array>,
     method: CompressionMethod,
@@ -186,12 +253,7 @@ export async function* createStreamFramedArchive(
             process.env["FAST_CACHE_STREAM_FRAME_ZSTD_THREADS"] ?? "1";
         const promise = (async (): Promise<FrameResult> => {
             try {
-                const compressor = createSaveCompressor(method, { threads });
-                await pipeline(
-                    Readable.from(chunks, { objectMode: false }),
-                    compressor,
-                    createWriteStream(file, { highWaterMark: 1024 * 1024 })
-                );
+                await compressFrameToFile(chunks, file, method, threads);
                 const bytes = statSync(file).size;
                 if (bytes <= 0) {
                     throw new Error(`stream frame ${index} compressed to zero bytes`);
@@ -272,6 +334,7 @@ export async function* createStreamFramedArchive(
                 const job = jobs.shift()!;
                 releaseQueue();
                 const result = await job.promise;
+                if (process.env["TRACE_STREAM_FRAMES"]) console.error("consumer job", job.index, result.bytes);
                 frameCount++;
                 totalSpoolBytes += result.bytes;
                 totalUncompressedBytes += result.uncompressedBytes;

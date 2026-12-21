@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
 import { link, mkdir, symlink, utimes, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 
@@ -204,6 +205,25 @@ test("stream frames reconstruct the exact tar bytes, order, hardlinks and PAX na
     await feedFramedStream(archive.subarray(0, 3), rest, extractor);
     await extractor.finish();
     expect(await treeManifest(path.join(out, "tree"))).toEqual(await treeManifest(tree));
+});
+
+test("large multi-chunk frames compress without stalling (Bun pipeline regression)", async () => {
+    const chunks = Array.from({ length: 64 }, () => randomBytes(256 * 1024));
+    const source = (async function* () {
+        for (const chunk of chunks) yield new Uint8Array(chunk);
+    })();
+    const archive: Buffer[] = [];
+    for await (const chunk of createStreamFramedArchive(
+        source,
+        CompressionMethod.ZstdWithoutLong,
+        16 * 1024 * 1024,
+        2
+    )) {
+        archive.push(Buffer.from(chunk));
+    }
+    const decoded = await decompressArchive(Buffer.concat(archive));
+    expect(decoded.byteLength).toBe(16 * 1024 * 1024);
+    expect(decoded.equals(Buffer.concat(chunks))).toBe(true);
 });
 
 test("stream frames fall back to in-process compression when zstd process is disabled", async () => {

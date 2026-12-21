@@ -223,18 +223,34 @@ export interface SaveCompressorOptions {
     threads?: string;
 }
 
+/**
+ * Command-line arguments for one external zstd save compressor, or null when
+ * the method is gzip or no zstd process is available in this runtime.
+ */
+export function saveZstdProcessArgs(
+    method: CompressionMethod,
+    options: SaveCompressorOptions = {}
+): string[] | null {
+    if (method === CompressionMethod.Gzip || !zstdProcessAvailable()) {
+        return null;
+    }
+    const level = options.level ?? saveZstdLevel();
+    let threads = options.threads ?? process.env["FAST_CACHE_ZSTD_THREADS"];
+    if (threads === undefined) {
+        threads = adaptivePolicy?.threads === "all" ? "0" : defaultZstdThreads();
+    }
+    return ["-q", `-${level}`, `-T${threads}`];
+}
+
 export function createSaveCompressor(
     method: CompressionMethod,
     options: SaveCompressorOptions = {}
 ): Transform {
-    const level = options.level ?? saveZstdLevel();
-    if (method !== CompressionMethod.Gzip && zstdProcessAvailable()) {
-        let threads = options.threads ?? process.env["FAST_CACHE_ZSTD_THREADS"];
-        if (threads === undefined) {
-            threads = adaptivePolicy?.threads === "all" ? "0" : defaultZstdThreads();
-        }
-        return new ZstdProcessCompressor(["-q", `-${level}`, `-T${threads}`]);
+    const args = saveZstdProcessArgs(method, options);
+    if (args) {
+        return new ZstdProcessCompressor(args);
     }
+    const level = options.level ?? saveZstdLevel();
     return createCompressor(
         method,
         method === CompressionMethod.Gzip ? undefined : level

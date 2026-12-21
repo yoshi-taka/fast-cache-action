@@ -116,3 +116,37 @@ Artifacts are `floor-<ecosystem>-<platform>-<attempt>` containing
 those artifacts with the v0.2.0 baseline artifacts to print the floor/target
 comparison. Keys use the `diag-` prefix so the workflow cleanup job removes
 leftover entries.
+
+## Stream frame splitting comparison
+
+`src/archive/streamFrames.ts` adds an experimental path that consumes the
+ordinary ordered tar byte stream and cuts it into independent zstd frames
+without depending on a tree's top-level child count. Each frame is compressed
+by its own zstd process (`-T1`, bounded frame concurrency) and emitted in
+archive order; the concatenated decompressed bytes are identical to the
+single-stream archive, so tar order, PAX names and hardlinks are preserved and
+the existing framed restore reader can consume it. The feature is off unless
+one of these env vars is set:
+
+- `FAST_CACHE_STREAM_FRAME_MIB`: fixed target in MiB (`16`, `32`, `64`, `128`,
+  ...), `dynamic`, or `0`/`off` to keep the current path.
+- `FAST_CACHE_STREAM_FRAME_BYTES`: explicit byte target (tests/diagnostics).
+- `FAST_CACHE_STREAM_FRAME_CONCURRENCY`: number of concurrent frame
+  compressors (default `min(4, CPUs - 1)`).
+- `FAST_CACHE_STREAM_FRAME_ZSTD_THREADS`: per-frame zstd thread count
+  (default `1`).
+
+The `frames` diagnostic suite runs `fast-single`, fixed `16/32/64/128`, the
+dynamic target, and upstream `actions/cache` with the same warmed cache. It
+saves, swaps the source cache aside, restores the saved entry into the empty
+cache path, runs `stats-check`, and restores the source for the next variant:
+
+```sh
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=frames -f frames_rounds=2 -f frames_max_parallel=8
+```
+
+`frames_ecosystems` and `frames_platforms` narrow the matrix like the floor
+suite. Artifacts are `diag-frames-<ecosystem>-<platform>-<attempt>` containing
+`diag-results/result.json`; `bench/release-eval/frames-report.ts` summarizes
+the artifacts and paired deltas.
