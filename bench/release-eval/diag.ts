@@ -2703,6 +2703,11 @@ async function runSaveTuning(): Promise<any> {
                 FAST_CACHE_PRECONNECT_ALL: "1",
                 FAST_CACHE_PRECONNECT_COUNT: "16"
             }
+        },
+        {
+            label: "fast-nativewalk",
+            action: "fast",
+            env: { ...base, FAST_CACHE_NATIVE_WALK: "1" }
         }
     ];
     const saves: any[] = [];
