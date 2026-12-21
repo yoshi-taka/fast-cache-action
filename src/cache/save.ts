@@ -61,9 +61,10 @@ function uploadConcurrency(): number {
     if (Number.isFinite(env) && env > 0) {
         return Math.min(64, Math.floor(env));
     }
-    // Real-service sweep: four 8 MiB blocks were as fast as 32 x 6 on every
-    // host and used roughly half the RSS.
-    return 8;
+    // Upload-only sweep: 16 in-flight 4 MiB blocks cut upload wall by ~30%
+    // versus 8 on Linux without the extra tail/memory of 32-64. Keep Windows
+    // unchanged until measured there.
+    return process.platform === "win32" ? 8 : 16;
 }
 
 export interface SaveTiming {

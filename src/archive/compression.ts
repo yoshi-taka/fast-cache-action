@@ -202,7 +202,7 @@ function saveZstdLevel(): number {
             return Math.max(1, Math.min(22, parsed));
         }
     }
-    return adaptivePolicy?.level ?? 3;
+    return adaptivePolicy?.level ?? 2;
 }
 
 function defaultZstdThreads(): string {

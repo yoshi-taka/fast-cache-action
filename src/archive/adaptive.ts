@@ -272,10 +272,14 @@ export function sampleAdaptiveCompression(roots: string[]): AdaptiveCompressionP
     const predictedMsL3 = Math.max(observedBytes / throughputL3, (observedBytes * ratioL3) / uploadBytesPerMs);
     const largeFileFraction = observedBytes ? largeBytes / observedBytes : 0;
     const largeDominated = largeFileFraction >= 0.7;
-    const chooseL1 = ratioL3 >= 0.95 || predictedMsL1 < predictedMsL3;
+    // Timing-based L1/L3 predictions flipped across samples on the same tree
+    // (and grew the Rust archive by 12%). Keep selection deterministic: use
+    // level 1 only when both levels produce essentially the same ratio;
+    // otherwise default to level 2.
+    const chooseL1 = ratioL3 >= 0.95;
     const levels: AdaptiveCompressionPlan = {
         enabled: true,
-        level: chooseL1 ? 1 : 3,
+        level: chooseL1 ? 1 : 2,
         threads: largeDominated ? "all" : "default",
         entriesScanned: entries,
         observedBytes,
