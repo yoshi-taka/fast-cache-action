@@ -598,6 +598,50 @@
   connect 164 ms, no connect->extract gap (0.5 ms), netprobe DNS/TCP/TLS,
   host/TLS/reuse findings.
 
+## Update 4 (latest 2026-12-22): range scheduling variants B/C/D/E/F
+
+- **Order wait vs slow-line separation (138 restores, 50900361631):** all
+  522 stall events had already started before the consumer waited (queue wait
+  0 ms). Event-sum totals: wait 102.6 s; HOL (later ranges already complete)
+  61.7 s = 60.1%; net/slow-line 40.9 s = 39.9%. Per-restore stall P50/P90
+  184/2200 ms; HOL 80/1284 ms; net 103/746 ms. pnpm-macos median wait 2405 ms
+  = 763 HOL + 1600 net, so 50% wait reduction needs slow-range remainder too.
+  See `bench/v0.3-transfer-structure.md`.
+- **Implemented experimental variants in `src/cache/ranges.ts`
+  (`openRangesScheduled`, gated by `FAST_CACHE_RANGE_VARIANT`; default path
+  unchanged):** B small initial 512 KiB; C first 2 ranges 1 MiB; D consumer
+  lookahead (default 4); E abort+split unreceived remainder with reserved
+  helper slots and no duplicate bytes; F bounded hedged GET of unreceived
+  remainder (max 4 total / 2 concurrent / 1 per range; actual duplicate cap
+  min(5%,16 MiB); first complete wins, loser aborted). All follow/split/hedge
+  requests use strong ETag If-Match and validate Content-Range/Content-Length/
+  ETag/exact bytes. Local tests in `test/ranges.test.ts`; synthetic delayed
+  server benchmark `bench/range-variants-local.ts` + table in
+  `bench/v0.3-transfer-structure.md`.
+- **Fixed two implementation defects found by real runs:** consumed range
+  buffers were retained in `entries`, doubling RSS (~0.6 GB vs ~0.3 GB);
+  cleared after delivery (`b449f08`) restored RSS/A to 0.94-1.18. Hedge
+  reservation is now released when a hedge wins without overlap and tracks
+  actual duplicate bytes; local F dropped 473->246 ms. Report script
+  `bench/release-eval/range-variant-report.ts`; suite `range-variant-restore`
+  in diag.ts/workflow.
+- **Independent-VM results:** run 1 screen (16 conditions, 32 paired samples/
+  variant, slow_ms 300) rejected D (lookahead 4 slowed large restores, e.g.
+  playwright-linux-x64 +56%, pnpm-macos +30%) and B (+6.4% p50); E/F reduced
+  stall P90 to 696/675 ms (A 1310) and pnpm-macos wait, but overall Restore
+  p50 was near neutral. Focused pnpm-macos combined across runs 1-4 (19 pairs/
+  variant): F restore p50 -11.3% (15/19 wins), total wait -64.1% (HOL -54.3%),
+  dup max 0.39%; E p50 -5.0% with total wait -16%; C -5.5%; CE/CF worse.
+  Run 4 broad slow_ms 150 (16 conditions) over-hedged playwright and worsened
+  P90 stall (F 1899 vs A 1676); run 5 slow_ms 300 completed 14 conditions
+  (2 large mac jobs cancelled queued): E/F overall p50 -0.5%/+0.8%, A P90
+  stall only 281 ms (fast network state). P95 clearly regressed in overall
+  samples. Details `bench/v0.3-range-variants.md`.
+- **Decision:** default remains A (current openRanges) + L3/c8; F is the most
+  promising opt-in candidate for large HOL/slow-line stalls, E zero-duplicate
+  alternative but sometimes worsens HOL; B/D rejected; C inconsistent. Need
+  adaptive trigger (avoid hedging marginal waits) before adopting.
+
 ## Next steps (priority order)
 
 1. **P0 verify 50% restore reachability in the real service (currently not met)**
