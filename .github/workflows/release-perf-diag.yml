@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       suites:
-        description: "Comma-separated suites (playwright,pnpm,python,hardlink,cios,floor,frames,pdecompress,compression,longstudy,restore-parallel,frame-ldm,placement,pnpm-structure,ordered,order-action,ldm-memory,pnpm-targets,restore-tuning,save-tuning)"
+        description: "Comma-separated suites (playwright,pnpm,python,hardlink,cios,floor,frames,pdecompress,compression,longstudy,restore-parallel,frame-ldm,placement,pnpm-structure,ordered,order-action,ldm-memory,pnpm-targets,restore-tuning,save-tuning,restore-stages)"
         required: false
         default: "playwright,pnpm,python"
       fast_source:
@@ -101,7 +101,7 @@ jobs:
     steps:
       - id: matrix
         env:
-          INCLUDE_FLOOR: ${{ contains(inputs.suites, 'floor') }}
+          INCLUDE_FLOOR: ${{ contains(inputs.suites, 'floor') || contains(inputs.suites, 'restore-stages') }}
           ECOSYSTEMS: ${{ inputs.floor_ecosystems }}
           PLATFORMS: ${{ inputs.floor_platforms }}
         run: |
@@ -1103,6 +1103,90 @@ jobs:
           path: ${{ runner.temp }}/diag-results
           if-no-files-found: ignore
 
+  restore-stages:
+    if: contains(inputs.suites, 'restore-stages')
+    needs: floor-plan
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.floor_max_parallel) }}
+      matrix: ${{ fromJSON(needs.floor-plan.outputs.matrix) }}
+    runs-on: ${{ inputs.mac_runner_os != '' && matrix.platform == 'macos' && inputs.mac_runner_os || matrix.os }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      ECOSYSTEM: ${{ matrix.ecosystem }}
+      PLATFORM: ${{ matrix.platform }}
+      EVAL_ID: diag-reststage-${{ matrix.id }}
+      DIAG_SUITE: restore-stages
+      EVAL_SCRIPT: diag.ts
+      DIAG_ROUNDS: ${{ inputs.floor_rounds }}
+      EVAL_FAST_DIR: "."
+      EVAL_FAST_REF: "yoshi-taka/fast-cache-action@research/v0.3-performance"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - if: matrix.ecosystem == 'go'
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - if: matrix.ecosystem == 'rust'
+        uses: dtolnay/rust-toolchain@stable
+      - if: matrix.ecosystem == 'python'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - if: matrix.ecosystem == 'python'
+        name: Install uv
+        run: python -m pip install --disable-pip-version-check uv
+      - if: matrix.ecosystem == 'java'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - if: matrix.ecosystem == 'ruby'
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          bundler-cache: false
+      - if: matrix.ecosystem == 'pnpm'
+        name: Install pnpm
+        run: npm install -g pnpm@12.29.0
+      - if: matrix.ecosystem == 'c'
+        name: Install ccache and ninja
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            sudo apt-get update
+            sudo apt-get install -y ccache ninja-build
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            brew install ccache ninja
+          else
+            choco install ccache ninja -y --no-progress
+          fi
+      - name: Run restore stages study
+        uses: ./bench/release-eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Upload restore stages diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-reststage-${{ matrix.id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diag-results
+          if-no-files-found: ignore
+
   save-tuning:
     if: contains(inputs.suites, 'save-tuning')
     needs: comp-plan
@@ -1901,7 +1985,7 @@ jobs:
           if-no-files-found: ignore
 
   cleanup:
-    needs: [floor, frames, pdecompress, restore-parallel, frame-ldm, pnpm-structure, ordered, order-action, ldm-memory, pnpm-targets, restore-tuning, save-tuning, placement, compression, longstudy, playwright-macos, pnpm-linux-arm64, python-macos-restore, hardlink-macos, cios-pnpm, cios-rust, cios-python]
+    needs: [floor, restore-stages, frames, pdecompress, restore-parallel, frame-ldm, pnpm-structure, ordered, order-action, ldm-memory, pnpm-targets, restore-tuning, save-tuning, placement, compression, longstudy, playwright-macos, pnpm-linux-arm64, python-macos-restore, hardlink-macos, cios-pnpm, cios-rust, cios-python]
     if: always()
     runs-on: ubuntu-latest
     permissions:

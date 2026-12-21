@@ -33,6 +33,7 @@ import { downloadConcurrency, isAzureBlobUrl, openRanges } from "../../src/cache
 import { createCacheEntryV2, finalizeCacheEntryV2, v2Client } from "../../src/cache/v2";
 import { CompressionMethod } from "../../src/constants";
 import { createDecompressor, waitForDrain } from "../../src/archive/compression";
+import { SINGLE_STREAM_MARKER } from "../../src/archive/framed";
 import { FrameDecoderPool, feedFramedStreamParallel } from "../../src/archive/parallelFrames";
 import { TarExtractor } from "../../src/archive/reader";
 import { allowedRootsForPatterns, workspacePath } from "../../src/archive/paths";
@@ -2711,6 +2712,325 @@ async function runSaveTuning(): Promise<any> {
     };
 }
 
+async function timedStage<T>(fn: () => Promise<T>): Promise<{
+    result: T;
+    wallMs: number;
+    cpuUserMs: number;
+    cpuSystemMs: number;
+}> {
+    const before = process.cpuUsage();
+    const started = performance.now();
+    const result = await fn();
+    const cpu = process.cpuUsage(before);
+    return {
+        result,
+        wallMs: Math.round(performance.now() - started),
+        cpuUserMs: Math.round(cpu.user / 1000),
+        cpuSystemMs: Math.round(cpu.system / 1000)
+    };
+}
+
+async function* stripOwnMarker(source: AsyncIterable<Uint8Array>): AsyncGenerator<Uint8Array> {
+    const marker = SINGLE_STREAM_MARKER;
+    let pending: Uint8Array[] = [];
+    let total = 0;
+    let decided = false;
+    for await (const chunk of source) {
+        if (decided) {
+            yield chunk;
+            continue;
+        }
+        pending.push(chunk);
+        total += chunk.byteLength;
+        if (total < marker.byteLength) continue;
+        const buffer = Buffer.concat(pending);
+        pending = [];
+        decided = true;
+        if (
+            buffer.byteLength >= marker.byteLength &&
+            buffer.subarray(0, marker.byteLength).equals(marker)
+        ) {
+            if (buffer.byteLength > marker.byteLength) {
+                yield buffer.subarray(marker.byteLength);
+            }
+        } else {
+            yield buffer;
+        }
+    }
+    if (!decided && pending.length > 0) {
+        yield Buffer.concat(pending);
+    }
+}
+
+async function measureDownloadDecompress(
+    key: string,
+    options: { decompress: boolean }
+): Promise<any> {
+    const lookupStart = performance.now();
+    const entry = await v2Client.getCacheEntry(
+        key,
+        [],
+        [cachePath],
+        CompressionMethod.ZstdWithoutLong,
+        false
+    );
+    const lookupMs = Math.round(performance.now() - lookupStart);
+    if (!entry) throw new Error(`restore-stages lookup missed key ${key}`);
+    const connectStart = performance.now();
+    const idleTimeoutMs = 30000;
+    const concurrency = downloadConcurrency();
+    const parallel = concurrency > 1 && isAzureBlobUrl(entry.archiveLocation);
+    const stream = parallel
+        ? await openRanges(entry.archiveLocation, { concurrency, idleTimeoutMs })
+        : await openDownload(entry.archiveLocation, { idleTimeoutMs });
+    const connectMs = Math.round(performance.now() - connectStart);
+    const source = (async function* () {
+        if (stream.first.byteLength > 0) yield stream.first;
+        for await (const chunk of stream.rest) yield chunk;
+    })();
+    const stageStart = performance.now();
+    let inputBytes = 0;
+    let outputBytes = 0;
+    if (!options.decompress) {
+        for await (const chunk of source) inputBytes += chunk.byteLength;
+    } else {
+        const decompressor = createDecompressor("zstd");
+        if (!decompressor) throw new Error("zstd decompressor unavailable");
+        const consumer = (async () => {
+            for await (const chunk of decompressor) {
+                outputBytes += (chunk as Uint8Array).byteLength;
+            }
+        })();
+        consumer.catch(error => decompressor.destroy(error as Error));
+        try {
+            for await (const chunk of stripOwnMarker(source)) {
+                inputBytes += chunk.byteLength;
+                if (!decompressor.write(chunk)) await waitForDrain(decompressor);
+            }
+            decompressor.end();
+            await consumer;
+        } catch (error) {
+            decompressor.destroy(error as Error);
+            await consumer.catch(() => undefined);
+            throw error;
+        }
+    }
+    const stageMs = Math.round(performance.now() - stageStart);
+    if (stream.contentLength !== undefined && inputBytes !== stream.contentLength) {
+        throw new Error(
+            `restore-stages size mismatch: expected ${stream.contentLength}, got ${inputBytes}`
+        );
+    }
+    return {
+        lookupMs,
+        connectMs,
+        stageMs,
+        totalMs: lookupMs + connectMs + stageMs,
+        inputBytes,
+        outputBytes,
+        parallel,
+        concurrency: stream.concurrency ?? concurrency,
+        contentLength: stream.contentLength ?? null
+    };
+}
+
+async function extractLocalArchiveTo(
+    archivePath: string,
+    destination: string,
+    allowedRoots: string[]
+): Promise<{ stats: any; archiveBytes: number }> {
+    const size = statSync(archivePath).size;
+    const decompressor = createDecompressor("zstd");
+    if (!decompressor) throw new Error("zstd decompressor unavailable");
+    const extractor = new TarExtractor({
+        destination,
+        allowedRoots,
+        concurrency: parseInt(process.env["FAST_CACHE_EXTRACT_CONCURRENCY"] ?? "64", 10),
+        maxBufferedBytes: parseInt(
+            process.env["FAST_CACHE_MAX_BUFFERED_BYTES"] ?? String(128 * 1024 * 1024),
+            10
+        ),
+        fastTar: true,
+        onWarning: message => console.error(`restore-stages extract warning: ${message}`)
+    });
+    extractor.setArchiveBytes(size);
+    const consumer = (async () => {
+        for await (const chunk of decompressor) {
+            await extractor.write(chunk as Uint8Array);
+        }
+    })();
+    consumer.catch(error => decompressor.destroy(error as Error));
+    try {
+        const chunks = (async function* () {
+            for await (const chunk of fileChunks(archivePath)) yield chunk;
+        })();
+        for await (const chunk of stripOwnMarker(chunks)) {
+            if (!decompressor.write(chunk)) await waitForDrain(decompressor);
+        }
+        decompressor.end();
+        await consumer;
+        const stats = await extractor.finish();
+        return { stats, archiveBytes: size };
+    } catch (error) {
+        decompressor.destroy(error as Error);
+        await consumer.catch(() => undefined);
+        throw error;
+    }
+}
+
+async function runRestoreStages(): Promise<any> {
+    runHelper(["warm"]);
+    const tools = probeTools();
+    const workParent = path.dirname(cachePath);
+    const stageEnv = { GITHUB_WORKSPACE: workParent };
+    const saveSpec: VariantSpec = {
+        label: "stages-base",
+        action: "fast",
+        env: { FAST_CACHE_ADAPTIVE_COMPRESSION: "0", ...stageEnv }
+    };
+    const save = await invokeSaveMeasured(saveSpec, 1, true);
+    const visible = waitForCacheVisible(save.key);
+    save.archiveBytes = visible.sizeInBytes ?? null;
+    const archiveFile = path.join(diagTmp, "restore-stages-archive.zst");
+    rmSync(archiveFile, { force: true });
+    const localArchiveBytes = await downloadArchiveToFile(save.key, archiveFile);
+    console.log(`restore-stages saved ${save.archiveBytes} bytes local=${localArchiveBytes}`);
+    let altRoot = path.join(workParent, "alt-tmp");
+    let altOnTmpfs = false;
+    if (process.platform === "linux" && existsSync("/dev/shm")) {
+        altRoot = path.join("/dev/shm", `fc-restore-stages-${runId}-${runAttempt}`);
+        altOnTmpfs = true;
+    }
+    const expected = JSON.parse(readFileSync(path.join(resultsDir, "expected.json"), "utf8"));
+    const stages: any[] = [];
+    try {
+        for (let round = 1; round <= rounds; round++) {
+            const cases = ["A", "B", "C", "D", "E"];
+            const ordered = round % 2 === 1 ? cases : [...cases].reverse();
+            for (const kind of ordered) {
+                if (kind === "A") {
+                    removeLocalPath(cachePath);
+                    const restore = await invokeRestoreMeasured(
+                        "stages-A",
+                        round,
+                        save.key,
+                        stageEnv,
+                        "fast"
+                    );
+                    runHelper(["stats-check", `restore-stages-A-r${round}`]);
+                    stages.push({
+                        round,
+                        kind,
+                        wallMs: restore.ms,
+                        cpuUserMs: restore.metrics?.cpuUserMs ?? null,
+                        cpuSystemMs: restore.metrics?.cpuSystemMs ?? null,
+                        treePeakRssBytes: restore.treePeakRssBytes,
+                        meta: restore.meta
+                    });
+                    console.log(`restore-stages A r${round}: ${restore.ms}ms`);
+                    continue;
+                }
+                if (kind === "B" || kind === "C") {
+                    const cpuBefore = process.cpuUsage();
+                    const measured = await measureDownloadDecompress(save.key, {
+                        decompress: kind === "C"
+                    });
+                    const cpu = process.cpuUsage(cpuBefore);
+                    stages.push({
+                        round,
+                        kind,
+                        ...measured,
+                        cpuUserMs: Math.round(cpu.user / 1000),
+                        cpuSystemMs: Math.round(cpu.system / 1000)
+                    });
+                    console.log(
+                        `restore-stages ${kind} r${round}: ${measured.totalMs}ms (lookup=${measured.lookupMs}, connect=${measured.connectMs}, stage=${measured.stageMs})`
+                    );
+                    continue;
+                }
+                if (kind === "D") {
+                    removeLocalPath(cachePath);
+                    const timed = await timedStage(async () => {
+                        const result = await extractLocalArchiveTo(archiveFile, workParent, [
+                            cachePath
+                        ]);
+                        return result;
+                    });
+                    runHelper(["stats-check", `restore-stages-D-r${round}`]);
+                    stages.push({
+                        round,
+                        kind,
+                        wallMs: timed.wallMs,
+                        cpuUserMs: timed.cpuUserMs,
+                        cpuSystemMs: timed.cpuSystemMs,
+                        files: timed.result.stats.files,
+                        directories: timed.result.stats.directories,
+                        symlinks: timed.result.stats.symlinks,
+                        hardlinks: timed.result.stats.hardlinks,
+                        entries: timed.result.stats.entries,
+                        archiveBytes: timed.result.archiveBytes
+                    });
+                    console.log(`restore-stages D r${round}: ${timed.wallMs}ms`);
+                    continue;
+                }
+                // E: local archive extraction to tmpfs/alternate location.
+                removeLocalPath(altRoot);
+                mkdirSync(altRoot, { recursive: true });
+                const altCache = path.join(altRoot, "cache");
+                const timed = await timedStage(async () =>
+                    extractLocalArchiveTo(archiveFile, altRoot, [altCache])
+                );
+                const altTree = analyzeTree(altCache);
+                const matches =
+                    altTree.files === expected.files &&
+                    altTree.dirs === expected.dirs &&
+                    altTree.symlinks === expected.symlinks &&
+                    altTree.bytes === expected.bytes;
+                if (!matches) {
+                    throw new Error(
+                        `restore-stages E tree mismatch: ${JSON.stringify({ altTree, expected })}`
+                    );
+                }
+                stages.push({
+                    round,
+                    kind,
+                    wallMs: timed.wallMs,
+                    cpuUserMs: timed.cpuUserMs,
+                    cpuSystemMs: timed.cpuSystemMs,
+                    files: timed.result.stats.files,
+                    directories: timed.result.stats.directories,
+                    symlinks: timed.result.stats.symlinks,
+                    hardlinks: timed.result.stats.hardlinks,
+                    entries: timed.result.stats.entries,
+                    archiveBytes: timed.result.archiveBytes,
+                    altRoot,
+                    altOnTmpfs,
+                    matchesExpected: matches
+                });
+                console.log(`restore-stages E r${round}: ${timed.wallMs}ms altTmpfs=${altOnTmpfs}`);
+                removeLocalPath(altRoot);
+            }
+        }
+    } finally {
+        rmSync(archiveFile, { force: true });
+        removeLocalPath(altRoot);
+        cacheInfoAndDelete(save.key);
+    }
+    return {
+        suite: "restore-stages",
+        tools,
+        save: {
+            label: save.label,
+            ms: save.ms,
+            archiveBytes: save.archiveBytes,
+            localArchiveBytes
+        },
+        altRoot,
+        altOnTmpfs,
+        stages
+    };
+}
+
 async function runOrderAction(): Promise<any> {
     const base = { FAST_CACHE_ADAPTIVE_COMPRESSION: "0" };
     const variants: VariantSpec[] = [
@@ -2969,6 +3289,7 @@ try {
     else if (suite === "pnpm-targets") payload = await runPnpmTargets();
     else if (suite === "restore-tuning") payload = await runRestoreTuning();
     else if (suite === "save-tuning") payload = await runSaveTuning();
+    else if (suite === "restore-stages") payload = await runRestoreStages();
     else if (suite === "ldm-memory") payload = await runLdmMemory();
     else throw new Error(`unknown DIAG_SUITE ${suite}`);
 } catch (error) {
