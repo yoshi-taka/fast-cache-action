@@ -23,6 +23,10 @@ on:
         description: "Concurrent condition jobs"
         required: false
         default: "4"
+      mac_runner_os:
+        description: "Optional macOS runner label override (e.g. macos-15)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -72,7 +76,7 @@ jobs:
       fail-fast: false
       max-parallel: ${{ fromJSON(inputs.max_parallel) }}
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ inputs.mac_runner_os != '' && matrix.platform == 'macos' && inputs.mac_runner_os || matrix.os }}
     timeout-minutes: 90
     permissions:
       contents: read
