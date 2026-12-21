@@ -461,6 +461,15 @@ export class TarExtractor {
         let target: string;
         if (path.sep === "/" && this.destination !== "/" && !NON_CANONICAL.test(entryName)) {
             target = `${this.destination}/${entryName}`;
+        } else if (
+            this.fastParent &&
+            path.sep === "\\" &&
+            !path.isAbsolute(entryName) &&
+            !entryName.includes("\\") &&
+            !NON_CANONICAL.test(entryName) &&
+            !/^[a-zA-Z]:/.test(entryName)
+        ) {
+            target = `${this.destination}\\${entryName.replace(/\//g, "\\")}`;
         } else {
             const normalized = isWindows() ? entryName.replace(/\//g, "\\") : entryName;
             target = path.isAbsolute(normalized)
