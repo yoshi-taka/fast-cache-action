@@ -61,7 +61,13 @@ export function createDecompressor(
             const options: PipelinedZstdOptions = {
                 chunkSize: 512 * 1024,
                 readableHighWaterMark: 512 * 1024,
-                writableHighWaterMark: 4 * 1024 * 1024
+                writableHighWaterMark: 4 * 1024 * 1024,
+                // Allow long-distance-matching frames up to window log 29
+                // (512 MiB). The decoder allocates only the frame's actual
+                // window; the default cap rejected --long=29 archives.
+                params: {
+                    [zlibConstants.ZSTD_d_windowLogMax]: 29
+                }
             };
             return createZstdDecompress(options);
         }

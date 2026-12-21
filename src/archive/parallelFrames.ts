@@ -14,13 +14,17 @@ import { ByteReader, readSkippable } from "./framedRestore";
 
 const DECODE_WORKER_CODE = `
 const { parentPort } = require("node:worker_threads");
-const { zstdDecompressSync } = require("node:zlib");
+const zlib = require("node:zlib");
+const { zstdDecompressSync } = zlib;
+const decodeOptions = {
+    params: { [zlib.constants.ZSTD_d_windowLogMax]: 29 }
+};
 parentPort.on("message", (message) => {
     try {
         const input = message.input instanceof Uint8Array
             ? message.input
             : new Uint8Array(message.input);
-        const decoded = zstdDecompressSync(input);
+        const decoded = zstdDecompressSync(input, decodeOptions);
         if (message.discard) {
             parentPort.postMessage({ id: message.id, bytes: decoded.byteLength });
             return;

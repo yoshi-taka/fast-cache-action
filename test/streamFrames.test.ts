@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { link, mkdir, symlink, utimes, writeFile } from "node:fs/promises";
 import * as path from "node:path";
@@ -115,6 +116,35 @@ test("stream frame selection supports fixed MiB, byte target and dynamic policy"
             fakePlan({ truncated: true, largeFileFraction: 0.01, observedBytes: 64 * 1024 * 1024 })
         )
     ).toBe(64 * 1024 * 1024);
+});
+
+test("long29 window frames decode with default decompressor and worker pool", async () => {
+    const zstd = Bun.which("zstd");
+    if (!zstd) return;
+    const input = Buffer.alloc(4 * 1024 * 1024);
+    for (let i = 0; i < input.length; i++) input[i] = (i * 31) & 255;
+    const proc = spawnSync(zstd, ["-q", "-3", "-T1", "--long=29"], {
+        input,
+        maxBuffer: 16 * 1024 * 1024
+    });
+    expect(proc.status).toBe(0);
+    const compressed = Buffer.from(proc.stdout);
+    const decompressor = createDecompressor("zstd")!;
+    const chunks: Buffer[] = [];
+    decompressor.on("data", (chunk: Buffer) => chunks.push(chunk));
+    await new Promise<void>((resolve, reject) => {
+        decompressor.on("end", resolve);
+        decompressor.on("error", reject);
+        decompressor.end(compressed);
+    });
+    expect(Buffer.concat(chunks).equals(input)).toBe(true);
+    const pool = new FrameDecoderPool(1);
+    try {
+        const decoded = await pool.decode(compressed, false);
+        expect(Buffer.from(decoded.output!).equals(input)).toBe(true);
+    } finally {
+        await pool.close();
+    }
 });
 
 test("parallel worker decode emits ordered decompressed frames into TarExtractor", async () => {
