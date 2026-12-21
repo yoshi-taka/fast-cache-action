@@ -59,7 +59,7 @@ function uploadChunkSize(explicit?: number): number {
 function uploadConcurrency(): number {
     const env = Number(process.env["CACHE_UPLOAD_CONCURRENCY"]);
     if (Number.isFinite(env) && env > 0) {
-        return Math.min(32, Math.floor(env));
+        return Math.min(64, Math.floor(env));
     }
     // Real-service sweep: four 8 MiB blocks were as fast as 32 x 6 on every
     // host and used roughly half the RSS.

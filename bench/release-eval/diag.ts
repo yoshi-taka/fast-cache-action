@@ -2652,11 +2652,6 @@ async function runSaveTuning(): Promise<any> {
         { label: "fast-l3", action: "fast", env: { ...base } },
         { label: "fast-l1", action: "fast", env: { ...base, FAST_CACHE_ZSTD_LEVEL: "1" } },
         {
-            label: "fast-long29-l1",
-            action: "fast",
-            env: { ...base, FAST_CACHE_ZSTD_LEVEL: "1", FAST_CACHE_ZSTD_LONG: "29" }
-        },
-        {
             label: "fast-c16",
             action: "fast",
             env: { ...base, CACHE_UPLOAD_CONCURRENCY: "16" }
@@ -2667,14 +2662,36 @@ async function runSaveTuning(): Promise<any> {
             env: { ...base, CACHE_UPLOAD_CONCURRENCY: "32" }
         },
         {
-            label: "fast-contig",
+            label: "fast-c64",
             action: "fast",
-            env: { ...base, FAST_CACHE_UPLOAD_CONTIGUOUS: "1" }
+            env: { ...base, CACHE_UPLOAD_CONCURRENCY: "64" }
         },
         {
-            label: "fast-block8",
+            label: "fast-c32-t2",
             action: "fast",
-            env: { ...base, FAST_CACHE_UPLOAD_BLOCK_SIZE: String(8 * 1024 * 1024) }
+            env: {
+                ...base,
+                CACHE_UPLOAD_CONCURRENCY: "32",
+                FAST_CACHE_ZSTD_THREADS: "2"
+            }
+        },
+        {
+            label: "fast-c32-t0",
+            action: "fast",
+            env: {
+                ...base,
+                CACHE_UPLOAD_CONCURRENCY: "32",
+                FAST_CACHE_ZSTD_THREADS: "0"
+            }
+        },
+        {
+            label: "fast-b8c16",
+            action: "fast",
+            env: {
+                ...base,
+                CACHE_UPLOAD_CONCURRENCY: "16",
+                FAST_CACHE_UPLOAD_BLOCK_SIZE: String(8 * 1024 * 1024)
+            }
         },
         {
             label: "fast-preall16",
