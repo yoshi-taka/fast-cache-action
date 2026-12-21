@@ -10,7 +10,7 @@ import * as metrics from "../metrics";
 import { createDecompressor, waitForDrain } from "./compression";
 import type { TarExtractor } from "./reader";
 
-class ByteReader {
+export class ByteReader {
     private buffer = Buffer.alloc(0);
     private readonly iterator: AsyncIterator<Uint8Array>;
 
@@ -54,6 +54,26 @@ class ByteReader {
         }
     }
 
+    /** Read exactly `length` bytes into one exact-sized Buffer (transfarable). */
+    async readExact(length: number): Promise<Buffer> {
+        const output = Buffer.allocUnsafe(length);
+        let filled = 0;
+        while (filled < length) {
+            if (this.buffer.byteLength === 0) {
+                const next = await this.iterator.next();
+                if (next.done) {
+                    throw new Error(`Framed archive ended ${length - filled} bytes early`);
+                }
+                this.buffer = Buffer.from(next.value);
+            }
+            const take = Math.min(length - filled, this.buffer.byteLength);
+            this.buffer.copy(output, filled, 0, take);
+            this.buffer = this.buffer.subarray(take);
+            filled += take;
+        }
+        return output;
+    }
+
     /** Consume the rest of the source so an HTTP body or file stream closes. */
     async drain(): Promise<void> {
         this.buffer = Buffer.alloc(0);
@@ -63,7 +83,7 @@ class ByteReader {
     }
 }
 
-async function readSkippable(reader: ByteReader): Promise<{ t?: string; n?: number }> {
+export async function readSkippable(reader: ByteReader): Promise<{ t?: string; n?: number }> {
     const head = await reader.read(8);
     const magic = head.readUInt32LE(0);
     if (magic < 0x184d2a50 || magic > 0x184d2a5f) {

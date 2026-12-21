@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import {
     appendFileSync,
     closeSync,
+    createReadStream,
     existsSync,
     lstatSync,
     mkdirSync,
@@ -17,13 +18,20 @@ import {
     renameSync,
     rmSync,
     statSync,
-    writeFileSync
+    writeFileSync,
+    writeSync
 } from "node:fs";
 import * as path from "node:path";
+import { zstdCompressSync } from "node:zlib";
 
-import { AzureBlockSink } from "../../src/cache/http";
-import { createCacheEntryV2, finalizeCacheEntryV2 } from "../../src/cache/v2";
+import { AzureBlockSink, openDownload } from "../../src/cache/http";
+import { downloadConcurrency, isAzureBlobUrl, openRanges } from "../../src/cache/ranges";
+import { createCacheEntryV2, finalizeCacheEntryV2, v2Client } from "../../src/cache/v2";
 import { CompressionMethod } from "../../src/constants";
+import { createDecompressor, waitForDrain } from "../../src/archive/compression";
+import { FrameDecoderPool, feedFramedStreamParallel } from "../../src/archive/parallelFrames";
+import { TarExtractor } from "../../src/archive/reader";
+import { allowedRootsForPatterns, workspacePath } from "../../src/archive/paths";
 
 type Variant = "fast" | "upstream";
 interface VariantSpec {
@@ -739,6 +747,257 @@ async function runFrames(): Promise<any> {
     };
 }
 
+function writeAll(fd: number, data: Uint8Array): void {
+    let offset = 0;
+    while (offset < data.byteLength) {
+        const written = writeSync(fd, data, offset, data.byteLength - offset);
+        if (written <= 0) throw new Error("short write while downloading archive");
+        offset += written;
+    }
+}
+
+async function downloadArchiveToFile(key: string, outputPath: string): Promise<number> {
+    const entry = await v2Client.getCacheEntry(
+        key,
+        [],
+        [cachePath],
+        CompressionMethod.ZstdWithoutLong,
+        false
+    );
+    if (!entry) throw new Error(`archive lookup missed key ${key}`);
+    const idleTimeoutMs = 30000;
+    const concurrency = downloadConcurrency();
+    const parallel = concurrency > 1 && isAzureBlobUrl(entry.archiveLocation);
+    const stream = parallel
+        ? await openRanges(entry.archiveLocation, { concurrency, idleTimeoutMs })
+        : await openDownload(entry.archiveLocation, { idleTimeoutMs });
+    const fd = openSync(outputPath, "w");
+    let bytes = 0;
+    try {
+        if (stream.first.byteLength > 0) {
+            writeAll(fd, stream.first);
+            bytes += stream.first.byteLength;
+        }
+        for await (const chunk of stream.rest) {
+            writeAll(fd, chunk);
+            bytes += chunk.byteLength;
+        }
+    } finally {
+        closeSync(fd);
+    }
+    if (stream.contentLength !== undefined && bytes !== stream.contentLength) {
+        throw new Error(`archive download size mismatch: expected ${stream.contentLength}, got ${bytes}`);
+    }
+    return bytes;
+}
+
+async function* fileChunks(file: string): AsyncGenerator<Uint8Array> {
+    const stream = createReadStream(file, { highWaterMark: 512 * 1024 });
+    for await (const chunk of stream) {
+        yield chunk as Buffer;
+    }
+}
+
+function makePdecompressExtractor(archiveBytes: number): TarExtractor {
+    const workspaceDir = workspacePath();
+    const extractor = new TarExtractor({
+        destination: workspaceDir,
+        allowedRoots: allowedRootsForPatterns([cachePath], workspaceDir),
+        concurrency: parseInt(process.env["FAST_CACHE_EXTRACT_CONCURRENCY"] ?? "64", 10),
+        maxBufferedBytes: parseInt(
+            process.env["FAST_CACHE_MAX_BUFFERED_BYTES"] ?? String(128 * 1024 * 1024),
+            10
+        ),
+        fastTar: true,
+        onWarning: message => console.error(`pdecompress extract warning: ${message}`)
+    });
+    extractor.setArchiveBytes(archiveBytes);
+    return extractor;
+}
+
+async function runSingleStreamDecode(
+    archivePath: string,
+    extractor?: TarExtractor
+): Promise<{ ms: number; decompressedBytes: number }> {
+    const started = performance.now();
+    const decompressor = createDecompressor("zstd");
+    if (!decompressor) throw new Error("zstd decompressor unavailable");
+    let decompressedBytes = 0;
+    const consumer = (async () => {
+        for await (const chunk of decompressor) {
+            const buffer = chunk as Uint8Array;
+            decompressedBytes += buffer.byteLength;
+            if (extractor) await extractor.write(buffer);
+        }
+    })();
+    consumer.catch(error => decompressor.destroy(error as Error));
+    try {
+        for await (const chunk of fileChunks(archivePath)) {
+            if (!decompressor.write(chunk)) await waitForDrain(decompressor);
+        }
+        decompressor.end();
+        await consumer;
+    } catch (error) {
+        decompressor.destroy(error as Error);
+        await consumer.catch(() => undefined);
+        throw error;
+    }
+    if (extractor) await extractor.finish();
+    return { ms: Math.round(performance.now() - started), decompressedBytes };
+}
+
+async function runParallelFrames(
+    archivePath: string,
+    pool: FrameDecoderPool,
+    discard: boolean,
+    extractor?: TarExtractor
+): Promise<{ ms: number; frames: number; decompressedBytes: number }> {
+    const started = performance.now();
+    const result = await feedFramedStreamParallel(
+        new Uint8Array(0),
+        fileChunks(archivePath),
+        discard ? undefined : extractor,
+        pool,
+        { discard }
+    );
+    if (!discard && extractor) await extractor.finish();
+    return {
+        ms: Math.round(performance.now() - started),
+        frames: result.frames,
+        decompressedBytes: result.decompressedBytes
+    };
+}
+
+/**
+ * Parallel decompression-only study:
+ *  - create single, 16/32/64 MiB framed archives with the existing save path
+ *    once per condition, download each to a local temp file, delete the cache
+ *    entry;
+ *  - A: current single decompressor + existing TarExtractor writer;
+ *  - B: worker-pool parallel frame decode with null sink (discard in worker);
+ *  - C: worker-pool parallel frame decode with ordered output into the
+ *    existing TarExtractor writer;
+ * concurrency 1/2/4/8 across frame sizes 16/32/64 (plus A on single).
+ */
+async function runPdecompress(): Promise<any> {
+    runHelper(["warm"]);
+    const tools = probeTools();
+    const archiveFiles = new Map<string, string>();
+    const archives: any[] = [];
+    const results: any[] = [];
+    try {
+        for (const label of ["single", "16", "32", "64"]) {
+            const spec: VariantSpec = {
+                label: `pdec-${label}`,
+                action: "fast",
+                env: { FAST_CACHE_STREAM_FRAME_MIB: label === "single" ? "0" : label }
+            };
+            const save = invokeSave(spec, 0, true);
+            const visible = waitForCacheVisible(save.key);
+            const file = path.join(diagTmp, `pdec-${label}.bin`);
+            const fileBytes = await downloadArchiveToFile(save.key, file);
+            cacheInfoAndDelete(save.key);
+            archiveFiles.set(label, file);
+            const meta = save.uploadMeta?.meta ?? {};
+            archives.push({
+                label,
+                fileBytes,
+                saveMs: save.ms,
+                cacheSizeBytes: visible.size_in_bytes ?? null,
+                frames: meta.streamFrames ?? null,
+                targetBytes: meta.streamFrameTargetBytes ?? null
+            });
+            console.log(
+                `pdec archive ${label}: file=${fileBytes} bytes frames=${meta.streamFrames ?? "single"} target=${meta.streamFrameTargetBytes ?? "-"}`
+            );
+        }
+        // The warmed source is no longer needed; extraction targets cachePath.
+        removeLocalPath(cachePath);
+
+        // A: single decompressor on each archive.
+        for (let round = 1; round <= rounds; round++) {
+            const ordered = round % 2 === 1 ? archives : [...archives].reverse();
+            for (const archive of ordered) {
+                removeLocalPath(cachePath);
+                const extractor = makePdecompressExtractor(archive.fileBytes);
+                const measured = await runSingleStreamDecode(archiveFiles.get(archive.label)!, extractor);
+                runHelper(["stats-check", `pdec-A-${archive.label}-r${round}`]);
+                results.push({
+                    archive: archive.label,
+                    mode: "A",
+                    concurrency: null,
+                    round,
+                    ...measured,
+                    statsOk: true
+                });
+                console.log(
+                    `pdec A ${archive.label} r${round}: ${measured.ms}ms bytes=${measured.decompressedBytes}`
+                );
+            }
+        }
+        removeLocalPath(cachePath);
+
+        const framed = archives.filter(archive => archive.label !== "single");
+        for (const concurrency of [1, 2, 4, 8]) {
+            const pool = new FrameDecoderPool(concurrency);
+            try {
+                const warm = zstdCompressSync(Buffer.from("pdec-warmup-payload"));
+                await Promise.all(
+                    Array.from({ length: concurrency }, () => pool.decode(Buffer.from(warm), true))
+                );
+                for (let round = 1; round <= rounds; round++) {
+                    const ordered = round % 2 === 1 ? framed : [...framed].reverse();
+                    for (const archive of ordered) {
+                        const file = archiveFiles.get(archive.label)!;
+                        const modeOrder = round % 2 === 1 ? ["B", "C"] : ["C", "B"];
+                        for (const mode of modeOrder) {
+                            if (mode === "B") {
+                                const measured = await runParallelFrames(file, pool, true);
+                                results.push({
+                                    archive: archive.label,
+                                    mode: "B",
+                                    concurrency,
+                                    round,
+                                    ...measured
+                                });
+                                console.log(
+                                    `pdec B ${archive.label} c${concurrency} r${round}: ${measured.ms}ms frames=${measured.frames}`
+                                );
+                            } else {
+                                removeLocalPath(cachePath);
+                                const extractor = makePdecompressExtractor(archive.fileBytes);
+                                const measured = await runParallelFrames(file, pool, false, extractor);
+                                runHelper([
+                                    "stats-check",
+                                    `pdec-C-${archive.label}-c${concurrency}-r${round}`
+                                ]);
+                                results.push({
+                                    archive: archive.label,
+                                    mode: "C",
+                                    concurrency,
+                                    round,
+                                    ...measured,
+                                    statsOk: true
+                                });
+                                console.log(
+                                    `pdec C ${archive.label} c${concurrency} r${round}: ${measured.ms}ms frames=${measured.frames}`
+                                );
+                                removeLocalPath(cachePath);
+                            }
+                        }
+                    }
+                }
+            } finally {
+                await pool.close();
+            }
+        }
+    } finally {
+        removeLocalPath(cachePath);
+        for (const file of archiveFiles.values()) rmSync(file, { force: true });
+    }
+    return { suite: "pdecompress", tools, archives, results };
+}
+
 let failure: string | undefined;
 let payload: any;
 try {
@@ -746,6 +1005,7 @@ try {
     else if (suite === "pnpm") payload = await runPnpm();
     else if (suite === "hardlink") payload = await runHardlink();
     else if (suite === "frames") payload = await runFrames();
+    else if (suite === "pdecompress") payload = await runPdecompress();
     else throw new Error(`unknown DIAG_SUITE ${suite}`);
 } catch (error) {
     failure = String((error as Error)?.stack || error);

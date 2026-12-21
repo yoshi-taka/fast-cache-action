@@ -5,7 +5,7 @@ import * as path from "node:path";
 
 import { CompressionMethod } from "../src/constants";
 import { createDecompressor, detectArchiveFormat } from "../src/archive/compression";
-import { isSkippableMagic } from "../src/archive/framed";
+import { encodeSkippableJson, isSkippableMagic } from "../src/archive/framed";
 import { feedFramedStream } from "../src/archive/framedRestore";
 import { TarExtractor } from "../src/archive/reader";
 import {
@@ -13,6 +13,7 @@ import {
     selectStreamFrameBytes,
     streamFrameConcurrency
 } from "../src/archive/streamFrames";
+import { FrameDecoderPool, feedFramedStreamParallel } from "../src/archive/parallelFrames";
 import { createArchiveStream } from "../src/archive/writer";
 import { cleanup, tempDir, treeManifest } from "./helpers";
 
@@ -114,6 +115,78 @@ test("stream frame selection supports fixed MiB, byte target and dynamic policy"
             fakePlan({ truncated: true, largeFileFraction: 0.01, observedBytes: 64 * 1024 * 1024 })
         )
     ).toBe(64 * 1024 * 1024);
+});
+
+test("parallel worker decode emits ordered decompressed frames into TarExtractor", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const tree = await makeFrameTree(workspace);
+    const options = { workspace, roots: [tree] };
+    const archiveParts: Buffer[] = [];
+    for await (const chunk of createStreamFramedArchive(
+        createArchiveStream(options, null),
+        CompressionMethod.ZstdWithoutLong,
+        96 * 1024,
+        2
+    )) {
+        archiveParts.push(Buffer.from(chunk));
+    }
+    const archive = Buffer.concat(archiveParts);
+    const expectedRawBytes = (await decompressArchive(archive)).byteLength;
+    const out = path.join(workspace, "parallel-out");
+    await mkdir(out);
+    const pool = new FrameDecoderPool(3);
+    try {
+        const extractor = new TarExtractor({ destination: out, fastTar: true });
+        const result = await feedFramedStreamParallel(
+            archive,
+            (async function* () {})(),
+            extractor,
+            pool
+        );
+        await extractor.finish();
+        expect(result.frames).toBeGreaterThan(1);
+        expect(result.decompressedBytes).toBe(expectedRawBytes);
+        expect(await treeManifest(path.join(out, "tree"))).toEqual(await treeManifest(tree));
+    } finally {
+        await pool.close();
+    }
+    const discardPool = new FrameDecoderPool(2);
+    try {
+        const result = await feedFramedStreamParallel(
+            archive,
+            (async function* () {})(),
+            undefined,
+            discardPool,
+            { discard: true }
+        );
+        expect(result.decompressedBytes).toBe(expectedRawBytes);
+        expect(result.frames).toBeGreaterThan(1);
+    } finally {
+        await discardPool.close();
+    }
+});
+
+test("parallel frame decode rejects a corrupt frame without hanging", async () => {
+    const archive = Buffer.concat([
+        encodeSkippableJson({ t: "FCA", v: 1 }),
+        encodeSkippableJson({ t: "f", k: "chunk", n: 5 }),
+        Buffer.from("xxxxx"),
+        encodeSkippableJson({ t: "end" })
+    ]);
+    const pool = new FrameDecoderPool(2);
+    try {
+        await expect(
+            feedFramedStreamParallel(
+                archive,
+                (async function* () {})(),
+                { write() {} },
+                pool
+            )
+        ).rejects.toThrow();
+    } finally {
+        await pool.close();
+    }
 });
 
 test("stream frame concurrency defaults to a bounded CPU count and honors override", () => {
