@@ -51,13 +51,18 @@ for (const r of results) {
     if (!prev || String(r.finishedAt) > String(prev.finishedAt)) byId.set(id, r);
 }
 const rows = [...byId.values()].sort((a, b) => `${a.ecosystem}-${a.platform}`.localeCompare(`${b.ecosystem}-${b.platform}`));
-const variants = (rows[0]?.variants ?? []).map((v: any) => v.label);
+const variants: string[] = [];
+for (const r of rows) {
+    for (const v of r.variants ?? []) {
+        if (!variants.includes(v.label)) variants.push(v.label);
+    }
+}
 const lines: string[] = [];
 lines.push("# Restore tuning study (identity skip and small-file paths)");
 lines.push("");
 lines.push(`Conditions: ${rows.length}; one saved archive per condition, repeated restores with variant env.`);
 lines.push("");
-lines.push("| Variant | Condition | Samples | Restore ms | Delta vs baseline fresh | Identical skipped | RSS MiB |");
+lines.push("| Variant | Condition | Samples | Restore ms | Delta vs baseline | Identical skipped | RSS MiB |");
 lines.push("|---|---|---:|---:|---:|---:|---:|");
 function group(label: string, condition: string) {
     const items: any[] = [];
@@ -68,18 +73,25 @@ function group(label: string, condition: string) {
     }
     return items;
 }
-const baseFresh = median(group("baseline", "fresh").map((x: any) => x.ms));
-const baseWarm = median(group("baseline", "warm").map((x: any) => x.ms));
 for (const label of variants) {
     for (const condition of ["fresh", "warm"]) {
-        const items = group(label, condition);
+        const items: any[] = [];
+        const deltas: number[] = [];
+        for (const r of rows) {
+            for (const x of (r.restores ?? []).filter((y: any) => y.variant === label && y.condition === condition)) {
+                items.push(x);
+                const base = (r.restores ?? []).find(
+                    (y: any) => y.variant === "baseline" && y.condition === condition && y.round === x.round
+                );
+                if (base && base.ms > 0) deltas.push(((x.ms - base.ms) / base.ms) * 100);
+            }
+        }
         if (!items.length) continue;
         const value = median(items.map((x: any) => x.ms));
-        const base = condition === "fresh" ? baseFresh : baseWarm;
         const skipped = median(items.map((x: any) => Number(x.meta?.identicalSkipped ?? 0)));
         const rss = median(items.map((x: any) => x.treePeakRssBytes ?? x.metrics?.peakRssBytes).filter(Number.isFinite));
         lines.push(
-            `| ${label} | ${condition} | ${items.length} | ${ms(value)} | ${pct(((value - base) / base) * 100)} | ${skipped} | ${(rss / 1048576).toFixed(1)} |`
+            `| ${label} | ${condition} | ${items.length} | ${ms(value)} | ${pct(median(deltas))} | ${skipped} | ${(rss / 1048576).toFixed(1)} |`
         );
     }
 }

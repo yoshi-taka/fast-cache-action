@@ -313,7 +313,8 @@ gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
 ```
 
 Artifacts are `diag-pnpmtarget-*`; summarize with
-`bench/release-eval/pnpm-targets-report.ts`.
+`bench/release-eval/pnpm-targets-report.ts`; results in
+[`bench/v0.3-pnpm-targets.md`](../v0.3-pnpm-targets.md).
 
 ## Restore tuning (identity skip and small-file path options)
 
@@ -332,7 +333,10 @@ gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
 ```
 
 Artifacts are `diag-resttune-*`; summarize with
-`bench/release-eval/restore-tuning-report.ts`.
+`bench/release-eval/restore-tuning-report.ts`; results in
+[`bench/v0.3-restore-tuning.md`](../v0.3-restore-tuning.md). CI-OS
+ext4/rustfs full-cycle integration is summarized in
+[`bench/v0.3-cios.md`](../v0.3-cios.md).
 
 ## Single-pass ordered writer (low-cost placement candidates)
 

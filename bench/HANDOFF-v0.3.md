@@ -13,14 +13,17 @@
   runs `50744016670`/`50746426220`, tar placement study run `50755907920`,
   pnpm store structure run `50761332866`, single-pass ordered writer run
   `50763029956`, LDM memory sweep run `50763716493`, pnpm macOS
-  order-action run `50765523819`, and three-way 36-condition runs
-  `50763668280` + `50770650485`; the last two mac queue-canceled conditions
-  were completed in the second run). The v0.3 fixes and measurements are on
-  this branch, **not yet merged to main**.
-- Branch validation: `bun check --no-script`, `bun test` (204 pass / 2 skip),
+  order-action run `50765523819`, three-way 36-condition runs
+  `50763668280` + `50770650485` (last two mac conditions in the second run),
+  pnpm-targets run `50800848077`, restore-tuning run `50802043290`,
+  floor+cios run `50806023924`, and floor mac rerun `50811217863`). The v0.3
+  fixes and measurements are on this branch, **not yet merged to main**.
+- Branch validation: `bun check --no-script`, `bun test` (206 pass / 2 skip),
   `bun run build` and `verify:release` pass; tracked `dist/` includes the
   experimental code, opt-in parallel restore (`FAST_CACHE_PARALLEL_DECOMPRESS`),
   env-gated research ordered writer (`FAST_CACHE_PLACEMENT`, default off),
+  restore research opt-ins (`FAST_CACHE_SKIP_IDENTICAL`,
+  `FAST_CACHE_CLONE_HARDLINKS`, `FAST_CACHE_FAST_PARENT`, all default off),
   and decoder window-log-29 support.
 - Local disk is nearly full. Do not add local clones or large local builds;
   run measurements on GitHub-hosted runners and clean cache entries/temp
@@ -237,6 +240,23 @@
     - Runs `50763668280` (34 conditions; 2 macOS jobs canceled in runner queue)
       + `50770650485` (c + playwright macOS) = 36 conditions ×2 rounds ×3
       arms. Results in `bench/v0.3-3way-36.md`.
+16. **pnpm cache-target A/B/C/D + restore tuning + CI-OS (follow-up)**
+    - `eval.sh` supports `PNPM_PACKAGE_IMPORT_METHOD` (passed as
+      `--package-import-method` during warm and post-restore measure).
+      `pnpm-targets` suite prepares A full store, B clone-cache removed,
+      C import hardlink/copy, D exact-content hardlink dedup (plus D-clone via
+      `FAST_CACHE_CLONE_HARDLINKS=1` APFS clone restore), runs action Save,
+      reset, Restore, stats-check, offline install+build and test.
+    - `src/archive/reader.ts`: opt-in `FAST_CACHE_SKIP_IDENTICAL=1`
+      (size/mtime/mode existing-file skip), `FAST_CACHE_CLONE_HARDLINKS=1`
+      (hardlinks restored via `copyFile` `COPYFILE_FICLONE`), and
+      `FAST_CACHE_FAST_PARENT=1` (cheaper parent path + canonical Windows/
+      absolute-root shortcuts), all default off. `test/restore-opt.test.ts`
+      covers skip/clone/fast-parent preservation.
+    - `restore-tuning` suite repeats action restores with baseline/fast-parent/
+      sync-limit/workers/skip-identical fresh vs warm destinations. Reports:
+      `bench/v0.3-pnpm-targets.md`, `bench/v0.3-restore-tuning.md`,
+      `bench/v0.3-cios.md`, refreshed floor doc.
 
 ## Latest measurements
 
@@ -385,6 +405,45 @@
   Windows Save already exceeds 50% (−57.0%), but Restore lags by 5.3 pts there
   and 15.3 pts median overall; macOS/c/Playwright/Python Save still need
   16–21 pts.
+- **P0 pnpm cache-target A/B/C/D (`bench/v0.3-pnpm-targets.md`, run
+  `50800848077`, pnpm-macos, 2 rounds, restore+install+build+test):** A
+  full store 62,500 files / 1308 MiB → archive 361.9 MiB, Restore 14.6 s,
+  install+build 8.6 s, Total 23.2 s. B remove clone-cache → 655 MiB / 193.5
+  MiB, Restore 7.87 s (−46%), install+build 14.5 s (+68%), Total **22.4 s
+  (−3.5%)**. C import hardlink/copy → archive 193.4 MiB, Restore 9.4–9.8 s,
+  install+build 17.3–18.3 s, Total **28.1/26.7 s (+21/+15% worse)**. D exact
+  dedup hardlink → archive 175.7 MiB (−51.5%), Restore 18.3 s (31k hardlink
+  entries), install+build 11.0 s, Total **29.3 s (+26%)**, plus 16–20 s hash
+  + 18–21 s link preprocessing per round; D-clone (APFS) Restore 15.7 s,
+  Total 27.8 s (+20%). All stats/build/test pass. Conclusion: excluding
+  clone-cache speeds restore/transfer but pnpm install regenerates it and
+  loses the gain; C/D regress end-to-end; keep A and make any B/C/D explicit
+  pnpm-specific opt-in, never implicit exclusion.
+- **P0 restore tuning / identity skip (`bench/v0.3-restore-tuning.md`, runs
+  `50802043290` + `50817007054`, 9 conditions npm/pnpm/python ×
+  linux-x64/macos/windows, 2 rounds, warm-destination vs fresh):** matched
+  median deltas vs baseline fresh: fast-parent +0.7%, sync-limit 1 MiB −1.2%
+  (noise), workers0 +2.2%, workers2 +3.6% — defaults already best.
+  `FAST_CACHE_NATIVE_WRITE=1` on pnpm-macos was 15.8 s vs 10.6 s baseline
+  (+51.5% slower, 2 samples on macos-15) — leave off. `FAST_CACHE_SKIP_IDENTICAL=1`
+  on fresh destination +3.9% (extra lstat, 0 skipped); on warm identical
+  destination −11.7% pooled matched delta and large for file-heavy stores:
+  pnpm-macos 16.7→7.0 s (−58%; earlier macos run 11.6→3.25 s = −72%),
+  pnpm-windows 6.32→1.38 s (−78%), pnpm-linux 2.18→1.71 s (−22%),
+  npm-windows −16%; flat/noisy for small download-bound caches. All
+  stats-check pass; check is metadata-only (size/mtime/mode), so opt-in only,
+  no fresh-VM benefit. Small-file path/worker/native-writer knobs do not close
+  the remaining 23.4% Restore gap; next gain must come from work elimination
+  in transfer/decompress/extract (or native C/native addon outside JS).
+- **P2 CI-OS integration (`bench/v0.3-cios.md`, run `50806023924`,
+  branch `a762605` vs actions/cache v6.1.0, 2 rounds, ext4 vs rustfs):**
+  full cycle (save + restore + offline install/build + test) fast wins
+  upstream on pnpm ext4 −26.4% / rustfs −19.6%, Rust ext4 −43.5% / rustfs
+  −42.2%, Python rustfs −24.2% (Python ext4 noisy −6.8% with one 994 ms
+  restore outlier; round2 −28.5%). Restore+install/build fast wins pnpm
+  −17.9%/−12.1%, Rust −33.6%/−29.7%, Python rustfs −11.1%. RustFS adds ~1 s
+  pnpm install/build and ~0.1–0.2 s Rust versus ext4; fallback false and
+  both filesystems confirmed. Fast remains faster than upstream on both.
 - **Hardlink restore (6 VMs × 2 rounds, balanced ABBA/BAAB):** fast restore
   median 2.47 s vs upstream 3.06 s; 11/12 wins; paired median −18.1%,
   mean −19.8%; restore+build 10/12 wins. ABBA 6/6 wins (−18.1% median),
@@ -399,18 +458,21 @@
   confirmed `rustfs`; `fallback: false`, `module-source=prebuilt`.
   The old CIOS result `host.json` still says ext4 because the host-dir fix
   was committed after that run; a fresh run will record `rustfs`.
-- **P2 floor analysis:** `bench/v0.3-floor-analysis.md` — from v0.2.0
-  baseline, 18/36 end-to-end conditions are already blocked by the
-  install/build work floor alone. Full 36-condition physical floors measured
-  in run `50664045065` (`bench/v0.3-floor-measurements.md`): save floor is
-  at/below target in 19/36 (12/36 already hit in v0.2), restore floor in
-  25/36, total floor in only 6/36; work floor alone exceeds total target in
-  18/36. Upload+metadata exceeds save target in 14/36; local archive alone in
-  3/36 (`pnpm-linux-x64`, `playwright-linux-x64`, `rust-windows`). Download
-  alone exceeds restore target in 9/36; local extract alone in 1/36
-  (`ruby-macos`); heaviest local extract is `pnpm-macos` 7.88s (target 7.92s)
-  and `pnpm-windows` 5.92s (target 6.48s). Network floors vary between two
-  rounds, so recheck close cases with more VMs.
+- **P2 floor refresh (`bench/v0.3-floor-measurements.md`, runs `50806023924`
+  + `50817007054` + `50811217863`):** full 36-condition physical floors
+  refreshed on the current branch against the three-way v0.2 baseline
+  (2 rounds; 35-condition run concurrent with CI-OS jobs, pnpm-macos rerun on
+  macos-15 after queue cancellation). Save floor ≤ target 17/36 (earlier
+  50664045065: 19/36), Restore 22/36 (was 25/36), Restore+install/build 8/36
+  (was 6/36); median additional reduction still needed vs v0.2 fast: Save
+  29.8% (was 30.6%), Restore 29.7% (was 26.5%), restore+work 43.5% (was
+  42.9%). Upload floor exceeds Save target 17/36; download floor exceeds
+  Restore target 13/36; local extract 3/36; local archive 3/36. Component
+  medians: localArchive 787 ms, uploadOnly 1,368 ms, downloadOnly 901 ms,
+  localExtract 747 ms, work floor 4.77 s. pnpm-macos floor: archive 7.72 s,
+  upload 6.24 s, download 6.65 s, local extract 9.34 s, work 7.04 s, total
+  floor 16.6 s vs target 12.6 s. Network/IO floors are noisy between runs;
+  recheck close cases with isolated VMs before treating any count as exact.
 - **Stream frames (run `50713321705`, `bench/v0.3-stream-frames.md`):**
   generalized byte-stream framing works on all 36 conditions (all restores
   verified) but the current implementation loses on save: median paired
@@ -433,11 +495,20 @@
      up to −31%; it fails both the 50%-median and ≤5%-loss targets. The local
      C gain (17–27% median) is real but action/network overhead, worker
      startup and whole-frame ordered output dominate ~2s restores.
+   - Follow-up restore research (`bench/v0.3-restore-tuning.md`, `50802043290`):
+     identity skip (`FAST_CACHE_SKIP_IDENTICAL=1`) adds +8.7% on a fresh/empty
+     VM (extra lstat, zero skipped) and only helps warm/repeated restores
+     (pooled −12.1%; pnpm-macos 11.6→3.25 s −72%, pnpm-windows −78%,
+     pnpm-linux −22%; small download-bound caches flat/noisy). Small-file
+     knobs are exhausted: fast-parent +3.7%, sync-limit 1 MiB +12.9%,
+     workers0 +4.2%, workers2 +5.8% vs default; current defaults are best.
    - Next: Windows Save already passes 50% (−57.0%); median Restore still
      needs 15.3 points (even with current candidate, v0.2.0 baseline −33.4%),
      and Restore+install/build needs 34.9 points because shared install/build
-     noise dominates P95 (+1.3%). Focus on restore path/network/action/decode
-     overhead and P95/loss control, not only compression ratio.
+     noise dominates P95 (+1.3%). Focus on fresh-VM work elimination:
+     native syscall-batched small-file writing (Node path), faster
+     decompress/extract overlap, and removing transfer bytes without
+     regressing install (see pnpm targets), plus P95/loss control.
 2. **P0 pnpm macOS clone-cache dedup / low-cost ordering decision**
    - Root cause identified (`bench/v0.3-pnpm-structure.md`, `50761332866`):
      pnpm 12.29.0 macOS creates `v11/dir-clone-cache` duplicating every
@@ -446,16 +517,20 @@
      165.5 MiB (11.6%) vs 361.9 MiB L3 (−54.3%) but Save +36.6%, Restore
      −16.4%, RSS +266/+307 MiB (`bench/v0.3-order-action.md`, run
      `50765523819`).
-   - Next: detect/deduplicate clone-cache/duplicate content or exclude
-     `dir-clone-cache` safely (validation/symlink semantics), then measure
-     Save/Restore/memory on pnpm macOS. Do not adopt long28+global ordering
-     for this outlier; `large1` only recovers 45.3% at lower cost. For general
-     ordering, move emission into the native C encoder before claiming
-     native-walker speed; current metadata-index JS pass adds +69–88% gen on
-     Linux and ~2x on pnpm macOS. `dir`/`window128` are rejected (neutral).
-     Placement is still not a general 25–30% lever (23 other conditions
-     0.4–7.9% at L3; Playwright independent frames still 12.6–20.6% larger
-     than long29).
+   - Tested A–D with restore+install (`bench/v0.3-pnpm-targets.md`, run
+     `50800848077`): A full store total 23.2 s; B exclude clone-cache halves
+     archive (193.5 MiB) and cuts Restore 14.6→7.87 s but install rebuilds
+     the clone cache (8.6→14.5 s), total 22.4 s (−3.5%) with worse install;
+     C pnpm import hardlink/copy total 28.1/26.7 s (+21/+15%); D exact dedup
+     hardlink total 29.3 s (+26%) plus 34–41 s preprocessing; D-clone APFS
+     total 27.8 s (+20%). Keep A; any B/C/D must be explicit opt-in or pnpm
+     recommendation, never silent exclusion. Do not adopt long28+global
+     ordering for this outlier; `large1` only recovers 45.3% at lower cost.
+     For general ordering, move emission into the native C encoder before
+     claiming native-walker speed; current metadata-index JS pass adds
+     +69–88% gen on Linux and ~2x on pnpm macOS. `dir`/`window128` rejected.
+     Placement is not a general 25–30% lever (23 other conditions 0.4–7.9%
+     at L3; Playwright independent frames still 12.6–20.6% larger).
 3. **P1 LDM/adaptive policy**
    - LDM memory sweep (`bench/v0.3-ldm-memory.md`, run `50763716493`):
      Go → long24–long26 (16–64 MiB; long26 gets 98% of long29 saving with
@@ -475,10 +550,14 @@
    improvements for `pnpm-macos`/`pnpm-windows` (floor local extract
    7.88s/5.92s), macOS Ruby (2.21s), macOS/Windows Java/Ruby/Go; Linux x64
    pnpm/Playwright local archive; Windows Rust walker/encoder/read path.
-5. **CI-OS full-job evaluation and order separation**: reverse kfs-first vs
-   ext4-first VMs; confirm `host.json` records `rustfs`; measure whole job
-   (`mount → restore → install → build → test → save → unmount`) with memory/
-   backing I/O.
+5. **CI-OS full-job evaluation and order separation**: updated integration
+   run (`bench/v0.3-cios.md`, `50806023924`, branch `a762605`) confirms
+   `host.json` records ext4/rustfs and fast beats upstream on full
+   save+restore+install/build loop for pnpm/Rust on both FS and Python
+   rustfs; rustfs adds ~1 s pnpm build / ~0.1–0.2 s Rust vs ext4. Remaining:
+   reverse kfs-first vs ext4-first VMs; whole job including mount/test/save
+   with memory/backing I/O and investigate Rust fast archive size on rustfs
+   (146.6 vs upstream129.2 MiB).
 6. **Adoption gate before merge** (user criteria): Save and Restore paired
    median >=50% shorter, per-condition loss rate <=5%, all 36 conditions
    compatibility/validity, smaller archive size, P95 improvement, bounded
@@ -574,6 +653,22 @@ gh workflow run release-perf.yml --ref research/v0.3-performance \
   -f platforms=linux-x64,linux-arm64,macos,windows \
   -f rounds=2 -f max_parallel=5
 
+# pnpm cache-target A/B/C/D comparison and restore tuning
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=pnpm-targets -f comp_ecosystems=pnpm -f comp_platforms=macos \
+  -f comp_rounds=2 -f comp_max_parallel=1
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=restore-tuning -f comp_ecosystems=pnpm,npm,python \
+  -f comp_platforms=linux-x64,macos,windows \
+  -f comp_rounds=2 -f comp_max_parallel=4
+
+# Floor refresh + CI-OS integration
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=floor,cios -f fast_source=branch \
+  -f floor_ecosystems=go,npm,pnpm,rust,python,java,ruby,c,playwright \
+  -f floor_platforms=linux-x64,linux-arm64,macos,windows \
+  -f floor_rounds=2 -f floor_max_parallel=6
+
 # Release v0.2.0 evaluation (main workflow)
 gh workflow run release-perf.yml --ref main \
   -f ecosystems=go,npm,pnpm,rust,python,java,ruby,c,playwright \
@@ -589,4 +684,5 @@ Key docs: `bench/v0.3-perf-investigation.md`,
 `bench/v0.3-placement-study.md`, `bench/v0.3-pnpm-structure.md`,
 `bench/v0.3-ordered-writer.md`, `bench/v0.3-order-action.md`,
 `bench/v0.3-ldm-memory.md`, `bench/v0.3-3way-36.md`,
-`bench/release-eval/README.md`.
+`bench/v0.3-pnpm-targets.md`, `bench/v0.3-restore-tuning.md`,
+`bench/v0.3-cios.md`, `bench/release-eval/README.md`.
