@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       suites:
-        description: "Comma-separated suites (playwright,pnpm,python,hardlink,cios,floor,frames,pdecompress,compression,longstudy,restore-parallel,frame-ldm,placement,pnpm-structure,ordered,order-action,ldm-memory,pnpm-targets,restore-tuning,save-tuning,restore-stages,rustfs-diff,native-smallfile)"
+        description: "Comma-separated suites (playwright,pnpm,python,hardlink,cios,floor,frames,pdecompress,compression,longstudy,restore-parallel,frame-ldm,placement,pnpm-structure,ordered,order-action,ldm-memory,pnpm-targets,restore-tuning,save-tuning,restore-stages,rustfs-diff,native-smallfile,upload-matrix)"
         required: false
         default: "playwright,pnpm,python"
       fast_source:
@@ -1986,6 +1986,46 @@ jobs:
             ${{ runner.temp }}/ws/run-kfs/results
           if-no-files-found: ignore
 
+  upload-matrix:
+    if: contains(inputs.suites, 'upload-matrix')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            os: ubuntu-latest
+          - platform: macos
+            os: macos-latest
+    runs-on: ${{ matrix.platform == 'macos' && inputs.mac_runner_os != '' && inputs.mac_runner_os || matrix.os }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - name: Run upload concurrency matrix
+        uses: ./bench/release-eval
+        env:
+          EVAL_SCRIPT: upload-matrix.ts
+          UPLOAD_MATRIX_ROUNDS: "5"
+          EVAL_ID: diag-uploadmatrix-${{ matrix.platform }}
+          GH_TOKEN: ${{ github.token }}
+      - name: Upload upload matrix diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-uploadmatrix-${{ matrix.platform }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diag-results
+          if-no-files-found: ignore
+
   native-smallfile:
     if: contains(inputs.suites, 'native-smallfile')
     strategy:
@@ -2083,7 +2123,7 @@ jobs:
           if-no-files-found: ignore
 
   cleanup:
-    needs: [floor, restore-stages, rustfs-diff, native-smallfile, frames, pdecompress, restore-parallel, frame-ldm, pnpm-structure, ordered, order-action, ldm-memory, pnpm-targets, restore-tuning, save-tuning, placement, compression, longstudy, playwright-macos, pnpm-linux-arm64, python-macos-restore, hardlink-macos, cios-pnpm, cios-rust, cios-python]
+    needs: [floor, restore-stages, rustfs-diff, native-smallfile, upload-matrix, frames, pdecompress, restore-parallel, frame-ldm, pnpm-structure, ordered, order-action, ldm-memory, pnpm-targets, restore-tuning, save-tuning, placement, compression, longstudy, playwright-macos, pnpm-linux-arm64, python-macos-restore, hardlink-macos, cios-pnpm, cios-rust, cios-python]
     if: always()
     runs-on: ubuntu-latest
     permissions:
