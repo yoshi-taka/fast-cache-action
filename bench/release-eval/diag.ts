@@ -2531,6 +2531,7 @@ async function runRestoreTuning(): Promise<any> {
     const tools = probeTools();
     const variants: Array<{ label: string; env: Record<string, string>; warm: boolean }> = [
         { label: "baseline", env: {}, warm: true },
+        { label: "native-write", env: { FAST_CACHE_NATIVE_WRITE: "1" }, warm: false },
         { label: "fast-parent", env: { FAST_CACHE_FAST_PARENT: "1" }, warm: false },
         { label: "sync-limit-1m", env: { FAST_CACHE_SYNC_EXTRACT_LIMIT: "1048576" }, warm: false },
         { label: "write-workers-0", env: { FAST_CACHE_WRITE_WORKERS: "0" }, warm: false },
