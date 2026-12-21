@@ -487,6 +487,50 @@
   pnpm-macos 16 MiB / 90 frames -> 19.0s vs 14.3s single). Default stays
   single-stream/off.
 
+## Latest update (2026-12-21, commit e58c550 + docs)
+
+- **Save target reached (with tradeoff):** branch `e58c550` changes the
+  default zstd fallback/adaptive compressible level to **2** (deterministic:
+  L1 only when sampled L3 ratio >= 0.95, otherwise L2; timing flip removed)
+  and default upload concurrency to **16** on non-Windows (Windows 8).
+  Three-way runs `50871432002` + `50876935062` (36 conditions x 2 rounds,
+  full report `bench/v0.3-3way-l2.md`): **Save median -51.4%, 71/72 wins,
+  loss>5% 1.4% (P95 -17.2%)** — reaches the 50% goal. Mean archive size
+  **4815.6 vs upstream 4645.6 MiB (+170 MiB, +3.7%)**; Restore median
+  -28.8% (68/72 wins, loss>5% 4.2%) vs old -34.7% (71/72). If smaller
+  archives / 71/72 Restore wins are mandatory, keep L3 default; details
+  and local/upload evidence in `bench/v0.3-save-upload.md`.
+- **Upload-only matrix (`50868388028`, Linux 256 MiB, 8 rounds):** 4 MiB x 16
+  upload median 286 ms (896 MiB/s) vs 4 MiB x 8 406 ms with an 8.5 s slow-shard
+  outlier; 32/64 and 8 MiB blocks slower/tailier. See
+  `bench/v0.3-save-upload.md`.
+- **Local archive study (`50869640690`):** L1/L2 cut localArchive 21-41%
+  on large caches (Java +1.5% bytes for L2, Playwright/pnpm +4-6%, Python
+  +3-4%); LDM long29 is 7-54% slower locally despite smaller bytes; thread
+  sweeps and mac sync-read/native-walker had no stable gain.
+- **Restore A-E + upstream baseline, all 36 (`50869640690`,
+  `bench/v0.3-restore-stages.md`):** current fast restore reaches 50% target
+  on only 2/36; free-write cold-action estimate A_free reaches 17/36
+  (network/action floors block the rest); hot-process download+decompress
+  floor B/C reaches 34/36 (failures playwright-macos, rust-linux-arm64 C);
+  tmpfs local extract E reaches 35/36 (pnpm-windows extraction alone too
+  slow). Extract optimization alone is futile on the 19 A_free>target
+  conditions.
+- **Native small-file (`50861747526`, `bench/v0.3-native-smallfile.md`):**
+  old +51.5% `FAST_CACHE_NATIVE_WRITE` result was network/run variance
+  (native r1 download 17.4 s vs 8.7 s baseline; compile only 18-41 ms;
+  steady-state native parity/slightly faster); C/dirfd no reliable win;
+  metadata setting costs ~20%; path validation not bottleneck. Keep native
+  write off.
+- **RustFS Rust size anomaly (`50861747526`, `bench/v0.3-rustfs-diff.md`):**
+  ext4/RustFS file sets, hardlink/duplicate topology and fixed L3 sizes
+  match within 0.03% (130.8 MiB both); 146.6 MiB was adaptive choosing L1
+  on both. Fix adaptive determinism before enabling adaptive default
+  (already fixed in `e58c550`).
+- **pnpm macOS cache target:** keep A (full store); B/C/D already rejected
+  end-to-end (`bench/v0.3-pnpm-targets.md`), any exclusion/dedup stays
+  explicit opt-in/documented recommendation.
+
 ## Next steps (priority order)
 
 1. **P0 verify 50% restore reachability in the real service (currently not met)**
