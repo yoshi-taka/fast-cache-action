@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       suites:
-        description: "Comma-separated suites (playwright,pnpm,python,hardlink,cios,floor,frames,pdecompress,compression,longstudy,restore-parallel,frame-ldm,placement)"
+        description: "Comma-separated suites (playwright,pnpm,python,hardlink,cios,floor,frames,pdecompress,compression,longstudy,restore-parallel,frame-ldm,placement,pnpm-structure)"
         required: false
         default: "playwright,pnpm,python"
       fast_source:
@@ -552,7 +552,7 @@ jobs:
     steps:
       - id: matrix
         env:
-          INCLUDE_COMP: ${{ contains(inputs.suites, 'compression') || contains(inputs.suites, 'longstudy') || contains(inputs.suites, 'frame-ldm') || contains(inputs.suites, 'placement') }}
+          INCLUDE_COMP: ${{ contains(inputs.suites, 'compression') || contains(inputs.suites, 'longstudy') || contains(inputs.suites, 'frame-ldm') || contains(inputs.suites, 'placement') || contains(inputs.suites, 'pnpm-structure') }}
           ECOSYSTEMS: ${{ inputs.comp_ecosystems }}
           PLATFORMS: ${{ inputs.comp_platforms }}
         run: |
@@ -833,6 +833,55 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: diag-frameldm-${{ matrix.id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diag-results
+          if-no-files-found: ignore
+
+  pnpm-structure:
+    if: contains(inputs.suites, 'pnpm-structure')
+    needs: comp-plan
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.comp_max_parallel) }}
+      matrix: ${{ fromJSON(needs.comp-plan.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      ECOSYSTEM: ${{ matrix.ecosystem }}
+      PLATFORM: ${{ matrix.platform }}
+      EVAL_ID: diag-pstore-${{ matrix.id }}
+      DIAG_SUITE: pnpm-structure
+      EVAL_SCRIPT: diag.ts
+      DIAG_ROUNDS: "1"
+      EVAL_FAST_DIR: "."
+      EVAL_FAST_REF: "yoshi-taka/fast-cache-action@research/v0.3-performance"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - if: matrix.ecosystem == 'pnpm'
+        name: Install pnpm
+        run: npm install -g pnpm@12.29.0
+      - name: Run pnpm store structure analysis
+        uses: ./bench/release-eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Upload pnpm structure diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-pstore-${{ matrix.id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/diag-results
           if-no-files-found: ignore
 
@@ -1426,7 +1475,7 @@ jobs:
           if-no-files-found: ignore
 
   cleanup:
-    needs: [floor, frames, pdecompress, restore-parallel, frame-ldm, placement, compression, longstudy, playwright-macos, pnpm-linux-arm64, python-macos-restore, hardlink-macos, cios-pnpm, cios-rust, cios-python]
+    needs: [floor, frames, pdecompress, restore-parallel, frame-ldm, pnpm-structure, placement, compression, longstudy, playwright-macos, pnpm-linux-arm64, python-macos-restore, hardlink-macos, cios-pnpm, cios-rust, cios-python]
     if: always()
     runs-on: ubuntu-latest
     permissions:

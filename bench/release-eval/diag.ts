@@ -4,6 +4,7 @@
  * runner's cache service credentials.
  */
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
     appendFileSync,
     closeSync,
@@ -1599,6 +1600,420 @@ async function runPlacement(): Promise<any> {
     };
 }
 
+async function runPnpmStructure(): Promise<any> {
+    runHelper(["warm"]);
+    const tools = probeTools();
+    const storeDir = path.join(cachePath, "pnpm-store");
+    const pnpmProbe = runShell(
+        "pnpm --version && pnpm store path 2>&1 || true",
+        {
+            env: {
+                PNPM_STORE_DIR: storeDir,
+                npm_config_store_dir: storeDir,
+                PNPM_HOME: path.join(work, "build", "pnpm-home")
+            }
+        }
+    );
+    const cacheTopEntries = readdirSync(cachePath).sort().map(name => {
+        const full = path.join(cachePath, name);
+        const stat = lstatSync(full);
+        return {
+            name,
+            kind: stat.isDirectory() ? "dir" : stat.isSymbolicLink() ? "symlink" : stat.isFile() ? "file" : "other",
+            size: stat.size
+        };
+    });
+    const storeTop: string[] = [];
+    if (existsSync(storeDir)) {
+        for (const name of readdirSync(storeDir).sort()) {
+            const full = path.join(storeDir, name);
+            const kind = lstatSync(full).isDirectory() ? "dir" : "file";
+            storeTop.push(`${name}(${kind})`);
+        }
+    }
+
+    interface FileStat {
+        rel: string;
+        absolute: string;
+        size: number;
+        inoKey: string;
+        nlink: number;
+    }
+    const files: FileStat[] = [];
+    const totals = {
+        entries: 0,
+        dirs: 0,
+        symlinks: 0,
+        other: 0,
+        regularFiles: 0,
+        logicalBytes: 0
+    };
+    const prefixMap = new Map<string, { files: number; bytes: number; dirs: number }>();
+    const extensionMap = new Map<string, { files: number; bytes: number }>();
+    const inodeMap = new Map<string, { count: number; size: number; paths: string[] }>();
+    const sizeBuckets = new Map<number, { files: number; bytes: number }>();
+    const samplePaths: string[] = [];
+    const stack = [cachePath];
+    while (stack.length > 0) {
+        const dir = stack.pop()!;
+        let names: string[];
+        try {
+            names = readdirSync(dir);
+        } catch {
+            continue;
+        }
+        names.sort();
+        for (const name of names) {
+            const full = path.join(dir, name);
+            let stat;
+            try {
+                stat = lstatSync(full);
+            } catch {
+                continue;
+            }
+            totals.entries++;
+            const rel = path.relative(cachePath, full).split(path.sep).join("/");
+            if (samplePaths.length < 24) samplePaths.push(rel);
+            if (stat.isDirectory()) {
+                totals.dirs++;
+                stack.push(full);
+                const parts = rel.split("/");
+                const key = parts.slice(0, Math.min(4, parts.length)).join("/");
+                const entry = prefixMap.get(key) ?? { files: 0, bytes: 0, dirs: 0 };
+                entry.dirs++;
+                prefixMap.set(key, entry);
+            } else if (stat.isSymbolicLink()) {
+                totals.symlinks++;
+            } else if (stat.isFile()) {
+                totals.regularFiles++;
+                totals.logicalBytes += stat.size;
+                const inoKey = `${stat.dev}:${stat.ino}`;
+                files.push({ rel, absolute: full, size: stat.size, inoKey, nlink: stat.nlink });
+                const parts = rel.split("/");
+                const prefixKey = parts.slice(0, Math.min(4, parts.length)).join("/");
+                const prefix = prefixMap.get(prefixKey) ?? { files: 0, bytes: 0, dirs: 0 };
+                prefix.files++;
+                prefix.bytes += stat.size;
+                prefixMap.set(prefixKey, prefix);
+                const base = parts[parts.length - 1].toLowerCase();
+                const dot = base.lastIndexOf(".");
+                const extension = dot > 0 ? base.slice(dot + 1) : dot === 0 ? base : "";
+                const ext = extensionMap.get(extension) ?? { files: 0, bytes: 0 };
+                ext.files++;
+                ext.bytes += stat.size;
+                extensionMap.set(extension, ext);
+                const bucket = stat.size <= 0 ? 0 : Math.floor(Math.log2(stat.size));
+                const sizeEntry = sizeBuckets.get(bucket) ?? { files: 0, bytes: 0 };
+                sizeEntry.files++;
+                sizeEntry.bytes += stat.size;
+                sizeBuckets.set(bucket, sizeEntry);
+                const inode = inodeMap.get(inoKey) ?? { count: 0, size: stat.size, paths: [] };
+                inode.count++;
+                if (inode.paths.length < 6) inode.paths.push(rel);
+                inodeMap.set(inoKey, inode);
+            } else {
+                totals.other++;
+            }
+        }
+    }
+
+    // Hash every distinct inode once, then aggregate duplicates by path and by content.
+    const inodeHashes = new Map<string, { hash: string; size: number; inoPaths: number }>();
+    const hashBuffer = Buffer.alloc(1024 * 1024);
+    for (const [inoKey, inode] of inodeMap) {
+        const firstPath = inode.paths[0];
+        const full = path.join(cachePath, firstPath);
+        const hash = createHash("sha256");
+        const fd = openSync(full, "r");
+        try {
+            for (;;) {
+                const count = readSync(fd, hashBuffer, 0, hashBuffer.length, null);
+                if (count <= 0) break;
+                hash.update(hashBuffer.subarray(0, count));
+            }
+        } finally {
+            closeSync(fd);
+        }
+        inodeHashes.set(inoKey, { hash: hash.digest("hex"), size: inode.size, inoPaths: inode.count });
+    }
+    const byHashAll = new Map<string, { files: number; bytes: number; size: number; paths: string[]; inodes: Set<string> }>();
+    const byHashInodes = new Map<string, { inodes: number; bytes: number; size: number; paths: string[] }>();
+    let hardlinkExtraEntries = 0;
+    let hardlinkExtraBytes = 0;
+    for (const inode of inodeMap.values()) {
+        hardlinkExtraEntries += Math.max(0, inode.count - 1);
+        hardlinkExtraBytes += Math.max(0, inode.count - 1) * inode.size;
+    }
+    for (const [inoKey, inode] of inodeMap) {
+        const info = inodeHashes.get(inoKey)!;
+        const all = byHashAll.get(info.hash) ?? { files: 0, bytes: 0, size: info.size, paths: [], inodes: new Set<string>() };
+        all.files += info.inoPaths;
+        all.bytes += info.size * info.inoPaths;
+        for (const p of inode.paths) if (all.paths.length < 6) all.paths.push(p);
+        all.inodes.add(inoKey);
+        byHashAll.set(info.hash, all);
+        const distinct = byHashInodes.get(info.hash) ?? { inodes: 0, bytes: 0, size: info.size, paths: [] };
+        distinct.inodes += 1;
+        distinct.bytes += info.size;
+        for (const p of inode.paths) if (distinct.paths.length < 6) distinct.paths.push(p);
+        byHashInodes.set(info.hash, distinct);
+    }
+    let duplicateExtraFiles = 0;
+    let duplicateExtraBytes = 0;
+    let duplicateGroups = 0;
+    let distinctInodeDuplicateGroups = 0;
+    let distinctInodeDuplicateBytes = 0;
+    let uniqueDistinctBytes = 0;
+    for (const group of byHashAll.values()) {
+        if (group.files > 1) {
+            duplicateGroups++;
+            duplicateExtraFiles += group.files - 1;
+            duplicateExtraBytes += (group.files - 1) * group.size;
+            uniqueDistinctBytes += group.size;
+        } else {
+            uniqueDistinctBytes += group.size;
+        }
+    }
+    for (const group of byHashInodes.values()) {
+        if (group.inodes > 1) {
+            distinctInodeDuplicateGroups++;
+            distinctInodeDuplicateBytes += group.bytes - group.size;
+        }
+    }
+    const topDuplicateGroups = [...byHashInodes.entries()]
+        .filter(([, group]) => group.inodes > 1)
+        .sort((a, b) => b[1].bytes - a[1].bytes)
+        .slice(0, 15)
+        .map(([hash, group]) => ({
+            hash: hash.slice(0, 16),
+            inodes: group.inodes,
+            size: group.size,
+            wastedBytes: group.bytes - group.size,
+            paths: group.paths
+        }));
+
+    // Sampled MinHash-LSH clustering: how much of the store looks similar.
+    const parent = Array.from({ length: files.length }, (_, i) => i);
+    const find = (x: number): number => {
+        let current = x;
+        while (parent[current] !== current) {
+            parent[current] = parent[parent[current]];
+            current = parent[current];
+        }
+        return current;
+    };
+    const union = (a: number, b: number): void => {
+        const ra = find(a);
+        const rb = find(b);
+        if (ra !== rb) parent[rb] = ra;
+    };
+    const hash32 = (data: Uint8Array): number => {
+        const bun = (globalThis as { Bun?: { hash?: { xxHash32?: (input: Uint8Array) => number } } }).Bun;
+        if (bun?.hash?.xxHash32) return bun.hash.xxHash32(data) >>> 0;
+        let h = 2166136261;
+        for (let i = 0; i < data.length; i++) {
+            h ^= data[i];
+            h = Math.imul(h, 16777619);
+        }
+        return h >>> 0;
+    };
+    const signatures: Array<number[] | undefined> = new Array(files.length);
+    let sampledFiles = 0;
+    let sampledBytes = 0;
+    for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        if (file.size <= 0) continue;
+        const chunk = 4096;
+        const offsets = [...new Set([0, Math.floor(file.size / 3), Math.floor((file.size * 2) / 3), Math.max(0, file.size - chunk)])];
+        const hashes: number[] = [];
+        const fd = openSync(file.absolute, "r");
+        try {
+            for (const offset of offsets) {
+                const length = Math.min(chunk, file.size - offset);
+                if (length <= 0) continue;
+                const buffer = Buffer.allocUnsafe(length);
+                const read = readSync(fd, buffer, 0, length, offset);
+                if (read > 0) hashes.push(hash32(buffer.subarray(0, read)));
+            }
+        } finally {
+            closeSync(fd);
+        }
+        if (hashes.length === 0) continue;
+        hashes.sort((a, b) => a - b);
+        signatures[i] = hashes;
+        sampledFiles++;
+        sampledBytes += file.size;
+    }
+    for (let band = 0; band < 4; band++) {
+        const start = band * 2;
+        const buckets = new Map<string, number>();
+        for (let i = 0; i < files.length; i++) {
+            const sig = signatures[i];
+            if (!sig || sig.length < start + 2) continue;
+            const key = `${sig[start]},${sig[start + 1]}`;
+            const existing = buckets.get(key);
+            if (existing === undefined) buckets.set(key, i);
+            else union(existing, i);
+        }
+    }
+    const components = new Map<number, number[]>();
+    for (let i = 0; i < files.length; i++) {
+        if (!signatures[i]) continue;
+        const root = find(i);
+        const list = components.get(root);
+        if (list) list.push(i);
+        else components.set(root, [i]);
+    }
+    let similarComponents = 0;
+    let similarFiles = 0;
+    let similarBytes = 0;
+    let maxComponentFiles = 0;
+    const similarByExtension = new Map<string, { files: number; bytes: number }>();
+    const topSimilar = [...components.values()]
+        .filter(members => members.length > 1)
+        .map(members => {
+            const bytes = members.reduce((sum, i) => sum + files[i].size, 0);
+            const extMap = new Map<string, number>();
+            for (const i of members) {
+                const base = files[i].rel.split("/").pop()!.toLowerCase();
+                const dot = base.lastIndexOf(".");
+                const ext = dot > 0 ? base.slice(dot + 1) : "";
+                extMap.set(ext, (extMap.get(ext) ?? 0) + 1);
+            }
+            const topExt = [...extMap.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
+            return {
+                files: members.length,
+                bytes,
+                topExtension: topExt,
+                samplePaths: members.slice(0, 4).map(i => files[i].rel),
+                maxSize: Math.max(...members.map(i => files[i].size))
+            };
+        })
+        .sort((a, b) => b.bytes - a.bytes);
+    for (const component of components.values()) {
+        if (component.length <= 1) continue;
+        similarComponents++;
+        maxComponentFiles = Math.max(maxComponentFiles, component.length);
+        for (const index of component) {
+            similarFiles++;
+            similarBytes += files[index].size;
+            const base = files[index].rel.split("/").pop()!.toLowerCase();
+            const dot = base.lastIndexOf(".");
+            const ext = dot > 0 ? base.slice(dot + 1) : "";
+            const entry = similarByExtension.get(ext) ?? { files: 0, bytes: 0 };
+            entry.files++;
+            entry.bytes += files[index].size;
+            similarByExtension.set(ext, entry);
+        }
+    }
+
+    const roundMiB = (bytes: number): number => Math.round((bytes / 1048576) * 100) / 100;
+    const topEntries = (map: Map<string, { files: number; bytes: number; dirs?: number }>, limit: number) =>
+        [...map.entries()]
+            .sort((a, b) => b[1].bytes - a[1].bytes || b[1].files - a[1].files)
+            .slice(0, limit)
+            .map(([key, value]) => ({
+                key,
+                files: value.files,
+                dirs: value.dirs ?? 0,
+                mib: roundMiB(value.bytes),
+                bytes: value.bytes
+            }));
+    const prefixesDepth = new Map<string, { files: number; bytes: number; dirs: number }>();
+    for (const file of files) {
+        const parts = file.rel.split("/");
+        for (const depth of [1, 2, 3]) {
+            const key = `d${depth}:${parts.slice(0, Math.min(depth, parts.length)).join("/")}`;
+            const entry = prefixesDepth.get(key) ?? { files: 0, bytes: 0, dirs: 0 };
+            entry.files++;
+            entry.bytes += file.size;
+            prefixesDepth.set(key, entry);
+        }
+    }
+    const pnpmVersionLine = (pnpmProbe.stdout || "").trim().split(/\r?\n/).filter(Boolean);
+    return {
+        suite: "pnpm-structure",
+        tools,
+        pnpmVersion: pnpmVersionLine[0] ?? null,
+        pnpmStorePathOutput: pnpmVersionLine.slice(1).join("\n"),
+        pnpmProbeStderr: (pnpmProbe.stderr || "").slice(0, 1000),
+        cachePath,
+        storeDir,
+        cacheTopEntries,
+        storeTop,
+        samplePaths,
+        totals,
+        uniqueInodes: inodeMap.size,
+        hardlinkExtraEntries,
+        hardlinkExtraBytes,
+        hardlinkExtraMiB: roundMiB(hardlinkExtraBytes),
+        content: {
+            uniqueContentHashes: byHashAll.size,
+            duplicateGroups,
+            duplicateExtraFiles,
+            duplicateExtraBytes,
+            duplicateExtraMiB: roundMiB(duplicateExtraBytes),
+            duplicateExtraRatioPct: totals.logicalBytes
+                ? Math.round((duplicateExtraBytes / totals.logicalBytes) * 1000) / 10
+                : 0,
+            uniqueContentBytes: uniqueDistinctBytes,
+            distinctInodeDuplicateGroups,
+            distinctInodeDuplicateBytes,
+            distinctInodeDuplicateMiB: roundMiB(distinctInodeDuplicateBytes),
+            distinctInodeDuplicateRatioPct: totals.logicalBytes
+                ? Math.round((distinctInodeDuplicateBytes / totals.logicalBytes) * 1000) / 10
+                : 0,
+            topDuplicateGroups
+        },
+        prefixesTop: topEntries(prefixesDepth, 30),
+        prefixesByDepth: {
+            d1: [...prefixesDepth.entries()]
+                .filter(([key]) => key.startsWith("d1:"))
+                .sort((a, b) => b[1].bytes - a[1].bytes)
+                .map(([key, value]) => ({ key: key.slice(3), files: value.files, mib: roundMiB(value.bytes), bytes: value.bytes })),
+            d2: [...prefixesDepth.entries()]
+                .filter(([key]) => key.startsWith("d2:"))
+                .sort((a, b) => b[1].bytes - a[1].bytes)
+                .slice(0, 30)
+                .map(([key, value]) => ({ key: key.slice(3), files: value.files, mib: roundMiB(value.bytes), bytes: value.bytes })),
+            d3: [...prefixesDepth.entries()]
+                .filter(([key]) => key.startsWith("d3:"))
+                .sort((a, b) => b[1].bytes - a[1].bytes)
+                .slice(0, 30)
+                .map(([key, value]) => ({ key: key.slice(3), files: value.files, mib: roundMiB(value.bytes), bytes: value.bytes }))
+        },
+        extensionsTop: topEntries(extensionMap, 25),
+        sizeBuckets: [...sizeBuckets.entries()]
+            .sort((a, b) => a[0] - b[0])
+            .map(([bucket, value]) => ({
+                bucket,
+                minBytes: bucket === 0 ? 0 : 2 ** bucket,
+                files: value.files,
+                mib: roundMiB(value.bytes)
+            })),
+        largestFiles: [...files]
+            .sort((a, b) => b.size - a.size)
+            .slice(0, 20)
+            .map(file => ({ rel: file.rel, size: file.size, mib: roundMiB(file.size) })),
+        similar: {
+            sampledFiles,
+            sampledBytes,
+            sampledMiB: roundMiB(sampledBytes),
+            components: components.size,
+            similarComponents,
+            similarityComponentFileRatioPct: sampledFiles
+                ? Math.round((similarFiles / sampledFiles) * 1000) / 10
+                : 0,
+            similarityComponentByteRatioPct: sampledBytes
+                ? Math.round((similarBytes / sampledBytes) * 1000) / 10
+                : 0,
+            maxComponentFiles,
+            similarByExtension: topEntries(similarByExtension, 15),
+            topSimilar: topSimilar.slice(0, 20)
+        }
+    };
+}
+
 /**
  * Actual Save+Restore action validation for the LDM candidates that looked
  * promising in the ratio study: baseline vs --long=27 vs --long=29, with the
@@ -1678,6 +2093,7 @@ try {
     else if (suite === "restore-parallel") payload = await runRestoreParallel();
     else if (suite === "frame-ldm") payload = await runFrameLdm();
     else if (suite === "placement") payload = await runPlacement();
+    else if (suite === "pnpm-structure") payload = await runPnpmStructure();
     else throw new Error(`unknown DIAG_SUITE ${suite}`);
 } catch (error) {
     failure = String((error as Error)?.stack || error);
