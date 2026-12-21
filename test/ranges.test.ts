@@ -1,8 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
+import { createServer as createRawServer } from "node:net";
 
 import type { DownloadStream } from "../src/cache/http";
 import {
     adaptWindow,
+    adaptiveHedgeDecision,
     downloadConcurrency,
     isAzureBlobUrl,
     openRanges,
@@ -17,6 +19,7 @@ for (let i = 0; i < payload.length; i++) {
 }
 
 const servers: ReturnType<typeof Bun.serve>[] = [];
+const rawServers: ReturnType<typeof createRawServer>[] = [];
 const variantEnv = [
     "FAST_CACHE_RANGE_VARIANT",
     "FAST_CACHE_RANGE_INITIAL_BYTES",
@@ -28,7 +31,15 @@ const variantEnv = [
     "FAST_CACHE_RANGE_SPLIT_PARTS",
     "FAST_CACHE_RANGE_RESERVE_CONNECTIONS",
     "FAST_CACHE_RANGE_MAX_DUPLICATE_PCT",
-    "FAST_CACHE_RANGE_MAX_DUPLICATE_BYTES"
+    "FAST_CACHE_RANGE_MAX_DUPLICATE_BYTES",
+    "FAST_CACHE_RANGE_MAX_RETRIES",
+    "FAST_CACHE_RANGE_RETRY_DELAY_MS",
+    "FAST_CACHE_ADAPTIVE_HEDGE_MIN_REMAINING_BYTES",
+    "FAST_CACHE_ADAPTIVE_HEDGE_RATE_WINDOW_MS",
+    "FAST_CACHE_ADAPTIVE_HEDGE_POLL_MS",
+    "FAST_CACHE_ADAPTIVE_HEDGE_MARGIN",
+    "FAST_CACHE_ADAPTIVE_HEDGE_MAX_HEDGES",
+    "FAST_CACHE_ADAPTIVE_HEDGE_MAX_CONCURRENT"
 ];
 const releases: Array<() => void> = [];
 function setVariantEnv(variant: string, env: Record<string, string> = {}): void {
@@ -43,11 +54,67 @@ function makeServer(handler: (request: Request) => Response | Promise<Response>)
     return { server, url: `http://127.0.0.1:${server.port}/object` };
 }
 
+async function makeRawServer(
+    bytes: Uint8Array,
+    respond: (start: number, end: number, attempt: number) => { body: Uint8Array; etag?: string }
+): Promise<{ url: string; requests: Array<{ start: number; end: number; ifMatch: string | null }> }> {
+    const requests: Array<{ start: number; end: number; ifMatch: string | null }> = [];
+    const seen = new Map<string, number>();
+    const server = createRawServer(socket => {
+        let buffer = "";
+        socket.on("data", chunk => {
+            buffer += chunk.toString("utf8");
+            const headerEnd = buffer.indexOf("\r\n\r\n");
+            if (headerEnd < 0) return;
+            const head = buffer.slice(0, headerEnd);
+            const rangeMatch = /Range: bytes=(\d+)-(\d+)/i.exec(head);
+            if (!rangeMatch) {
+                socket.end("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                return;
+            }
+            const start = Number(rangeMatch[1]);
+            const end = Number(rangeMatch[2]);
+            const ifMatch = /If-Match: ([^\r\n]+)/i.exec(head)?.[1] ?? null;
+            requests.push({ start, end, ifMatch });
+            const key = `${start}-${end}`;
+            const attempt = (seen.get(key) ?? 0) + 1;
+            seen.set(key, attempt);
+            const result = respond(start, end, attempt);
+            const tag = result.etag ?? etag;
+            const headers = [
+                "HTTP/1.1 206 Partial Content",
+                `Content-Range: bytes ${start}-${end}/${bytes.byteLength}`,
+                `Content-Length: ${end - start + 1}`,
+                `ETag: ${tag}`,
+                `Content-Type: application/octet-stream`,
+                "Connection: close",
+                "",
+                ""
+            ].join("\r\n");
+            socket.write(headers);
+            socket.write(result.body);
+            if (result.body.byteLength < end - start + 1) {
+                setTimeout(() => socket.end(), 80);
+            } else {
+                socket.end();
+            }
+        });
+    });
+    rawServers.push(server);
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("raw server has no port");
+    return { url: `http://127.0.0.1:${address.port}/object`, requests };
+}
+
 afterEach(() => {
     for (const key of variantEnv) delete process.env[key];
     for (const release of releases.splice(0)) release();
     for (const server of servers.splice(0)) {
         server.stop(true);
+    }
+    for (const server of rawServers.splice(0)) {
+        server.close();
     }
 });
 
@@ -623,4 +690,310 @@ test("variant E fails closed when a split part has a changed ETag", async () => 
     const stream = await openRanges(url, { concurrency: 3, blockBytes: 1024 });
     await expect(collect(stream)).rejects.toThrow(/ETag/);
     releaseSlow();
+});
+
+test("adaptive hedge decision uses transfer-time estimate, spare slot and duplicate budget", () => {
+    const base = {
+        isBlocking: true,
+        remainingBytes: 4 * 1024 * 1024,
+        minRemainingBytes: 1024 * 1024,
+        targetBytesPerMs: 0,
+        normalBytesPerMs: 8 * 1024,
+        headerCostMs: 150,
+        margin: 1.5,
+        activePumps: 1,
+        concurrency: 8,
+        activeHedges: 0,
+        maxConcurrentHedges: 1,
+        totalHedges: 0,
+        maxHedges: 4,
+        duplicateSoFarBytes: 0,
+        activeHedgeReservedBytes: 0,
+        maxDuplicateBytes: 16 * 1024 * 1024
+    };
+    expect(adaptiveHedgeDecision(base)).toBe(true);
+    expect(adaptiveHedgeDecision({ ...base, isBlocking: false })).toBe(false);
+    expect(adaptiveHedgeDecision({ ...base, remainingBytes: 512 * 1024 })).toBe(false);
+    expect(adaptiveHedgeDecision({ ...base, activePumps: 8 })).toBe(false);
+    expect(adaptiveHedgeDecision({ ...base, activeHedges: 1 })).toBe(false);
+    expect(adaptiveHedgeDecision({ ...base, duplicateSoFarBytes: 13 * 1024 * 1024 })).toBe(false);
+    expect(adaptiveHedgeDecision({ ...base, maxHedges: 0 })).toBe(false);
+    // At the normal rate the hedge can only add its connection/header cost.
+    expect(
+        adaptiveHedgeDecision({ ...base, targetBytesPerMs: 8 * 1024 })
+    ).toBe(false);
+    // Mildly slow but not enough to beat the measured GET cost.
+    expect(
+        adaptiveHedgeDecision({ ...base, targetBytesPerMs: 6 * 1024 })
+    ).toBe(false);
+    expect(
+        adaptiveHedgeDecision({ ...base, targetBytesPerMs: 2 * 1024 })
+    ).toBe(true);
+});
+
+test("variant H streams follow-range chunks before the whole range arrives", async () => {
+    const big = new Uint8Array(1024);
+    for (let i = 0; i < big.length; i++) big[i] = (i * 23) % 256;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+        release = resolve;
+    });
+    releases.push(() => release());
+    const { url } = makeServer(request => {
+        const range = rangeOf(request);
+        if (range.start === 128 && range.end === 255) {
+            return new Response(
+                new ReadableStream<Uint8Array>({
+                    async start(controller) {
+                        controller.enqueue(big.subarray(128, 192));
+                        await gate;
+                        controller.enqueue(big.subarray(192, 256));
+                        controller.close();
+                    }
+                }),
+                {
+                    status: 206,
+                    headers: {
+                        "Content-Range": "bytes 128-255/1024",
+                        "Content-Length": "128",
+                        ETag: etag
+                    }
+                }
+            );
+        }
+        return new Response(big.subarray(range.start, range.end + 1), {
+            status: 206,
+            headers: {
+                "Content-Range": `bytes ${range.start}-${range.end}/${big.byteLength}`,
+                "Content-Length": String(range.end - range.start + 1),
+                ETag: etag
+            }
+        });
+    });
+    setVariantEnv("H");
+    const stream = await openRanges(url, { concurrency: 3, blockBytes: 128 });
+    const iterator = stream.rest[Symbol.asyncIterator]();
+    // Drain any initial-range remainder first.
+    let initialLeft = 128 - stream.first.byteLength;
+    while (initialLeft > 0) {
+        const next = await iterator.next();
+        expect(next.done).toBe(false);
+        initialLeft -= next.value.byteLength;
+    }
+    const firstFollow = await Promise.race([
+        iterator.next(),
+        new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error("H waited for the full range")), 500)
+        )
+    ]);
+    expect(firstFollow.done).toBe(false);
+    expect(firstFollow.value).toEqual(big.subarray(128, 192));
+    release();
+    const parts: Uint8Array[] = [stream.first, firstFollow.value];
+    for (;;) {
+        const next = await iterator.next();
+        if (next.done) break;
+        parts.push(next.value);
+    }
+    const out = new Uint8Array(parts.reduce((sum, part) => sum + part.byteLength, 0));
+    let offset = 0;
+    for (const part of parts) {
+        out.set(part, offset);
+        offset += part.byteLength;
+    }
+    expect(out).toEqual(big);
+});
+
+test("variant H resumes a mid-range disconnect at the received offset with If-Match", async () => {
+    const big = new Uint8Array(1024);
+    for (let i = 0; i < big.length; i++) big[i] = (i * 41) % 256;
+    const raw = await makeRawServer(big, (start, end, attempt) => {
+        if (start === 256 && end === 511 && attempt === 1) {
+            return { body: big.subarray(256, 356) };
+        }
+        return { body: big.subarray(start, end + 1) };
+    });
+    setVariantEnv("H", {
+        FAST_CACHE_RANGE_MAX_RETRIES: "1",
+        FAST_CACHE_RANGE_RETRY_DELAY_MS: "0"
+    });
+    const stream = await openRanges(raw.url, { concurrency: 2, blockBytes: 256 });
+    expect(await collect(stream)).toEqual(big);
+    expect(stream.bytesRead()).toBe(big.byteLength);
+    expect(raw.requests).toContainEqual({ start: 356, end: 511, ifMatch: etag });
+});
+
+test("variant H fails closed when a retry sees a changed ETag", async () => {
+    const big = new Uint8Array(1024);
+    for (let i = 0; i < big.length; i++) big[i] = (i * 47) % 256;
+    const raw = await makeRawServer(big, (start, end, attempt) => {
+        if (start === 256 && end === 511 && attempt === 1) {
+            return { body: big.subarray(256, 356) };
+        }
+        return {
+            body: big.subarray(start, end + 1),
+            etag: start === 356 ? '"v2"' : etag
+        };
+    });
+    setVariantEnv("H", {
+        FAST_CACHE_RANGE_MAX_RETRIES: "1",
+        FAST_CACHE_RANGE_RETRY_DELAY_MS: "0"
+    });
+    const stream = await openRanges(raw.url, { concurrency: 2, blockBytes: 256 });
+    await expect(collect(stream)).rejects.toThrow(/ETag/);
+    expect(raw.requests.filter(r => r.start === 356)).toHaveLength(1);
+});
+
+test("variant H aborts in-flight ranges when the consumer fails after partial data", async () => {
+    let requests = 0;
+    const { url } = makeServer(async request => {
+        requests++;
+        const { start } = rangeOf(request);
+        if (start > 0) await Bun.sleep(5);
+        return blockResponse(request);
+    });
+    setVariantEnv("H");
+    const stream = await openRanges(url, { concurrency: 4, blockBytes: 128 });
+    let seen = 0;
+    await expect(
+        (async () => {
+            for await (const chunk of stream.rest) {
+                seen += chunk.byteLength;
+                if (seen > 0) throw new Error("partial extraction failed");
+            }
+        })()
+    ).rejects.toThrow("partial extraction failed");
+    const after = requests;
+    await Bun.sleep(80);
+    expect(requests).toBe(after);
+});
+
+test("variant HF starts a cost-based hedge only when the slow range blocks", async () => {
+    const big = new Uint8Array(4096);
+    for (let i = 0; i < big.length; i++) big[i] = (i * 53) % 256;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+        release = resolve;
+    });
+    releases.push(() => release());
+    const requests: Array<{ range: string; ifMatch: string | null }> = [];
+    const { url } = makeServer(request => {
+        const range = rangeOf(request);
+        const label = `bytes=${range.start}-${range.end}`;
+        requests.push({ range: label, ifMatch: request.headers.get("if-match") });
+        if (range.start === 1024 && range.end === 2047) {
+            return new Response(
+                new ReadableStream<Uint8Array>({
+                    async start(controller) {
+                        controller.enqueue(big.subarray(1024, 1280));
+                        await gate;
+                        try {
+                            controller.enqueue(big.subarray(1280, 2048));
+                            controller.close();
+                        } catch {
+                            // primary was aborted after the hedge won
+                        }
+                    }
+                }),
+                {
+                    status: 206,
+                    headers: {
+                        "Content-Range": "bytes 1024-2047/4096",
+                        "Content-Length": "1024",
+                        ETag: etag
+                    }
+                }
+            );
+        }
+        return new Response(big.subarray(range.start, range.end + 1), {
+            status: 206,
+            headers: {
+                "Content-Range": `bytes ${range.start}-${range.end}/${big.byteLength}`,
+                "Content-Length": String(range.end - range.start + 1),
+                ETag: etag
+            }
+        });
+    });
+    setVariantEnv("HF", {
+        FAST_CACHE_RANGE_MAX_RETRIES: "0",
+        FAST_CACHE_ADAPTIVE_HEDGE_MIN_REMAINING_BYTES: "256",
+        FAST_CACHE_ADAPTIVE_HEDGE_RATE_WINDOW_MS: "20",
+        FAST_CACHE_ADAPTIVE_HEDGE_POLL_MS: "10",
+        FAST_CACHE_ADAPTIVE_HEDGE_MARGIN: "1.2",
+        FAST_CACHE_RANGE_MAX_DUPLICATE_PCT: "50",
+        FAST_CACHE_ADAPTIVE_HEDGE_MAX_HEDGES: "2",
+        FAST_CACHE_ADAPTIVE_HEDGE_MAX_CONCURRENT: "1"
+    });
+    const stream = await openRanges(url, { concurrency: 3, blockBytes: 1024 });
+    const out = await Promise.race([
+        collect(stream),
+        new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error("HF did not hedge the blocked range")), 1000)
+        )
+    ]);
+    expect(out).toEqual(big);
+    expect(requests.some(r => r.range === "bytes=1280-2047" && r.ifMatch === etag)).toBe(true);
+});
+
+test("variant HF does not hedge when the remaining bytes are below the minimum", async () => {
+    const big = new Uint8Array(4096);
+    for (let i = 0; i < big.length; i++) big[i] = (i * 59) % 256;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+        release = resolve;
+    });
+    releases.push(() => release());
+    const slowRequests: string[] = [];
+    const { url } = makeServer(request => {
+        const range = rangeOf(request);
+        if (range.start >= 1024 && range.end <= 2047) {
+            slowRequests.push(`bytes=${range.start}-${range.end}`);
+        }
+        if (range.start === 1024 && range.end === 2047) {
+            return new Response(
+                new ReadableStream<Uint8Array>({
+                    async start(controller) {
+                        controller.enqueue(big.subarray(1024, 1792));
+                        await gate;
+                        try {
+                            controller.enqueue(big.subarray(1792, 2048));
+                            controller.close();
+                        } catch {
+                            // aborted
+                        }
+                    }
+                }),
+                {
+                    status: 206,
+                    headers: {
+                        "Content-Range": "bytes 1024-2047/4096",
+                        "Content-Length": "1024",
+                        ETag: etag
+                    }
+                }
+            );
+        }
+        return new Response(big.subarray(range.start, range.end + 1), {
+            status: 206,
+            headers: {
+                "Content-Range": `bytes ${range.start}-${range.end}/${big.byteLength}`,
+                "Content-Length": String(range.end - range.start + 1),
+                ETag: etag
+            }
+        });
+    });
+    setVariantEnv("HF", {
+        FAST_CACHE_RANGE_MAX_RETRIES: "0",
+        FAST_CACHE_ADAPTIVE_HEDGE_MIN_REMAINING_BYTES: "512",
+        FAST_CACHE_ADAPTIVE_HEDGE_RATE_WINDOW_MS: "20",
+        FAST_CACHE_ADAPTIVE_HEDGE_POLL_MS: "10",
+        FAST_CACHE_ADAPTIVE_HEDGE_MARGIN: "1.2",
+        FAST_CACHE_RANGE_MAX_DUPLICATE_PCT: "50"
+    });
+    const stream = await openRanges(url, { concurrency: 3, blockBytes: 1024 });
+    const collecting = collect(stream);
+    await Bun.sleep(120);
+    expect(slowRequests).toEqual(["bytes=1024-2047"]);
+    release();
+    expect(await collecting).toEqual(big);
 });

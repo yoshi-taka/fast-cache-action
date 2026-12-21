@@ -3625,7 +3625,16 @@ function rangeVariantSpecs(): Array<{ label: string; env: Record<string, string>
         FAST_CACHE_RANGE_SPLIT_PARTS: "2",
         FAST_CACHE_RANGE_RESERVE_CONNECTIONS: "2",
         FAST_CACHE_RANGE_MAX_DUPLICATE_PCT: "5",
-        FAST_CACHE_RANGE_MAX_DUPLICATE_BYTES: String(16 * 1024 * 1024)
+        FAST_CACHE_RANGE_MAX_DUPLICATE_BYTES: String(16 * 1024 * 1024),
+        FAST_CACHE_RANGE_MAX_RETRIES: process.env["RANGE_MAX_RETRIES"] ?? "1",
+        FAST_CACHE_RANGE_RETRY_DELAY_MS: process.env["RANGE_RETRY_DELAY_MS"] ?? "50",
+        FAST_CACHE_ADAPTIVE_HEDGE_MIN_REMAINING_BYTES:
+            process.env["RANGE_HEDGE_MIN_REMAINING"] ?? String(1024 * 1024),
+        FAST_CACHE_ADAPTIVE_HEDGE_RATE_WINDOW_MS: process.env["RANGE_HEDGE_RATE_WINDOW"] ?? "500",
+        FAST_CACHE_ADAPTIVE_HEDGE_POLL_MS: process.env["RANGE_HEDGE_POLL"] ?? "50",
+        FAST_CACHE_ADAPTIVE_HEDGE_MARGIN: process.env["RANGE_HEDGE_MARGIN"] ?? "1.5",
+        FAST_CACHE_ADAPTIVE_HEDGE_MAX_HEDGES: process.env["RANGE_HEDGE_MAX"] ?? "4",
+        FAST_CACHE_ADAPTIVE_HEDGE_MAX_CONCURRENT: process.env["RANGE_HEDGE_CONCURRENT"] ?? "1"
     };
     return labels.map(label => ({
         label,
@@ -3682,7 +3691,7 @@ async function runRangeVariantRestore(): Promise<any> {
                 meta: restore.meta
             });
             console.log(
-                `range-variant-restore ${spec.label} replica=${replica} round=${round} step=${step}: ${restore.ms}ms host=${restore.meta?.downloadHost ?? "-"} moves=${restore.meta?.rangeSplitCount ?? 0} hedges=${restore.meta?.rangeHedgeCount ?? 0} dup=${restore.meta?.rangeDuplicateBytes ?? 0}`
+                `range-variant-restore ${spec.label} replica=${replica} round=${round} step=${step}: ${restore.ms}ms host=${restore.meta?.downloadHost ?? "-"} splits=${restore.meta?.rangeSplitCount ?? 0} hedges=${restore.meta?.rangeHedgeCount ?? 0} retries=${restore.meta?.rangeRetryCount ?? 0} dup=${restore.meta?.rangeDuplicateBytes ?? 0}`
             );
             step++;
         }

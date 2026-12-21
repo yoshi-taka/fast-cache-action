@@ -36,6 +36,7 @@ interface Stall {
 function stallOf(meta: any): Stall {
     const events: any[] = meta?.downloadRangeEvents ?? [];
     const sorted = events.filter(Boolean);
+    const streamed = sorted.some(event => event.streamed === true);
     let wait = 0;
     let hol = 0;
     let net = 0;
@@ -60,6 +61,7 @@ function stallOf(meta: any): Stall {
         hol += holPart;
         net += Math.max(0, event.consumerWaitMs - holPart);
     }
+    if (streamed) return { wait, hol: 0, net: wait, events: eventCount };
     return { wait, hol, net, events: eventCount };
 }
 
