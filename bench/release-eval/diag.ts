@@ -1105,11 +1105,12 @@ async function runLongStudy(): Promise<any> {
     runHelper(["warm"]);
     const tools = probeTools();
     const backupPath = path.join(work, "cache-source-backup");
+    const baseEnv = { FAST_CACHE_ADAPTIVE_COMPRESSION: "0" };
     const variants: VariantSpec[] = [
-        { label: "fast-l3", action: "fast", env: {} },
-        { label: "fast-long27", action: "fast", env: { FAST_CACHE_ZSTD_LONG: "27" } },
-        { label: "fast-long28", action: "fast", env: { FAST_CACHE_ZSTD_LONG: "28" } },
-        { label: "fast-long29", action: "fast", env: { FAST_CACHE_ZSTD_LONG: "29" } }
+        { label: "fast-l3", action: "fast", env: { ...baseEnv } },
+        { label: "fast-long27", action: "fast", env: { ...baseEnv, FAST_CACHE_ZSTD_LONG: "27" } },
+        { label: "fast-long28", action: "fast", env: { ...baseEnv, FAST_CACHE_ZSTD_LONG: "28" } },
+        { label: "fast-long29", action: "fast", env: { ...baseEnv, FAST_CACHE_ZSTD_LONG: "29" } }
     ];
     const saves: any[] = [];
     const restores: any[] = [];
