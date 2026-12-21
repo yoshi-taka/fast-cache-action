@@ -3652,9 +3652,8 @@ async function runRangeVariantRestore(): Promise<any> {
     let step = 0;
     for (let round = 0; round < rounds; round++) {
         const order = specs.map(
-            (_, index) => specs[(index + seed + replica + round * 3) % specs.length]
+            (_, index) => specs[(index + seed + replica + round) % specs.length]
         );
-        if (round % 2 === 1) order.reverse();
         orders.push(order.map(spec => spec.label));
         for (const spec of order) {
             removeLocalPath(cachePath);
