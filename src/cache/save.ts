@@ -148,7 +148,7 @@ async function saveCacheInner(
             predictedSingleBlock = false;
         }
         metrics.setMeta("uploadPreconnectEligible", predictedSingleBlock);
-        if (predictedSingleBlock) {
+        if (predictedSingleBlock || process.env["FAST_CACHE_PRECONNECT_ALL"] === "1") {
             armUploadPreconnect();
         }
         metrics.start("save.reserve");

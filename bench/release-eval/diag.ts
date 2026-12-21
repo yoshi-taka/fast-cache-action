@@ -2634,7 +2634,8 @@ const SAVE_TUNING_TARGETS = new Set([
     "npm-macos",
     "ruby-macos",
     "pnpm-linux-x64",
-    "pnpm-linux-arm64"
+    "pnpm-linux-arm64",
+    "pnpm-macos"
 ]);
 
 async function runSaveTuning(): Promise<any> {
@@ -2649,43 +2650,41 @@ async function runSaveTuning(): Promise<any> {
         { label: "upstream", action: "upstream", env: {} },
         { label: "fast-l3", action: "fast", env: { ...base } },
         { label: "fast-l1", action: "fast", env: { ...base, FAST_CACHE_ZSTD_LEVEL: "1" } },
-        { label: "fast-long24", action: "fast", env: { ...base, FAST_CACHE_ZSTD_LONG: "24" } },
-        { label: "fast-long27", action: "fast", env: { ...base, FAST_CACHE_ZSTD_LONG: "27" } },
-        { label: "fast-long29", action: "fast", env: { ...base, FAST_CACHE_ZSTD_LONG: "29" } },
         {
             label: "fast-long29-l1",
             action: "fast",
             env: { ...base, FAST_CACHE_ZSTD_LEVEL: "1", FAST_CACHE_ZSTD_LONG: "29" }
+        },
+        {
+            label: "fast-c16",
+            action: "fast",
+            env: { ...base, CACHE_UPLOAD_CONCURRENCY: "16" }
+        },
+        {
+            label: "fast-c32",
+            action: "fast",
+            env: { ...base, CACHE_UPLOAD_CONCURRENCY: "32" }
+        },
+        {
+            label: "fast-contig",
+            action: "fast",
+            env: { ...base, FAST_CACHE_UPLOAD_CONTIGUOUS: "1" }
+        },
+        {
+            label: "fast-block8",
+            action: "fast",
+            env: { ...base, FAST_CACHE_UPLOAD_BLOCK_SIZE: String(8 * 1024 * 1024) }
+        },
+        {
+            label: "fast-preall16",
+            action: "fast",
+            env: {
+                ...base,
+                FAST_CACHE_PRECONNECT_ALL: "1",
+                FAST_CACHE_PRECONNECT_COUNT: "16"
+            }
         }
     ];
-    if (platform === "macos") {
-        variants.push({
-            label: "fast-sync-read",
-            action: "fast",
-            env: { ...base, FAST_CACHE_SYNC_READ: "1" }
-        });
-    }
-    if (ecosystem === "python" || ecosystem === "c") {
-        variants.push({
-            label: "fast-block16",
-            action: "fast",
-            env: { ...base, FAST_CACHE_UPLOAD_BLOCK_SIZE: String(16 * 1024 * 1024) }
-        });
-    }
-    if (ecosystem === "c") {
-        variants.push(
-            {
-                label: "fast-preconnect8",
-                action: "fast",
-                env: { ...base, FAST_CACHE_PRECONNECT_COUNT: "8" }
-            },
-            {
-                label: "fast-preconnect16",
-                action: "fast",
-                env: { ...base, FAST_CACHE_PRECONNECT_COUNT: "16" }
-            }
-        );
-    }
     const saves: any[] = [];
     for (let round = 1; round <= rounds; round++) {
         const ordered = round % 2 === 1 ? variants : [...variants].reverse();
@@ -2730,7 +2729,10 @@ async function timedStage<T>(fn: () => Promise<T>): Promise<{
     };
 }
 
-async function* stripOwnMarker(source: AsyncIterable<Uint8Array>): AsyncGenerator<Uint8Array> {
+async function* stripOwnMarker(
+    source: AsyncIterable<Uint8Array>,
+    stats?: { strippedBytes: number }
+): AsyncGenerator<Uint8Array> {
     const marker = SINGLE_STREAM_MARKER;
     let pending: Uint8Array[] = [];
     let total = 0;
@@ -2750,6 +2752,7 @@ async function* stripOwnMarker(source: AsyncIterable<Uint8Array>): AsyncGenerato
             buffer.byteLength >= marker.byteLength &&
             buffer.subarray(0, marker.byteLength).equals(marker)
         ) {
+            if (stats) stats.strippedBytes = marker.byteLength;
             if (buffer.byteLength > marker.byteLength) {
                 yield buffer.subarray(marker.byteLength);
             }
@@ -2791,6 +2794,7 @@ async function measureDownloadDecompress(
     const stageStart = performance.now();
     let inputBytes = 0;
     let outputBytes = 0;
+    const markerStats = { strippedBytes: 0 };
     if (!options.decompress) {
         for await (const chunk of source) inputBytes += chunk.byteLength;
     } else {
@@ -2803,7 +2807,7 @@ async function measureDownloadDecompress(
         })();
         consumer.catch(error => decompressor.destroy(error as Error));
         try {
-            for await (const chunk of stripOwnMarker(source)) {
+            for await (const chunk of stripOwnMarker(source, markerStats)) {
                 inputBytes += chunk.byteLength;
                 if (!decompressor.write(chunk)) await waitForDrain(decompressor);
             }
@@ -2816,9 +2820,12 @@ async function measureDownloadDecompress(
         }
     }
     const stageMs = Math.round(performance.now() - stageStart);
-    if (stream.contentLength !== undefined && inputBytes !== stream.contentLength) {
+    if (
+        stream.contentLength !== undefined &&
+        inputBytes + markerStats.strippedBytes !== stream.contentLength
+    ) {
         throw new Error(
-            `restore-stages size mismatch: expected ${stream.contentLength}, got ${inputBytes}`
+            `restore-stages size mismatch: expected ${stream.contentLength}, got ${inputBytes + markerStats.strippedBytes}`
         );
     }
     return {
@@ -2828,6 +2835,7 @@ async function measureDownloadDecompress(
         totalMs: lookupMs + connectMs + stageMs,
         inputBytes,
         outputBytes,
+        markerBytes: markerStats.strippedBytes,
         parallel,
         concurrency: stream.concurrency ?? concurrency,
         contentLength: stream.contentLength ?? null
