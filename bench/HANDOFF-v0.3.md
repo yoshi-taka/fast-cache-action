@@ -563,6 +563,41 @@
   network floors block extractor-only work on 19/36
   (`bench/v0.3-restore-stages.md`).
 
+## Update 3 (latest 2026-12-21): archive-level L2/L3 restore, host prediction, transfer structure
+
+- **Default remains L3/c8 provisionally.** Archive-level split run
+  `50900361631` (16 conditions; L3/L2 generated once with upload c8 fixed,
+  restored on 2 independent VMs x 3 alternating rounds/level; upload
+  concurrency completely removed): 29 paired VM samples, all-condition
+  median delta L2 vs L3 **-1.28%** (mean -1.12%); for +4-5% archive bytes
+  subset median **+1.68%**, mean +1.34%; >=5% subset median +2.58%. Per
+  condition spread -17.5%..+14.2% even for c with 0% bytes. The earlier
+  3-way L2 Restore -5.9 pts was mostly run/shard noise, and the matrix's
+  apparent L2 Restore gain was also noise; working estimate is ~1-2%
+  Restore penalty for 4-5% larger archives. L2 remains opt-in for
+  save-heavy/low-repeat jobs (`bench/v0.3-archive-level-restore.md`).
+- **Blob host prediction / TLS reuse (`50892512388`, netprobe + 48-key
+  probe):** no deterministic pre-lookup host identifier found: 48 keys
+  produced 18 shards; top 8 observed hosts cover 65%, old 16-host list ~90%;
+  weighted random assignment. Bun `node:tls` session resumption is not
+  working (`isSessionReused=false`, no meaningful handshake gain). Keep-alive
+  connection reuse works and is much faster on the second request (same
+  local port; e.g. linux-x64 blob 134 -> 29 ms). Do **not** adopt speculative
+  blob preconnect with 120 ms waits; if experimented, limit to a few
+  candidates and only use sockets already ready.
+- **Transfer time structure (`bench/v0.3-transfer-structure.md`,
+  `50900361631` 138 range-based restores):** initial range headers slower
+  than follow ranges in 92.8% of restores (p50 195 vs 114 ms); per-range
+  throughput p10/p50/p90 7.3/30.6/134.5 MiB/s; consumer stalls waiting for
+  in-order ranges p50 184 ms / p90 2.2 s, with later ranges already ready in
+  up to 7 stalls (p90); remaining action work after last network byte p50
+  287 ms / p90 664 ms. Network and extraction already overlap heavily; large
+  file-heavy caches become extraction-bound before download finishes.
+- **Cold-start decomposition docs:** `bench/v0.3-restore-coldstart.md`
+  covers startup 52.4 ms Node vs 20.3 ms Bun direct, cold lookup 103 ms +
+  connect 164 ms, no connect->extract gap (0.5 ms), netprobe DNS/TCP/TLS,
+  host/TLS/reuse findings.
+
 ## Next steps (priority order)
 
 1. **P0 verify 50% restore reachability in the real service (currently not met)**
