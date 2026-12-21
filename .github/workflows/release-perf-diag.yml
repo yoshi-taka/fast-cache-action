@@ -33,6 +33,10 @@ on:
         description: "Concurrent floor condition jobs"
         required: false
         default: "8"
+      mac_runner_os:
+        description: "Optional macOS runner label override (e.g. macos-14)"
+        required: false
+        default: ""
       frames_ecosystems:
         description: "Frames suite ecosystems (default all 9)"
         required: false
@@ -136,7 +140,7 @@ jobs:
       fail-fast: false
       max-parallel: ${{ fromJSON(inputs.floor_max_parallel) }}
       matrix: ${{ fromJSON(needs.floor-plan.outputs.matrix) }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ inputs.mac_runner_os != '' && matrix.platform == 'macos' && inputs.mac_runner_os || matrix.os }}
     timeout-minutes: 90
     permissions:
       contents: read
@@ -1155,7 +1159,7 @@ jobs:
       fail-fast: false
       max-parallel: ${{ fromJSON(inputs.comp_max_parallel) }}
       matrix: ${{ fromJSON(needs.comp-plan.outputs.matrix) }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ inputs.mac_runner_os != '' && matrix.platform == 'macos' && inputs.mac_runner_os || matrix.os }}
     timeout-minutes: 120
     permissions:
       contents: read
