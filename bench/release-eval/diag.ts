@@ -31,6 +31,8 @@ import { zstdCompressSync } from "node:zlib";
 import { AzureBlockSink, openDownload } from "../../src/cache/http";
 import { downloadConcurrency, isAzureBlobUrl, openRanges } from "../../src/cache/ranges";
 import { createCacheEntryV2, finalizeCacheEntryV2, v2Client } from "../../src/cache/v2";
+import { streamArchive } from "../../src/cache/save";
+import { detectCompressionMethod } from "../../src/cache/version";
 import { CompressionMethod } from "../../src/constants";
 import { createDecompressor, waitForDrain } from "../../src/archive/compression";
 import { SINGLE_STREAM_MARKER } from "../../src/archive/framed";
@@ -2911,6 +2913,83 @@ async function extractLocalArchiveTo(
     }
 }
 
+
+class LocalDiscardSink {
+    private bytes = 0;
+    async write(chunk: Uint8Array): Promise<void> {
+        this.bytes += chunk.byteLength;
+    }
+    async finish(): Promise<{ size: number }> {
+        return { size: this.bytes };
+    }
+}
+
+async function runSaveLocal(): Promise<any> {
+    const condition = `${ecosystem}-${platform}`;
+    if (!SAVE_TUNING_TARGETS.has(condition)) {
+        return { suite: "save-local", skipped: true, reason: "not in P0 save target set" };
+    }
+    runHelper(["warm"]);
+    const tools = probeTools();
+    const base = { FAST_CACHE_ADAPTIVE_COMPRESSION: "0" };
+    const variants: Array<{ label: string; env: Record<string, string> }> = [
+        { label: "l3", env: { ...base } },
+        { label: "l1", env: { ...base, FAST_CACHE_ZSTD_LEVEL: "1" } },
+        { label: "l2", env: { ...base, FAST_CACHE_ZSTD_LEVEL: "2" } },
+        { label: "long29", env: { ...base, FAST_CACHE_ZSTD_LONG: "29" } },
+        {
+            label: "long29-l1",
+            env: { ...base, FAST_CACHE_ZSTD_LEVEL: "1", FAST_CACHE_ZSTD_LONG: "29" }
+        },
+        { label: "t0", env: { ...base, FAST_CACHE_ZSTD_THREADS: "0" } },
+        { label: "t2", env: { ...base, FAST_CACHE_ZSTD_THREADS: "2" } }
+    ];
+    if (platform === "macos") {
+        variants.push(
+            {
+                label: "sync-read",
+                env: { ...base, FAST_CACHE_SYNC_READ: "1" }
+            },
+            {
+                label: "nativewalk",
+                env: { ...base, FAST_CACHE_NATIVE_WALK: "1" }
+            }
+        );
+    }
+    const method = detectCompressionMethod();
+    const roots = [cachePath];
+    const workspace = workspacePath();
+    const saves: any[] = [];
+    const appliedKeys = new Set(variants.flatMap(v => Object.keys(v.env)));
+    for (let round = 1; round <= rounds; round++) {
+        const ordered = round % 2 === 1 ? variants : [...variants].reverse();
+        for (const variant of ordered) {
+            const savedEnv: Record<string, string | undefined> = {};
+            for (const key of appliedKeys) savedEnv[key] = process.env[key];
+            Object.assign(process.env, variant.env);
+            try {
+                const sink = new LocalDiscardSink();
+                const started = performance.now();
+                const result = await streamArchive(roots, workspace, method, sink, () => undefined);
+                const ms = Math.round(performance.now() - started);
+                saves.push({ label: variant.label, round, ms, bytes: result.size });
+                console.log(`save-local ${variant.label} r${round}: ${ms}ms bytes=${result.size}`);
+            } finally {
+                for (const key of appliedKeys) {
+                    if (savedEnv[key] === undefined) delete process.env[key];
+                    else process.env[key] = savedEnv[key];
+                }
+            }
+        }
+    }
+    return {
+        suite: "save-local",
+        tools,
+        variants: variants.map(v => ({ label: v.label, env: v.env })),
+        saves
+    };
+}
+
 async function runRestoreStages(): Promise<any> {
     runHelper(["warm"]);
     const tools = probeTools();
@@ -3358,6 +3437,7 @@ try {
     else if (suite === "restore-tuning") payload = await runRestoreTuning();
     else if (suite === "save-tuning") payload = await runSaveTuning();
     else if (suite === "restore-stages") payload = await runRestoreStages();
+    else if (suite === "save-local") payload = await runSaveLocal();
     else if (suite === "ldm-memory") payload = await runLdmMemory();
     else throw new Error(`unknown DIAG_SUITE ${suite}`);
 } catch (error) {
