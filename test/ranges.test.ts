@@ -39,7 +39,8 @@ const variantEnv = [
     "FAST_CACHE_ADAPTIVE_HEDGE_POLL_MS",
     "FAST_CACHE_ADAPTIVE_HEDGE_MARGIN",
     "FAST_CACHE_ADAPTIVE_HEDGE_MAX_HEDGES",
-    "FAST_CACHE_ADAPTIVE_HEDGE_MAX_CONCURRENT"
+    "FAST_CACHE_ADAPTIVE_HEDGE_MAX_CONCURRENT",
+    "FAST_CACHE_RANGE_STREAM_CHUNK_BYTES"
 ];
 const releases: Array<() => void> = [];
 function setVariantEnv(variant: string, env: Record<string, string> = {}): void {
@@ -770,7 +771,7 @@ test("variant H streams follow-range chunks before the whole range arrives", asy
             }
         });
     });
-    setVariantEnv("H");
+    setVariantEnv("H", { FAST_CACHE_RANGE_STREAM_CHUNK_BYTES: "64" });
     const stream = await openRanges(url, { concurrency: 3, blockBytes: 128 });
     const iterator = stream.rest[Symbol.asyncIterator]();
     // Drain any initial-range remainder first.

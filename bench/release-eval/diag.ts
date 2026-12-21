@@ -3626,6 +3626,7 @@ function rangeVariantSpecs(): Array<{ label: string; env: Record<string, string>
         FAST_CACHE_RANGE_RESERVE_CONNECTIONS: "2",
         FAST_CACHE_RANGE_MAX_DUPLICATE_PCT: "5",
         FAST_CACHE_RANGE_MAX_DUPLICATE_BYTES: String(16 * 1024 * 1024),
+        FAST_CACHE_RANGE_STREAM_CHUNK_BYTES: process.env["RANGE_STREAM_CHUNK_BYTES"] ?? "262144",
         FAST_CACHE_RANGE_MAX_RETRIES: process.env["RANGE_MAX_RETRIES"] ?? "1",
         FAST_CACHE_RANGE_RETRY_DELAY_MS: process.env["RANGE_RETRY_DELAY_MS"] ?? "50",
         FAST_CACHE_ADAPTIVE_HEDGE_MIN_REMAINING_BYTES:

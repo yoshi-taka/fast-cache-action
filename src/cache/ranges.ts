@@ -1026,6 +1026,8 @@ interface HeadRangeEntry {
     progress: Array<{ t: number; bytes: number }>;
     retries: number;
     hedgeAttempts: number;
+    pending: Uint8Array | null;
+    pendingUsed: number;
 }
 
 function medianOf(values: number[]): number {
@@ -1093,6 +1095,10 @@ async function openRangesHeadStream(
     })();
 
     const maxRetries = Math.floor(rangeNumberEnv("FAST_CACHE_RANGE_MAX_RETRIES", 1));
+    const streamChunkBytes = Math.max(
+        1,
+        Math.floor(rangeNumberEnv("FAST_CACHE_RANGE_STREAM_CHUNK_BYTES", 256 * 1024))
+    );
     const retryDelayMs = Math.floor(rangeNumberEnv("FAST_CACHE_RANGE_RETRY_DELAY_MS", 50));
     const hedgeMargin = rangeNumberEnv("FAST_CACHE_ADAPTIVE_HEDGE_MARGIN", 1.5);
     const hedgeMinRemaining = Math.floor(
@@ -1286,6 +1292,39 @@ async function openRangesHeadStream(
     let hedgeReserved = 0;
     let completedBodies = 0;
 
+    // Coalesce network fragments into fresh owned chunks. A chunk is never
+    // rewritten after it is queued for the consumer; no buffer is reused.
+    const appendOwnedChunk = (entry: HeadRangeEntry, chunk: Uint8Array): void => {
+        let offset = 0;
+        while (offset < chunk.byteLength) {
+            if (entry.pending === null) {
+                entry.pending = new Uint8Array(streamChunkBytes);
+                entry.pendingUsed = 0;
+            }
+            const take = Math.min(
+                chunk.byteLength - offset,
+                entry.pending.byteLength - entry.pendingUsed
+            );
+            entry.pending.set(chunk.subarray(offset, offset + take), entry.pendingUsed);
+            entry.pendingUsed += take;
+            offset += take;
+            if (entry.pendingUsed === entry.pending.byteLength) {
+                entry.chunks.push(entry.pending);
+                entry.pending = null;
+                entry.pendingUsed = 0;
+                wake(entry);
+            }
+        }
+    };
+    const flushPending = (entry: HeadRangeEntry): void => {
+        if (entry.pending !== null && entry.pendingUsed > 0) {
+            entry.chunks.push(entry.pending.subarray(0, entry.pendingUsed));
+            wake(entry);
+        }
+        entry.pending = null;
+        entry.pendingUsed = 0;
+    };
+
     const failAll = (error: unknown): void => {
         if (failure === undefined) failure = error;
         parentController.abort();
@@ -1318,6 +1357,7 @@ async function openRangesHeadStream(
 
     const completeBody = (entry: HeadRangeEntry, rateOverride?: number): void => {
         if (entry.done) return;
+        flushPending(entry);
         entry.done = true;
         entry.completedAt = performance.now();
         telemetryField(entry.index + 1, "bodyDoneMs", nowOffset());
@@ -1409,16 +1449,15 @@ async function openRangesHeadStream(
                         entry.progress.push({ t: now, bytes: local });
                         telemetryField(entry.index + 1, "firstChunkMs", nowOffset());
                     }
-                    // Owned chunk hand-off: this code never mutates the chunk
-                    // after accepting it. The consumer owns it once yielded.
-                    entry.chunks.push(chunk);
+                    // Copy fragments into a fresh owned chunk. This code never
+                    // reuses or mutates a chunk after hand-off to the consumer.
                     local += chunk.byteLength;
                     entry.received = local;
                     counters.wireBytes += chunk.byteLength;
                     entry.lastProgressAt = now;
                     entry.progress.push({ t: now, bytes: local });
                     if (entry.progress.length > 128) entry.progress.shift();
-                    wake(entry);
+                    appendOwnedChunk(entry, chunk);
                 };
                 if (stream.first.byteLength > 0) accept(stream.first);
                 for await (const chunk of stream.rest) {
@@ -1487,7 +1526,9 @@ async function openRangesHeadStream(
             completedAt: null,
             progress: [],
             retries: 0,
-            hedgeAttempts: 0
+            hedgeAttempts: 0,
+            pending: null,
+            pendingUsed: 0
         };
         entries.set(index, entry);
         telemetry(index + 1, {
@@ -1659,6 +1700,7 @@ async function openRangesHeadStream(
                 for (const other of [...entry.controllers]) {
                     if (other !== controller) other.abort();
                 }
+                flushPending(entry);
                 let skip = Math.min(overlap, remaining);
                 for (const chunk of hedgeChunks) {
                     if (skip >= chunk.byteLength) {
@@ -1667,7 +1709,7 @@ async function openRangesHeadStream(
                     }
                     const piece = skip > 0 ? chunk.subarray(skip) : chunk;
                     skip = 0;
-                    if (piece.byteLength > 0) entry.chunks.push(piece);
+                    if (piece.byteLength > 0) appendOwnedChunk(entry, piece);
                 }
                 entry.received = entry.size;
                 entry.hedgeWon = true;
