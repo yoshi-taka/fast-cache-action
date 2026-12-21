@@ -274,3 +274,87 @@ gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
 
 Artifacts are `diag-place-*`; summarize with
 `bench/release-eval/placement-report.ts`.
+
+## pnpm store structure analysis
+
+`pnpm-structure` runs the warmed `vitejs/vite` pnpm install and analyzes the
+store before any compression: file/inode counts, logical bytes, exact content
+hashes (duplicate bytes by path and by distinct inode), store layout
+(`files`, `dir-clone-cache`, `index.db`), extension/size distributions and
+sampled MinHash-LSH similarity components.
+
+```sh
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=pnpm-structure -f comp_ecosystems=pnpm \
+  -f comp_platforms=linux-x64,linux-arm64,macos,windows \
+  -f comp_max_parallel=4
+```
+
+Artifacts are `diag-pstore-*`; summarize with
+`bench/release-eval/pnpm-structure-report.ts`. Findings are in
+[`bench/v0.3-pnpm-structure.md`](../v0.3-pnpm-structure.md).
+
+## Single-pass ordered writer (low-cost placement candidates)
+
+`src/archive/orderedWriter.ts` is an env-gated research path
+(`FAST_CACHE_PLACEMENT`) used when `createArchiveStream` builds a tar. It
+collects a metadata index (native walker `encode=false` metadata on Linux,
+JS metadata walk on other hosts), applies the ordering policy and streams
+file bytes directly into tar headers; it never creates an intermediate raw
+tar. Modes: `pass` (metadata index baseline), `dir` (local per-directory
+sort by extension/basename/size), `window` (fixed entry window,
+`FAST_CACHE_PLACEMENT_WINDOW`, default 128), `large` (sampled MinHash-LSH
+clustering only for files ≥ `FAST_CACHE_PLACEMENT_LARGE_MIB`, default 1),
+and global metadata-only controls `path`/`ext`/`sizeext`/`basename`.
+`order-action` runs the real branch Save+Restore action with selected modes
+and LDM windows; `ordered` compares single-pass generation time and
+compression ratios without any action upload.
+
+```sh
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=ordered -f comp_ecosystems=pnpm,java,ruby,go,playwright,rust \
+  -f comp_platforms=linux-x64,linux-arm64,macos,windows \
+  -f comp_rounds=1 -f comp_max_parallel=8
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=order-action -f comp_ecosystems=pnpm -f comp_platforms=macos \
+  -f comp_rounds=2 -f comp_max_parallel=1
+```
+
+Artifacts are `diag-order-*` / `diag-orderact-*`; summarize with
+`bench/release-eval/ordered-report.ts` and
+`bench/release-eval/action-variants-report.ts`.
+
+## LDM memory/speed action sweep
+
+`ldm-memory` runs the branch Save+Restore action with `fast-l3` and
+`FAST_CACHE_ZSTD_LONG=22..29` (fixed L3, adaptive off), capturing wall time,
+archive bytes, process-tree peak RSS (via `ps` sampling on POSIX) and CPU
+metrics from the action. Intended for Java/Ruby/Go small-window evaluation:
+
+```sh
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=ldm-memory -f comp_ecosystems=java,ruby,go \
+  -f comp_platforms=linux-x64,linux-arm64,macos,windows \
+  -f comp_rounds=2 -f comp_max_parallel=8
+```
+
+Artifacts are `diag-ldmmem-*`; summarize with
+`bench/release-eval/action-variants-report.ts`.
+
+## Three-way 36-condition release performance
+
+The existing `release-perf.yml` dispatch on `research/v0.3-performance`
+adds a third `candidate` arm (the dispatched branch checkout with
+`FAST_CACHE_ADAPTIVE_COMPRESSION=0`, i.e. validated default hardlink/macOS
+improvements with experimental opt-ins disabled) alongside v0.2.0 and
+actions/cache v6.1.0:
+
+```sh
+gh workflow run release-perf.yml --ref research/v0.3-performance \
+  -f ecosystems=go,npm,pnpm,rust,python,java,ruby,c,playwright \
+  -f platforms=linux-x64,linux-arm64,macos,windows \
+  -f rounds=2 -f max_parallel=4
+```
+
+Artifacts are `release-perf-*`; report with
+`bench/release-eval/report-3way.ts`.

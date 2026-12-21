@@ -92,9 +92,9 @@ lines.push("");
 lines.push(`Conditions: ${results.length}. Baseline: ${baseline}. Medians across condition-round samples.`);
 lines.push("");
 lines.push(
-    "| Variant | Samples | Archive MiB | Archive saving | Save ms | Save delta | Save RSS MiB | Restore ms | Restore delta | Restore RSS MiB | Restore+save RSS peak |"
+    "| Variant | Samples | Archive MiB | Archive saving | Save ms | Save delta | Save CPU ms | Save RSS MiB | Restore ms | Restore delta | Restore CPU ms | Restore RSS MiB | Peak RSS MiB |"
 );
-lines.push("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+lines.push("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
 for (const label of variants) {
     const saves: any[] = [];
     const restores: any[] = [];
@@ -122,10 +122,20 @@ for (const label of variants) {
             .map(r => r.treePeakRssBytes ?? r.metrics?.peakRssBytes)
             .filter(Number.isFinite)
     );
+    const saveCpu = median(
+        saves
+            .map(s => (s.uploadMeta?.cpuUserMs ?? 0) + (s.uploadMeta?.cpuSystemMs ?? 0))
+            .filter(Number.isFinite)
+    );
+    const restoreCpu = median(
+        restores
+            .map(r => (r.metrics?.cpuUserMs ?? 0) + (r.metrics?.cpuSystemMs ?? 0))
+            .filter(Number.isFinite)
+    );
     lines.push(
         `| ${label} | ${saves.length} | ${mib(bytes)} | ${pct(((baseBytes - bytes) / baseBytes) * 100)} | ` +
-            `${ms(saveMs)} | ${pct(((saveMs - baseSaveMs) / baseSaveMs) * 100)} | ${mib(saveRss)} | ` +
-            `${ms(restoreMs)} | ${pct(((restoreMs - baseRestoreMs) / baseRestoreMs) * 100)} | ${mib(restoreRss)} | ${mib(Math.max(saveRss, restoreRss))} |`
+            `${ms(saveMs)} | ${pct(((saveMs - baseSaveMs) / baseSaveMs) * 100)} | ${ms(saveCpu)} | ${mib(saveRss)} | ` +
+            `${ms(restoreMs)} | ${pct(((restoreMs - baseRestoreMs) / baseRestoreMs) * 100)} | ${ms(restoreCpu)} | ${mib(restoreRss)} | ${mib(Math.max(saveRss, restoreRss))} |`
     );
 }
 lines.push("");
