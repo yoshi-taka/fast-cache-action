@@ -458,19 +458,40 @@ export class TarExtractor {
                 throw new ArchiveError(`${unsafe}: ${entryName}`);
             }
         }
-        let target: string;
+        let target: string | undefined;
         if (path.sep === "/" && this.destination !== "/" && !NON_CANONICAL.test(entryName)) {
             target = `${this.destination}/${entryName}`;
         } else if (
             this.fastParent &&
+            path.sep === "/" &&
+            entryName.startsWith("/") &&
+            !NON_CANONICAL.test(entryName) &&
+            this.allowedRoots.some(
+                root => entryName === root || entryName.startsWith(`${root}/`)
+            )
+        ) {
+            target = entryName;
+        } else if (
+            this.fastParent &&
             path.sep === "\\" &&
-            !path.isAbsolute(entryName) &&
             !entryName.includes("\\") &&
             !NON_CANONICAL.test(entryName) &&
             !/^[a-zA-Z]:/.test(entryName)
         ) {
             target = `${this.destination}\\${entryName.replace(/\//g, "\\")}`;
-        } else {
+        } else if (
+            this.fastParent &&
+            path.sep === "\\" &&
+            /^[a-zA-Z]:\//.test(entryName) &&
+            !entryName.includes("\\") &&
+            !NON_CANONICAL.test(entryName)
+        ) {
+            const candidate = entryName.replace(/\//g, "\\");
+            if (this.allowedRoots.some(root => isUnderNormalized(candidate, root))) {
+                target = candidate;
+            }
+        }
+        if (target === undefined) {
             const normalized = isWindows() ? entryName.replace(/\//g, "\\") : entryName;
             target = path.isAbsolute(normalized)
                 ? path.normalize(normalized)
