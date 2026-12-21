@@ -149,4 +149,6 @@ gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
 `frames_ecosystems` and `frames_platforms` narrow the matrix like the floor
 suite. Artifacts are `diag-frames-<ecosystem>-<platform>-<attempt>` containing
 `diag-results/result.json`; `bench/release-eval/frames-report.ts` summarizes
-the artifacts and paired deltas.
+the artifacts and paired deltas. The completed 36-condition comparison and
+its findings are in
+[`bench/v0.3-stream-frames.md`](../v0.3-stream-frames.md).
