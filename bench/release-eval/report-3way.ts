@@ -198,12 +198,15 @@ interface ComparisonStats {
     deltaP50: number | null;
     deltaP95: number | null;
     deltaMean: number | null;
+    lossOver5: number;
+    lossOver5Pct: number | null;
     gapTo50Pts: number | null;
 }
 
 function computeStats(
     comparison: (typeof COMPARISONS)[number],
-    op: (typeof OPS)[number]
+    op: (typeof OPS)[number],
+    filter?: (result: Result) => boolean
 ): ComparisonStats {
     const left: number[] = [];
     const right: number[] = [];
@@ -212,6 +215,7 @@ function computeStats(
     let losses = 0;
     let ties = 0;
     for (const result of results) {
+        if (filter && !filter(result)) continue;
         const samples = samplesByResult.get(result) ?? [];
         const rounds = [...new Set(samples.map(s => s.round))];
         for (const round of rounds) {
@@ -231,6 +235,7 @@ function computeStats(
         }
     }
     const deltaP50 = median(deltas);
+    const lossOver5 = deltas.filter(value => value > 5).length;
     return {
         n: deltas.length,
         wins,
@@ -243,6 +248,8 @@ function computeStats(
         deltaP50,
         deltaP95: percentile(deltas, 95),
         deltaMean: mean(deltas),
+        lossOver5,
+        lossOver5Pct: deltas.length ? (lossOver5 / deltas.length) * 100 : null,
         gapTo50Pts: deltaP50 === null ? null : Math.round((50 + deltaP50) * 10) / 10
     };
 }
@@ -276,11 +283,12 @@ for (const comparison of COMPARISONS) {
     if (!rows.some(row => row.stats.n > 0)) continue;
     lines.push(`### ${comparison.label}`);
     lines.push("");
-    lines.push("| Operation | n | Wins/Losses/Ties | Left P50 | Right P50 | Left P95 | Right P95 | Median delta | Mean delta | P95 delta | Gap to 50% |");
-    lines.push("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+    lines.push("| Operation | n | Wins/Losses/Ties | Loss>5% | Left P50 | Right P50 | Left P95 | Right P95 | Median delta | Mean delta | P95 delta | Gap to 50% |");
+    lines.push("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
     for (const { op, stats } of rows) {
         lines.push(
             `| ${op.label} | ${stats.n} | ${stats.wins}/${stats.losses}/${stats.ties} | ` +
+                `${stats.lossOver5} (${stats.lossOver5Pct === null ? "–" : `${stats.lossOver5Pct.toFixed(1)}%`}) | ` +
                 `${fmtMs(stats.leftP50)} | ${fmtMs(stats.rightP50)} | ${fmtMs(stats.leftP95)} | ${fmtMs(stats.rightP95)} | ` +
                 `${fmtPct(stats.deltaP50)} | ${fmtPct(stats.deltaMean)} | ${fmtPct(stats.deltaP95)} | ` +
                 `${stats.gapTo50Pts === null ? "–" : `${stats.gapTo50Pts.toFixed(1)} pts`} |`
@@ -288,6 +296,54 @@ for (const comparison of COMPARISONS) {
     }
     lines.push("");
 }
+
+const candidateVsUpstream = COMPARISONS[0];
+const candidateVsV02 = COMPARISONS[2];
+for (const [title, key, values] of [
+    ["By platform (candidate vs actions/cache)", "platform", ["linux-x64", "linux-arm64", "macos", "windows"]],
+    [
+        "By ecosystem (candidate vs actions/cache)",
+        "ecosystem",
+        ["c", "go", "java", "npm", "playwright", "pnpm", "python", "ruby", "rust"]
+    ]
+] as const) {
+    lines.push(`## ${title}`);
+    lines.push("");
+    lines.push("| Group | Save delta (gap) | Restore delta (gap) | Restore+install/build delta | Win/Loss (Save) | Loss>5% (Save) | Win/Loss (Restore) |");
+    lines.push("|---|---:|---:|---:|---:|---:|---:|");
+    for (const value of values) {
+        const filter = (result: Result) => (result as any)[key] === value;
+        const save = computeStats(candidateVsUpstream, OPS[0], filter);
+        const restore = computeStats(candidateVsUpstream, OPS[1], filter);
+        const restoreTotal = computeStats(candidateVsUpstream, OPS[2], filter);
+        if (!save.n) continue;
+        const gap = (stats: ComparisonStats) =>
+            stats.gapTo50Pts === null ? "–" : `${stats.gapTo50Pts.toFixed(1)} pts`;
+        lines.push(
+            `| ${value} | ${fmtPct(save.deltaP50)} (${gap(save)}) | ${fmtPct(restore.deltaP50)} (${gap(restore)}) | ` +
+                `${fmtPct(restoreTotal.deltaP50)} | ${save.wins}/${save.losses} | ` +
+                `${save.lossOver5}/${save.n} | ${restore.wins}/${restore.losses} |`
+        );
+    }
+    lines.push("");
+}
+
+lines.push("## Candidate vs v0.2.0 by platform");
+lines.push("");
+lines.push("| Platform | Save delta | Restore delta | Restore+install/build delta | Save Wins/Losses | Loss>5% (Save) |");
+lines.push("|---|---:|---:|---:|---:|---:|");
+for (const value of ["linux-x64", "linux-arm64", "macos", "windows"]) {
+    const filter = (result: Result) => result.platform === value;
+    const save = computeStats(candidateVsV02, OPS[0], filter);
+    const restore = computeStats(candidateVsV02, OPS[1], filter);
+    const restoreTotal = computeStats(candidateVsV02, OPS[2], filter);
+    if (!save.n) continue;
+    lines.push(
+        `| ${value} | ${fmtPct(save.deltaP50)} | ${fmtPct(restore.deltaP50)} | ${fmtPct(restoreTotal.deltaP50)} | ` +
+            `${save.wins}/${save.losses} | ${save.lossOver5}/${save.n} |`
+    );
+}
+lines.push("");
 
 lines.push("## Per-condition candidate vs actions/cache (paired median)");
 lines.push("");
