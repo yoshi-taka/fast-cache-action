@@ -22,6 +22,7 @@ import {
     writeSync
 } from "node:fs";
 import * as path from "node:path";
+import { cpus } from "node:os";
 import { zstdCompressSync } from "node:zlib";
 
 import { AzureBlockSink, openDownload } from "../../src/cache/http";
@@ -32,6 +33,7 @@ import { createDecompressor, waitForDrain } from "../../src/archive/compression"
 import { FrameDecoderPool, feedFramedStreamParallel } from "../../src/archive/parallelFrames";
 import { TarExtractor } from "../../src/archive/reader";
 import { allowedRootsForPatterns, workspacePath } from "../../src/archive/paths";
+import { createArchiveStream } from "../../src/archive/writer";
 
 type Variant = "fast" | "upstream";
 interface VariantSpec {
@@ -998,6 +1000,102 @@ async function runPdecompress(): Promise<any> {
     return { suite: "pdecompress", tools, archives, results };
 }
 
+/**
+ * Compression ratio/speed study on the exact uncompressed tar stream:
+ * - materialize raw tar once from the warmed cache using createArchiveStream;
+ * - run zstd CLI variants over the same raw tar through stdin (same streaming
+ *   input as the Save path) with the production default thread count;
+ * - compare baseline level 3 with larger window logs, long-distance matching
+ *   (LDM window 27/29) and higher strategies at level 3.
+ */
+async function runCompression(): Promise<any> {
+    runHelper(["warm"]);
+    const tools = probeTools();
+    const rawFile = path.join(diagTmp, "compression-raw.tar");
+    const outFile = path.join(diagTmp, "compression-out.zst");
+    const fd = openSync(rawFile, "w");
+    let rawBytes = 0;
+    const rawStart = performance.now();
+    try {
+        const source = createArchiveStream(
+            { workspace: workspacePath(), roots: [cachePath] },
+            null
+        );
+        for await (const chunk of source) {
+            writeAll(fd, chunk);
+            rawBytes += chunk.byteLength;
+        }
+    } finally {
+        closeSync(fd);
+    }
+    const rawMs = Math.round(performance.now() - rawStart);
+    const cpuCount = cpus().length;
+    const defaultThreads = process.platform === "darwin"
+        ? "0"
+        : cpuCount >= 3
+            ? String(cpuCount - 1)
+            : "0";
+    const baseArgs = ["-q", "-3", `-T${defaultThreads}`];
+    const variants = [
+        { label: "l3", args: baseArgs },
+        { label: "wlog24", args: [...baseArgs, "--zstd=wlog=24"] },
+        { label: "wlog27", args: [...baseArgs, "--zstd=wlog=27"] },
+        { label: "long27", args: [...baseArgs, "--long=27"] },
+        { label: "long29", args: [...baseArgs, "--long=29"] },
+        { label: "strategy5", args: [...baseArgs, "--zstd=strategy=5"] },
+        { label: "strategy6", args: [...baseArgs, "--zstd=strategy=6"] }
+    ];
+    const results: any[] = [];
+    try {
+        for (let round = 1; round <= rounds; round++) {
+            const ordered = round % 2 === 1 ? variants : [...variants].reverse();
+            for (const variant of ordered) {
+                rmSync(outFile, { force: true });
+                const inputFd = openSync(rawFile, "r");
+                const outputFd = openSync(outFile, "w");
+                const started = performance.now();
+                let proc;
+                try {
+                    proc = spawnSync("zstd", variant.args, {
+                        stdio: [inputFd, outputFd, "ignore"]
+                    });
+                } finally {
+                    closeSync(inputFd);
+                    closeSync(outputFd);
+                }
+                const ms = Math.round(performance.now() - started);
+                if (proc.error) throw proc.error;
+                if (proc.status !== 0) {
+                    throw new Error(`zstd ${variant.label} failed with status ${proc.status}`);
+                }
+                const bytes = statSync(outFile).size;
+                results.push({
+                    variant: variant.label,
+                    round,
+                    ms,
+                    bytes,
+                    ratioPct: rawBytes > 0 ? Math.round((bytes / rawBytes) * 1000) / 10 : null
+                });
+                console.log(
+                    `compression ${variant.label} r${round}: ${ms}ms ${bytes} bytes ratio=${((bytes / rawBytes) * 100).toFixed(2)}%`
+                );
+            }
+        }
+    } finally {
+        rmSync(outFile, { force: true });
+        rmSync(rawFile, { force: true });
+    }
+    return {
+        suite: "compression",
+        tools,
+        rawBytes,
+        rawMs,
+        defaultThreads,
+        variants: variants.map(variant => ({ label: variant.label, args: variant.args })),
+        results
+    };
+}
+
 let failure: string | undefined;
 let payload: any;
 try {
@@ -1006,6 +1104,7 @@ try {
     else if (suite === "hardlink") payload = await runHardlink();
     else if (suite === "frames") payload = await runFrames();
     else if (suite === "pdecompress") payload = await runPdecompress();
+    else if (suite === "compression") payload = await runCompression();
     else throw new Error(`unknown DIAG_SUITE ${suite}`);
 } catch (error) {
     failure = String((error as Error)?.stack || error);
