@@ -21,7 +21,7 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 
-type Variant = "fast" | "upstream";
+type Variant = "fast" | "upstream" | "candidate";
 
 interface SampleEvent {
     kind: "save" | "restore" | "build" | "test";
@@ -59,7 +59,25 @@ const fastDir = process.env.EVAL_FAST_DIR
 const upstreamDir = process.env.EVAL_UPSTREAM_DIR
     ? path.resolve(workspace, process.env.EVAL_UPSTREAM_DIR)
     : path.join(workspace, ".eval-actions", "upstream");
-const actions: Record<Variant, string> = { fast: fastDir, upstream: upstreamDir };
+const candidateDir = process.env.EVAL_CANDIDATE_DIR
+    ? path.resolve(workspace, process.env.EVAL_CANDIDATE_DIR)
+    : undefined;
+let candidateEnv: Record<string, string> = {};
+if (process.env.EVAL_CANDIDATE_ENV) {
+    try {
+        candidateEnv = JSON.parse(process.env.EVAL_CANDIDATE_ENV) as Record<string, string>;
+    } catch (error) {
+        throw new Error(`Invalid EVAL_CANDIDATE_ENV: ${(error as Error).message}`);
+    }
+}
+const activeVariants: Variant[] = candidateDir
+    ? ["fast", "candidate", "upstream"]
+    : ["fast", "upstream"];
+const actions: Record<Variant, string> = {
+    fast: fastDir,
+    upstream: upstreamDir,
+    candidate: candidateDir ?? fastDir
+};
 
 for (const dir of [resultsDir, metricsDir, logsDir, actionTmp]) {
     mkdirSync(dir, { recursive: true });
@@ -132,7 +150,10 @@ function actionEnv(variant: Variant, key: string, phase: "save" | "restore", fil
     }
     env.GITHUB_OUTPUT = files.output;
     env.GITHUB_STATE = files.state;
-    if (variant === "fast") {
+    if (variant === "candidate") {
+        Object.assign(env, candidateEnv);
+    }
+    if (variant === "fast" || variant === "candidate") {
         env.FAST_CACHE_METRICS_FILE = path.join(metricsDir, `${phase}-${key.replace(keyPrefix + "-", "")}.jsonl`);
     } else {
         delete env.FAST_CACHE_METRICS_FILE;
@@ -334,6 +355,9 @@ async function collect(failure?: string): Promise<void> {
             fastCommit: gitHead(fastDir),
             upstreamRef: process.env.EVAL_UPSTREAM_REF || null,
             upstreamCommit: gitHead(upstreamDir),
+            candidateRef: process.env.EVAL_CANDIDATE_REF || null,
+            candidateCommit: candidateDir ? gitHead(candidateDir) : null,
+            candidateEnv,
             bun: version(bunBin, ["--version"]),
             node: version(nodeBin, ["--version"])
         },
@@ -357,21 +381,22 @@ try {
     mkdirSync(resultsDir, { recursive: true });
     if (!existsSync(timingsFile)) writeFileSync(timingsFile, "");
     console.log(`evaluating ${ecosystem}/${platform} rounds=${rounds} prefix=${keyPrefix}`);
-    console.log(`actions: fast=${fastDir} upstream=${upstreamDir}`);
+    console.log(`actions: fast=${fastDir} upstream=${upstreamDir}${candidateDir ? ` candidate=${candidateDir}` : ""}`);
     runHelper(["warm"]);
 
+    const forward = [...activeVariants];
+    const reverse = [...forward].reverse();
     function variantOrder(round: number, odd: Variant[], even: Variant[]): Variant[] {
         if (orderSetting === "ABBA" || orderSetting === "BAAB") {
-            const first: Variant[] =
-                orderSetting === "ABBA" ? ["fast", "upstream"] : ["upstream", "fast"];
+            const first: Variant[] = orderSetting === "ABBA" ? forward : reverse;
             return round % 2 === 1 ? first : [...first].reverse();
         }
         return round % 2 === 1 ? odd : even;
     }
 
     for (let round = 1; round <= rounds; round++) {
-        const saveOrder = variantOrder(round, ["fast", "upstream"], ["upstream", "fast"]);
-        const restoreOrder = variantOrder(round, ["upstream", "fast"], ["fast", "upstream"]);
+        const saveOrder = variantOrder(round, forward, reverse);
+        const restoreOrder = variantOrder(round, reverse, forward);
         for (const variant of saveOrder) {
             const label = `${variant}-r${round}`;
             runHelper(["snapshot", label]);
