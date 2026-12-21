@@ -2,12 +2,14 @@
  * Save-only entry point. Separate from cli.ts so the Bun/Node bundle used by
  * save actions does not carry the restore parser and download graph.
  */
+import { startupMeta } from "./runtime/startup";
 import "./runtime/early-preconnect";
 import * as core from "./runtime/core";
 import * as metrics from "./metrics";
 import { NullStateProvider, saveImpl, StateProvider } from "./runtime/lifecycle";
 import { releaseUploadPreconnect } from "./cache/uploadPreconnect";
 
+const entryPerfMs = performance.now();
 const trace = process.env["FAST_CACHE_STARTUP_TRACE"] === "1";
 const stamp = (label: string): void => {
     if (trace) process.stderr.write(`[startup] cli ${label} t=${process.uptime().toFixed(3)}s\n`);
@@ -34,6 +36,9 @@ async function main(): Promise<void> {
     }
     stamp("before runMain");
     metrics.begin();
+    for (const [key, value] of Object.entries(startupMeta(entryPerfMs, performance.now()))) {
+        metrics.setMeta(key, value);
+    }
     let code = 0;
     try {
         await saveImpl(mode === "save-only" ? new NullStateProvider() : new StateProvider());

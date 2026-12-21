@@ -11,9 +11,11 @@ const trace = process.env.FAST_CACHE_STARTUP_TRACE === "1";
 const stamp = label => {
     if (trace) console.error("[startup] bootstrap " + label + " t=" + process.uptime().toFixed(3) + "s");
 };
+process.env.FAST_CACHE_BOOTSTRAP_LOADED_MS = String(Date.now());
 stamp("loaded");
 
 function trySpawn(command, args) {
+    process.env.FAST_CACHE_BOOTSTRAP_HANDOFF_MS = String(Date.now());
     return new Promise(resolve => {
         stamp("spawn " + command);
         const child = spawn(command, args, { stdio: "inherit", env: process.env });

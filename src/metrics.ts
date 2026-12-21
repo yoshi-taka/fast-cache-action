@@ -110,6 +110,20 @@ export function setMeta(key: string, value: unknown): void {
     }
 }
 
+/** Record a timestamp relative to metrics.begin(), for cold-start breakdowns. */
+export function mark(name: string): void {
+    if (enabled) {
+        meta[`mark.${name}Ms`] = Math.round((performance.now() - startWall) * 10) / 10;
+    }
+}
+
+/** Record the first timestamp for a mark, keeping later duplicate calls out. */
+export function markOnce(name: string): void {
+    if (enabled && meta[`mark.${name}Ms`] === undefined) {
+        mark(name);
+    }
+}
+
 export async function measure<T>(
     name: string,
     fn: () => Promise<T> | T,

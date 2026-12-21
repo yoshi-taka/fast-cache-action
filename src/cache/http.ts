@@ -12,7 +12,7 @@ import {
     USER_AGENT
 } from "../constants";
 import { HttpError } from "../errors";
-import { addBytes, setMeta } from "../metrics";
+import { addBytes, markOnce, setMeta } from "../metrics";
 import {
     claimUploadPreconnect,
     putWithPreconnectedSocket,
@@ -270,6 +270,9 @@ export async function streamResponse(
         bytes += chunk.byteLength;
         onChunk(chunk);
     });
+    if (first.byteLength > 0) {
+        markOnce("downloadFirstChunk");
+    }
     return {
         status: response.status,
         contentLength,
@@ -294,6 +297,7 @@ export async function openDownload(
     const headers = new Headers(options.headers);
     headers.set("User-Agent", USER_AGENT);
     let response: Response;
+    markOnce("downloadRequestStart");
     try {
         response = await fetch(url, {
             method: "GET",
@@ -305,6 +309,7 @@ export async function openDownload(
         options.signal?.removeEventListener("abort", onAbort);
         throw err;
     }
+    markOnce("downloadResponseHeaders");
     if (!response.ok) {
         const text = await response.text().catch(() => "");
         options.signal?.removeEventListener("abort", onAbort);

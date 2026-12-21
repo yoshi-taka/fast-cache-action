@@ -8,7 +8,7 @@
  */
 import { USER_AGENT } from "../constants";
 import { HttpError } from "../errors";
-import { addBytes, setMeta } from "../metrics";
+import { addBytes, markOnce, setMeta } from "../metrics";
 import { openDownload, streamResponse, type DownloadStream } from "./http";
 import { hostedLinuxRunner, hostedMacRunner, hostedWindowsRunner } from "./config";
 
@@ -176,7 +176,9 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
         return openDownload(url, { idleTimeoutMs, signal: options.signal });
     };
 
+    markOnce("downloadRequestStart");
     const initial = await fetchRange(url, 0, blockBytes - 1, undefined, controller, idleTimeoutMs);
+    markOnce("downloadResponseHeaders");
     // A server that ignored Range is already the full response.
     if (initial.status === 200) {
         return streamResponse(url, initial, controller, { idleTimeoutMs, onChunk });
@@ -294,6 +296,7 @@ export async function openRanges(url: string, options: RangeOptions = {}): Promi
             if (offset !== expected) {
                 throw new Error(`Range ${index} ended after ${offset} of ${expected} bytes`);
             }
+            if (index === followBlocks) markOnce("downloadNetworkLastByte");
             return buffer;
         })();
         // Handle the rejection here, but keep it for the consumer to observe:

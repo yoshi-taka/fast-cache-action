@@ -2037,6 +2037,7 @@ async function spawnWithTreeRss(
     peakChildRssBytes: number | null;
 }> {
     const started = performance.now();
+    options.env = { ...options.env, FAST_CACHE_SPAWN_EPOCH_MS: String(Date.now()) };
     const child = spawn(command, args, {
         cwd: options.cwd,
         env: options.env,
@@ -3178,6 +3179,239 @@ async function runRestoreStages(): Promise<any> {
     };
 }
 
+
+async function invokeRestoreEntry(
+    label: string,
+    round: number,
+    key: string,
+    extraEnv: Record<string, string>,
+    command: string,
+    args: string[]
+): Promise<any> {
+    const output = path.join(diagTmp, `${label}-r${round}-output.txt`);
+    const state = path.join(diagTmp, `${label}-r${round}-state.txt`);
+    const metricsFile = path.join(diagDir, `metrics-${label}-r${round}.jsonl`);
+    writeFileSync(output, "");
+    writeFileSync(state, "");
+    rmSync(metricsFile, { force: true });
+    const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        ...extraEnv,
+        INPUT_PATH: cachePath,
+        INPUT_KEY: key,
+        INPUT_ENABLECROSSOSARCHIVE: "false",
+        "INPUT_FAIL-ON-CACHE-MISS": "true",
+        GITHUB_OUTPUT: output,
+        GITHUB_STATE: state,
+        FAST_CACHE_METRICS_FILE: metricsFile
+    };
+    console.log(`diag restore-entry ${label} r${round} key=${key}`);
+    const run = await spawnWithTreeRss(command, args, { cwd: workspace, env });
+    if (run.status !== 0) {
+        throw new Error(`${label} restore failed (${run.status}):\n${run.stderr.slice(-2000)}`);
+    }
+    const outputText = readFileSync(output, "utf8");
+    if (!/cache-hit(?:=|<<[^\n]+\n)true/m.test(outputText)) {
+        throw new Error(`${label} restore did not report cache-hit=true (output=${JSON.stringify(outputText)})`);
+    }
+    const metrics = trimMetrics(readJsonl(metricsFile));
+    const m = metrics?.[0] ?? null;
+    return {
+        label,
+        round,
+        key,
+        outerMs: run.ms,
+        wallMs: m?.wallMs ?? null,
+        cpuUserMs: m?.cpuUserMs ?? null,
+        cpuSystemMs: m?.cpuSystemMs ?? null,
+        peakRssBytes: m?.peakRssBytes ?? null,
+        treePeakRssBytes: run.peakTreeRssBytes,
+        spans: m?.spans ?? null,
+        bytes: m?.bytes ?? null,
+        meta: m?.meta ?? null
+    };
+}
+
+function coldStartPhases(result: any): Record<string, number | null> {
+    const meta = result.meta ?? {};
+    const num = (value: unknown): number | null =>
+        typeof value === "number" && Number.isFinite(value) ? Math.round(value * 10) / 10 : null;
+    const mark = (name: string): number | null => num(meta[`mark.${name}Ms`]);
+    const startup = num(meta["startupSpawnToMetricsBeginMs"]);
+    const abs = (name: string): number | null => {
+        const value = mark(name);
+        return value !== null && startup !== null ? Math.round((startup + value) * 10) / 10 : null;
+    };
+    const delta = (a: number | null, b: number | null): number | null =>
+        a !== null && b !== null ? Math.round((a - b) * 10) / 10 : null;
+    const wallMs = num(result.wallMs);
+    const workDone = mark("actionWorkDone");
+    return {
+        spawnToBootstrapLoadedMs: num(meta["startupSpawnToBootstrapLoadedMs"]),
+        bootstrapLoadedToHandoffMs: num(meta["startupBootstrapLoadedToHandoffMs"]),
+        handoffToRuntimeMs: num(meta["startupHandoffToRuntimeMs"]),
+        runtimeToFirstModuleMs: num(meta["startupRuntimeToFirstModuleMs"]),
+        firstModuleToEntryMs: num(meta["startupFirstModuleToEntryMs"]),
+        entryToMetricsBeginMs: num(meta["startupEntryToMetricsBeginMs"]),
+        startupSpawnToMetricsBeginMs: startup,
+        restoreCacheStartMs: mark("restoreCacheStart"),
+        lookupStartMs: mark("lookupStart"),
+        lookupEndMs: mark("lookupEnd"),
+        connectStartMs: mark("connectStart"),
+        connectEndMs: mark("connectEnd"),
+        responseHeadersMs: mark("downloadResponseHeaders"),
+        firstChunkMs: mark("downloadFirstChunk"),
+        networkLastByteMs: mark("downloadNetworkLastByte"),
+        extractStartMs: mark("extractStart"),
+        firstFileStartMs: mark("firstFileStart"),
+        firstFileOpenMs: mark("firstFileOpen"),
+        downloadEofMs: mark("downloadEof"),
+        actionWorkDoneMs: workDone,
+        actionWallMs: wallMs,
+        outerWallMs: num(result.outerMs),
+        exitAfterMetricsMs:
+            wallMs !== null && startup !== null
+                ? Math.round((result.outerMs - startup - wallMs) * 10) / 10
+                : null,
+        lookupSpanMs: num(result.spans?.["restore.lookup"]),
+        connectSpanMs: num(result.spans?.["restore.connect"]),
+        extractSpanMs: num(result.spans?.["restore.extract"]),
+        lookupMs: delta(mark("lookupEnd"), mark("lookupStart")),
+        connectMs: delta(mark("connectEnd"), mark("connectStart")),
+        connectHeadersMs: delta(mark("downloadResponseHeaders"), mark("connectStart")),
+        connectFirstChunkMs: delta(mark("downloadFirstChunk"), mark("connectStart")),
+        extractSetupMs: delta(mark("extractStart"), mark("connectEnd")),
+        extractToFirstFileStartMs: delta(mark("firstFileStart"), mark("extractStart")),
+        extractToFirstFileOpenMs: delta(mark("firstFileOpen"), mark("extractStart")),
+        firstFileStartToOpenMs: delta(mark("firstFileOpen"), mark("firstFileStart")),
+        extractToEofMs: delta(mark("downloadEof"), mark("extractStart")),
+        finishAfterBodyMs: num(meta["finishAfterBodyMs"]),
+        eofToWorkDoneMs: delta(workDone, mark("downloadEof")),
+        workDoneToWallEndMs: delta(wallMs, workDone),
+        spawnToLookupStartMs: abs("lookupStart"),
+        spawnToConnectStartMs: abs("connectStart"),
+        spawnToResponseHeadersMs: abs("downloadResponseHeaders"),
+        spawnToFirstFileStartMs: abs("firstFileStart"),
+        spawnToFirstFileOpenMs: abs("firstFileOpen"),
+        spawnToEofMs: abs("downloadEof"),
+        spawnToWorkDoneMs: abs("actionWorkDone")
+    };
+}
+
+async function runRestoreColdStart(): Promise<any> {
+    runHelper(["warm"]);
+    const tools = probeTools();
+    const baseEnv = {
+        FAST_CACHE_ADAPTIVE_COMPRESSION: "0",
+        FAST_CACHE_ZSTD_LEVEL: "3",
+        CACHE_UPLOAD_CONCURRENCY: "8"
+    };
+    const saveSpec: VariantSpec = {
+        label: "coldstart-base",
+        action: "fast",
+        env: baseEnv
+    };
+    const save = await invokeSaveMeasured(saveSpec, 1, true);
+    const visible = waitForCacheVisible(save.key);
+    save.archiveBytes = visible.sizeInBytes ?? null;
+    const nodeEntry = path.join(actions.fast, "dist", "restore-only", "index.js");
+    const bunEntry = path.join(actions.fast, "dist", "bun", "restore.js");
+    const nodeBundle = path.join(actions.fast, "dist", "node", "restore.js");
+    const modes: Array<{
+        label: string;
+        command: string;
+        args: string[];
+        env: Record<string, string>;
+    }> = [
+        { label: "bootstrap", command: nodeBin, args: [nodeEntry], env: {} },
+        {
+            label: "bootstrap-nopreconnect",
+            command: nodeBin,
+            args: [nodeEntry],
+            env: { FAST_CACHE_PRECONNECT: "0" }
+        },
+        { label: "bun-direct", command: bunBin, args: [bunEntry, "restore-only"], env: {} },
+        { label: "node-bundle", command: nodeBin, args: [nodeBundle, "restore-only"], env: {} }
+    ];
+    const restores: any[] = [];
+    try {
+        for (let round = 1; round <= rounds; round++) {
+            const ordered = round % 2 === 1 ? modes : [...modes].reverse();
+            for (const mode of ordered) {
+                removeLocalPath(cachePath);
+                const restore = await invokeRestoreEntry(
+                    `cold-${mode.label}`,
+                    round,
+                    save.key,
+                    mode.env,
+                    mode.command,
+                    mode.args
+                );
+                runHelper(["stats-check", `restore-coldstart-${mode.label}-r${round}`]);
+                restore.mode = mode.label;
+                restore.phases = coldStartPhases(restore);
+                restores.push(restore);
+                console.log(
+                    `restore-coldstart ${mode.label} r${round}: ${restore.outerMs}ms phases=${JSON.stringify({
+                        startup: restore.phases.startupSpawnToMetricsBeginMs,
+                        lookup: restore.phases.lookupMs,
+                        connect: restore.phases.connectMs,
+                        firstFile: restore.phases.extractToFirstFileStartMs,
+                        eof: restore.phases.downloadEofMs,
+                        exit: restore.phases.exitAfterMetricsMs
+                    })}`
+                );
+            }
+        }
+    } finally {
+        cacheInfoAndDelete(save.key);
+    }
+    return {
+        suite: "restore-coldstart",
+        tools,
+        save: {
+            label: save.label,
+            ms: save.ms,
+            archiveBytes: save.archiveBytes,
+            meta: save.uploadMeta?.meta ?? null
+        },
+        modes: modes.map(mode => ({
+            label: mode.label,
+            command: mode.command === nodeBin ? "node" : mode.command === bunBin ? "bun" : mode.command,
+            args: mode.args.map(arg => path.relative(workspace, arg) || arg),
+            env: mode.env
+        })),
+        restores
+    };
+}
+
+async function runSaveRestoreMatrix(): Promise<any> {
+    const base = { FAST_CACHE_ADAPTIVE_COMPRESSION: "0" };
+    const variants: VariantSpec[] = [
+        { label: "upstream", action: "upstream", env: {} },
+        {
+            label: "L3-c8",
+            action: "fast",
+            env: { ...base, FAST_CACHE_ZSTD_LEVEL: "3", CACHE_UPLOAD_CONCURRENCY: "8" }
+        },
+        {
+            label: "L3-c16",
+            action: "fast",
+            env: { ...base, FAST_CACHE_ZSTD_LEVEL: "3", CACHE_UPLOAD_CONCURRENCY: "16" }
+        },
+        {
+            label: "L2-c8",
+            action: "fast",
+            env: { ...base, FAST_CACHE_ZSTD_LEVEL: "2", CACHE_UPLOAD_CONCURRENCY: "8" }
+        },
+        {
+            label: "L2-c16",
+            action: "fast",
+            env: { ...base, FAST_CACHE_ZSTD_LEVEL: "2", CACHE_UPLOAD_CONCURRENCY: "16" }
+        }
+    ];
+    return runActionVariants("save-restore-matrix", variants);
+}
 async function runOrderAction(): Promise<any> {
     const base = { FAST_CACHE_ADAPTIVE_COMPRESSION: "0" };
     const variants: VariantSpec[] = [
@@ -3437,6 +3671,8 @@ try {
     else if (suite === "restore-tuning") payload = await runRestoreTuning();
     else if (suite === "save-tuning") payload = await runSaveTuning();
     else if (suite === "restore-stages") payload = await runRestoreStages();
+    else if (suite === "restore-coldstart") payload = await runRestoreColdStart();
+    else if (suite === "save-restore-matrix") payload = await runSaveRestoreMatrix();
     else if (suite === "save-local") payload = await runSaveLocal();
     else if (suite === "ldm-memory") payload = await runLdmMemory();
     else throw new Error(`unknown DIAG_SUITE ${suite}`);

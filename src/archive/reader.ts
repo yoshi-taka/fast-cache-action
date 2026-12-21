@@ -132,6 +132,9 @@ export interface TarExtractOptions {
     cloneHardlinks?: boolean;
     /** Research opt-in: cheaper parent-path handling for small files. */
     fastParent?: boolean;
+    /** Cold-start diagnostics: first regular-file entry and first open. */
+    onFirstFileStart?: () => void;
+    onFirstFileOpen?: () => void;
 }
 
 export interface TarExtractStats {
@@ -358,6 +361,10 @@ export class TarExtractor {
     private readonly skipIdentical: boolean;
     private readonly cloneHardlinks: boolean;
     private readonly fastParent: boolean;
+    private readonly onFirstFileStart?: () => void;
+    private readonly onFirstFileOpen?: () => void;
+    private firstFileStarted = false;
+    private firstFileOpened = false;
 
     readonly stats: TarExtractStats = {
         entries: 0,
@@ -406,6 +413,8 @@ export class TarExtractor {
         this.cloneHardlinks =
             options.cloneHardlinks ?? process.env["FAST_CACHE_CLONE_HARDLINKS"] === "1";
         this.fastParent = options.fastParent ?? process.env["FAST_CACHE_FAST_PARENT"] === "1";
+        this.onFirstFileStart = options.onFirstFileStart;
+        this.onFirstFileOpen = options.onFirstFileOpen;
         // Eight hosted VMs put two and four writers at the same median and the
         // old three was slower than both; two leaves CPU for parsing and
         // decompression.
@@ -944,6 +953,10 @@ export class TarExtractor {
     }
 
     private startFile(entry: TarEntry, target: string): void {
+        if (!this.firstFileStarted) {
+            this.firstFileStarted = true;
+            this.onFirstFileStart?.();
+        }
         const mode = (entry.mode || 0o644) & ~this.umask;
         const job: FileJob = {
             target,
@@ -989,6 +1002,10 @@ export class TarExtractor {
                     // chmod syscall for the overwhelmingly common new-file case.
                     job.handle = trackOpen(await open(target, flags, mode));
                     this.openHandles++;
+                    if (!this.firstFileOpened) {
+                        this.firstFileOpened = true;
+                        this.onFirstFileOpen?.();
+                    }
                 } catch (err) {
                     const code = (err as NodeJS.ErrnoException).code;
                     if (code === "EEXIST" || code === "ELOOP") {
@@ -1004,9 +1021,17 @@ export class TarExtractor {
                             this.invalidateDirectoryState(target);
                             job.handle = trackOpen(await open(target, flags, mode));
                             this.openHandles++;
+                            if (!this.firstFileOpened) {
+                                this.firstFileOpened = true;
+                                this.onFirstFileOpen?.();
+                            }
                         } else {
                             job.handle = trackOpen(await open(target, flags, mode));
                             this.openHandles++;
+                            if (!this.firstFileOpened) {
+                                this.firstFileOpened = true;
+                                this.onFirstFileOpen?.();
+                            }
                         }
                     } else {
                         throw err;
@@ -1236,6 +1261,10 @@ export class TarExtractor {
                 } else {
                     fd = openSync(job.target, flags, job.mode);
                 }
+            }
+            if (!this.firstFileOpened) {
+                this.firstFileOpened = true;
+                this.onFirstFileOpen?.();
             }
             if ((job.mode & 0o7000) !== 0) {
                 needsChmod = true;

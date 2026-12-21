@@ -183,6 +183,7 @@ function instrumentBody(
                         const next = await iterator.next();
                         if (next.done) {
                             timing.eofAt = performance.now();
+                            metrics.mark("downloadEof");
                         } else {
                             timing.lastByteAt = performance.now();
                         }
@@ -386,6 +387,7 @@ export async function restoreCache(
     options: CacheOptions = {},
     enableCrossOsArchive = false
 ): Promise<string | undefined> {
+    metrics.mark("restoreCacheStart");
     checkPaths(paths);
     const cacheMode = getCacheMode();
     if (!isCacheReadable(cacheMode)) {
@@ -407,6 +409,7 @@ export async function restoreCache(
     const client = serviceVersion === "v2" ? v2Client : v1Client;
 
     let entry: RestoreResult | null;
+    metrics.mark("lookupStart");
     metrics.start("restore.lookup");
     try {
         entry = await client.getCacheEntry(
@@ -426,6 +429,7 @@ export async function restoreCache(
         return undefined;
     } finally {
         metrics.end("restore.lookup");
+        metrics.mark("lookupEnd");
     }
 
     if (!entry) {
@@ -460,6 +464,8 @@ export async function restoreCache(
         allowedRoots,
         noatimeRoots,
         onDirectoryCreated: createdPath => prefetch?.created(createdPath),
+        onFirstFileStart: () => metrics.markOnce("firstFileStart"),
+        onFirstFileOpen: () => metrics.markOnce("firstFileOpen"),
         concurrency: parseInt(process.env["FAST_CACHE_EXTRACT_CONCURRENCY"] ?? "64", 10),
         maxBufferedBytes: parseInt(process.env["FAST_CACHE_MAX_BUFFERED_BYTES"] ?? String(128 * 1024 * 1024), 10),
         onWarning: message => core.debug(message)
@@ -468,6 +474,7 @@ export async function restoreCache(
     let stream: DownloadStream | undefined;
     try {
         const connectStart = performance.now();
+        metrics.mark("connectStart");
         metrics.start("restore.connect");
         const idleTimeoutMs = parseInt(process.env["FAST_CACHE_SOCKET_TIMEOUT_MS"] ?? "30000", 10);
         const concurrency = downloadConcurrency();
@@ -477,6 +484,7 @@ export async function restoreCache(
             ? await openRanges(entry.archiveLocation, { concurrency, idleTimeoutMs })
             : await openDownload(entry.archiveLocation, { idleTimeoutMs });
         metrics.end("restore.connect");
+        metrics.mark("connectEnd");
         const connectMs = performance.now() - connectStart;
         metrics.setMeta("downloadMode", stream.concurrency !== undefined ? "ranges" : "single");
         metrics.setMeta("downloadConcurrency", stream.concurrency ?? 1);
@@ -529,6 +537,7 @@ export async function restoreCache(
             });
         metrics.setMeta("pipelinedZstd", pipelinedZstd);
         if (framed && parallelConcurrency > 0) {
+            metrics.mark("extractStart");
             metrics.start("restore.extract");
             const pool = new FrameDecoderPool(parallelConcurrency);
             try {
@@ -561,6 +570,7 @@ export async function restoreCache(
             }
         }
         if (frameStream) {
+            metrics.mark("extractStart");
             metrics.start("restore.extract");
             await feedFramedStream(download.first, download.rest, extractor);
             const stats = await extractor.finish();
@@ -578,6 +588,7 @@ export async function restoreCache(
             return entry.cacheKey;
         }
 
+        metrics.mark("extractStart");
         metrics.start("restore.extract");
         const result = await feedCompressed(payload, format, extractor, undefined, pipelinedZstd);
         const stats = await extractor.finish();

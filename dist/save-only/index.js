@@ -6,6 +6,8 @@ const fs = require("node:fs");
 const root = path.resolve(__dirname, "../..");
 const mode = "save-only";
 const kind = "save";
+const startupLoadedMs = Date.now();
+process.env.FAST_CACHE_BOOTSTRAP_LOADED_MS = String(startupLoadedMs);
 
 const trace = process.env.FAST_CACHE_STARTUP_TRACE === "1";
 const stamp = label => {
@@ -38,6 +40,7 @@ function findOnPath(name) {
 
 function tryRun(file, args, label) {
     const name = label || file;
+    process.env.FAST_CACHE_BOOTSTRAP_HANDOFF_MS = String(Date.now());
     if (process.platform !== "win32" && typeof process.execve === "function" && path.isAbsolute(file)) {
         stamp("exec " + name);
         try {
