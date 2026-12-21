@@ -384,12 +384,31 @@ function fullFingerprint(fd: number, record: TarRecord): { hashes: number[]; byt
     return { hashes: kept, bytesRead: size };
 }
 
+function sharedHashCount(a: number[], b: number[]): number {
+    let i = 0;
+    let j = 0;
+    let count = 0;
+    while (i < a.length && j < b.length) {
+        if (a[i] === b[j]) {
+            count++;
+            i++;
+            j++;
+        } else if (a[i] < b[j]) {
+            i++;
+        } else {
+            j++;
+        }
+    }
+    return count;
+}
+
 function clusterComponents(
     records: TarRecord[],
     signatures: Array<Signature | undefined>,
     bands: number,
-    rows: number
-): { roots: number[]; componentCount: number; groupedFiles: number; keyPrefix: string[] } {
+    rows: number,
+    nearestNeighbor: boolean
+): { componentCount: number; groupedFiles: number; componentKeys: string[] } {
     const parent = Array.from({ length: records.length }, (_, i) => i);
     const find = (x: number): number => {
         let current = x;
@@ -437,17 +456,65 @@ function clusterComponents(
     const ranked = [...groups.entries()]
         .map(([root, members]) => ({ root, members, rank: Math.min(...members) }))
         .sort((a, b) => a.rank - b.rank);
-    const keyPrefix = new Array<string>(records.length);
+    const componentKeys = new Array<string>(records.length);
     for (let rank = 0; rank < ranked.length; rank++) {
-        for (const member of ranked[rank].members) {
-            keyPrefix[member] = String(rank).padStart(8, "0");
+        const members = ranked[rank].members;
+        let ordered: number[];
+        if (nearestNeighbor && members.length > 1 && members.length <= 256) {
+            // Expensive greedy similarity chain (theoretical upper-bound mode):
+            // start from the largest member, then repeatedly append the
+            // remaining member sharing the most MinHash values with the last.
+            const remaining = new Set(members);
+            let seed = members[0];
+            for (const member of members) {
+                if (records[member].size > records[seed].size) seed = member;
+            }
+            ordered = [seed];
+            remaining.delete(seed);
+            let current = seed;
+            while (remaining.size > 0) {
+                let best = -1;
+                let bestShared = -1;
+                let bestSize = -1;
+                const currentSig = signatures[current]?.hashes ?? [];
+                for (const candidate of remaining) {
+                    const candidateSig = signatures[candidate]?.hashes ?? [];
+                    const shared = sharedHashCount(currentSig, candidateSig);
+                    if (
+                        shared > bestShared ||
+                        (shared === bestShared && records[candidate].size > bestSize) ||
+                        (shared === bestShared && records[candidate].size === bestSize &&
+                            (best < 0 || candidate < best))
+                    ) {
+                        best = candidate;
+                        bestShared = shared;
+                        bestSize = records[candidate].size;
+                    }
+                }
+                ordered.push(best);
+                remaining.delete(best);
+                current = best;
+            }
+        } else {
+            ordered = [...members].sort((a, b) => {
+                const ra = records[a];
+                const rb = records[b];
+                if (ra.size !== rb.size) return rb.size - ra.size;
+                const ba = basenameOf(ra.name);
+                const bb = basenameOf(rb.name);
+                if (ba !== bb) return ba < bb ? -1 : 1;
+                return a - b;
+            });
+        }
+        for (let i = 0; i < ordered.length; i++) {
+            componentKeys[ordered[i]] =
+                `${String(rank).padStart(8, "0")}:${String(i).padStart(4, "0")}`;
         }
     }
     return {
-        roots: parent,
         componentCount: ranked.length,
         groupedFiles,
-        keyPrefix
+        componentKeys
     };
 }
 
@@ -505,8 +572,8 @@ export function applyPlacement(
         closeSync(fd);
         fingerprintMs = Math.round((performance.now() - fingerprintStart) * 10) / 10;
         const clustered = method === "F"
-            ? clusterComponents(records, signatures, 4, 2)
-            : clusterComponents(records, signatures, 8, 4);
+            ? clusterComponents(records, signatures, 4, 2, false)
+            : clusterComponents(records, signatures, 8, 4, true);
         components = clustered.componentCount;
         groupedFiles = clustered.groupedFiles;
         for (const record of records) {
@@ -514,7 +581,7 @@ export function applyPlacement(
                 keys[record.index] = `0\u0000${record.name}`;
             } else {
                 keys[record.index] =
-                    `1\u0000${clustered.keyPrefix[record.index]}\u0000` +
+                    `1\u0000${clustered.componentKeys[record.index]}\u0000` +
                     `${extensionOf(record.name)}\u0000${sizeBucket(record.size)}\u0000` +
                     `${basenameOf(record.name)}\u0000${record.name}`;
             }
