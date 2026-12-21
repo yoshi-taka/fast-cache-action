@@ -22,6 +22,11 @@ import * as path from "node:path";
 
 import * as metrics from "../metrics";
 import { createNativeWalker, decodeWalkBatch, WALK_COUNTERS } from "./nativeWalk";
+import {
+    createOrderedTarStream,
+    orderedWriterSupported,
+    placementMode
+} from "./orderedWriter";
 import { BLOCK_SIZE, encodeEntry, encodeHeaderInto, needsPax, TAR_END, type TarEntry } from "./tar";
 
 export interface TarCreateOptions {
@@ -1443,6 +1448,9 @@ function splitGroups(
 
 /** Decide whether the tree is large enough for parallel fragments. */
 export function planParallelFragments(options: TarCreateOptions): ParallelPlan | null {
+    if (placementMode() !== null) {
+        return null;
+    }
     const root = options.roots[0];
     if (process.env["FAST_CACHE_FRAGMENT_READY"] !== "1") {
         return null;
@@ -1625,6 +1633,9 @@ export function createArchiveStream(
     options: TarCreateOptions,
     plan?: ParallelPlan | null
 ): AsyncGenerator<Uint8Array> {
+    if (placementMode() !== null && orderedWriterSupported(options)) {
+        return batchChunks(createOrderedTarStream(options));
+    }
     if (
         (process.platform === "linux" || process.platform === "darwin") &&
         options.roots.length === 1 &&

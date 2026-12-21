@@ -3,7 +3,7 @@
  * Invoked by the local Node action with EVAL_SCRIPT=diag.ts; inherits the
  * runner's cache service credentials.
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
     appendFileSync,
@@ -2015,7 +2015,447 @@ async function runPnpmStructure(): Promise<any> {
 }
 
 /**
- * Actual Save+Restore action validation for the LDM candidates that looked
+ * Low-cost single-pass ordering comparison using the research ordered writer
+ * (no intermediate raw tar), plus archive ratios under single-stream zstd.
+ */
+async function spawnWithTreeRss(
+    command: string,
+    args: string[],
+    options: { cwd: string; env: NodeJS.ProcessEnv }
+): Promise<{
+    status: number | null;
+    stdout: string;
+    stderr: string;
+    ms: number;
+    peakTreeRssBytes: number | null;
+    peakChildRssBytes: number | null;
+}> {
+    const started = performance.now();
+    const child = spawn(command, args, {
+        cwd: options.cwd,
+        env: options.env,
+        stdio: ["ignore", "pipe", "pipe"]
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", chunk => {
+        stdout += String(chunk);
+        if (stdout.length > 1024 * 1024) stdout = stdout.slice(-1024 * 1024);
+    });
+    child.stderr?.on("data", chunk => {
+        stderr += String(chunk);
+        if (stderr.length > 1024 * 1024) stderr = stderr.slice(-1024 * 1024);
+    });
+    let peakTree = 0;
+    let peakChild = 0;
+    const sample = (): void => {
+        if (process.platform === "win32") return;
+        const rootPid = child.pid;
+        if (!rootPid) return;
+        const ps = spawnSync("ps", ["-axo", "pid=,ppid=,rss=,comm="], { encoding: "utf8" });
+        if (ps.status !== 0) return;
+        const rows = new Map<number, { ppid: number; rss: number; comm: string }>();
+        for (const line of (ps.stdout || "").split(/\r?\n/)) {
+            const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+            if (!match) continue;
+            rows.set(Number(match[1]), {
+                ppid: Number(match[2]),
+                rss: Number(match[3]) * 1024,
+                comm: match[4]
+            });
+        }
+        const children = new Map<number, number[]>();
+        for (const [pid, row] of rows) {
+            const list = children.get(row.ppid);
+            if (list) list.push(pid);
+            else children.set(row.ppid, [pid]);
+        }
+        let total = 0;
+        const stack = [rootPid];
+        const seen = new Set<number>();
+        while (stack.length) {
+            const pid = stack.pop()!;
+            if (seen.has(pid)) continue;
+            seen.add(pid);
+            const row = rows.get(pid);
+            if (!row) continue;
+            total += row.rss;
+            if (pid !== rootPid && row.rss > peakChild) peakChild = row.rss;
+            for (const next of children.get(pid) ?? []) stack.push(next);
+        }
+        if (total > peakTree) peakTree = total;
+    };
+    const timer = setInterval(sample, 100);
+    timer.unref?.();
+    let exit: { code: number | null; signal: NodeJS.Signals | null };
+    try {
+        exit = await new Promise((resolve, reject) => {
+            child.once("error", reject);
+            child.once("close", (code, signal) => resolve({ code, signal }));
+        });
+    } finally {
+        clearInterval(timer);
+        sample();
+    }
+    const ms = Math.round(performance.now() - started);
+    return {
+        status: exit.code,
+        stdout,
+        stderr,
+        ms,
+        peakTreeRssBytes: process.platform === "win32" || peakTree === 0 ? null : peakTree,
+        peakChildRssBytes: process.platform === "win32" || peakChild === 0 ? null : peakChild
+    };
+}
+
+async function invokeSaveMeasured(
+    spec: VariantSpec,
+    round: number,
+    keepCacheEntry = true
+): Promise<any> {
+    const key = `${keyPrefix}-${spec.label}-r${round}`;
+    const entrypoint = path.join(actions[spec.action], "dist", "save-only", "index.js");
+    const output = path.join(diagTmp, `${spec.label}-r${round}-output.txt`);
+    const state = path.join(diagTmp, `${spec.label}-r${round}-state.txt`);
+    const metricsFile = path.join(diagDir, `metrics-${spec.label}-r${round}.jsonl`);
+    writeFileSync(output, "");
+    writeFileSync(state, "");
+    const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        ...(spec.env || {}),
+        INPUT_PATH: spec.inputPath || cachePath,
+        INPUT_KEY: key,
+        INPUT_ENABLECROSSOSARCHIVE: "false",
+        GITHUB_OUTPUT: output,
+        GITHUB_STATE: state
+    };
+    if (spec.action === "fast") env.FAST_CACHE_METRICS_FILE = metricsFile;
+    else delete env.FAST_CACHE_METRICS_FILE;
+    console.log(`diag save ${spec.label} r${round} key=${key}`);
+    const run = await spawnWithTreeRss(nodeBin, [entrypoint], { cwd: workspace, env });
+    if (run.status !== 0) {
+        throw new Error(`${spec.label} save failed (${run.status}):\n${run.stderr.slice(-2000)}`);
+    }
+    const metrics = spec.action === "fast" ? trimMetrics(readJsonl(metricsFile)) : null;
+    const cache = keepCacheEntry ? {} : cacheInfoAndDelete(key);
+    return {
+        label: spec.label,
+        action: spec.action,
+        round,
+        key,
+        ms: run.ms,
+        treePeakRssBytes: run.peakTreeRssBytes,
+        childPeakRssBytes: run.peakChildRssBytes,
+        archiveBytes: cache.sizeInBytes ?? null,
+        uploadMeta: metrics
+            ? metrics
+                  .filter((m: any) => m.meta && m.meta.uploadBytes !== undefined)
+                  .map((m: any) => ({
+                      wallMs: m.wallMs,
+                      cpuUserMs: m.cpuUserMs,
+                      cpuSystemMs: m.cpuSystemMs,
+                      peakRssBytes: m.peakRssBytes,
+                      spans: m.spans,
+                      bytes: m.bytes,
+                      meta: m.meta
+                  }))[0] ?? null
+            : null
+    };
+}
+
+async function invokeRestoreMeasured(
+    label: string,
+    round: number,
+    key: string,
+    extraEnv: Record<string, string> = {},
+    action = "fast"
+): Promise<any> {
+    const entrypoint = path.join(actions[action as Variant], "dist", "restore-only", "index.js");
+    const output = path.join(diagTmp, `${label}-r${round}-output.txt`);
+    const state = path.join(diagTmp, `${label}-r${round}-state.txt`);
+    const metricsFile = path.join(diagDir, `restore-${label}-r${round}.jsonl`);
+    writeFileSync(output, "");
+    writeFileSync(state, "");
+    const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        ...extraEnv,
+        INPUT_PATH: cachePath,
+        INPUT_KEY: key,
+        INPUT_ENABLECROSSOSARCHIVE: "false",
+        "INPUT_FAIL-ON-CACHE-MISS": "true",
+        GITHUB_OUTPUT: output,
+        GITHUB_STATE: state
+    };
+    if (action === "fast") env.FAST_CACHE_METRICS_FILE = metricsFile;
+    else delete env.FAST_CACHE_METRICS_FILE;
+    console.log(`diag restore ${label} r${round} key=${key}`);
+    const run = await spawnWithTreeRss(nodeBin, [entrypoint], { cwd: workspace, env });
+    if (run.status !== 0) {
+        throw new Error(`${label} restore failed (${run.status}):\n${run.stderr.slice(-2000)}`);
+    }
+    const outputText = readFileSync(output, "utf8");
+    if (!/cache-hit(?:=|<<[^\n]+\n)true/m.test(outputText)) {
+        throw new Error(
+            `${label} restore did not report cache-hit=true (output=${JSON.stringify(outputText)})`
+        );
+    }
+    const metrics = action === "fast" ? trimMetrics(readJsonl(metricsFile)) : null;
+    const totalMetric = metrics && metrics.length
+        ? metrics.reduce(
+              (acc: any, m: any) => ({
+                  cpuUserMs: (acc?.cpuUserMs ?? 0) + (m.cpuUserMs ?? 0),
+                  cpuSystemMs: (acc?.cpuSystemMs ?? 0) + (m.cpuSystemMs ?? 0),
+                  peakRssBytes: Math.max(acc?.peakRssBytes ?? 0, m.peakRssBytes ?? 0)
+              }),
+              null
+          )
+        : null;
+    return {
+        label,
+        action,
+        round,
+        key,
+        ms: run.ms,
+        treePeakRssBytes: run.peakTreeRssBytes,
+        childPeakRssBytes: run.peakChildRssBytes,
+        metrics: totalMetric
+    };
+}
+
+async function runActionVariants(
+    suiteName: string,
+    variants: VariantSpec[]
+): Promise<any> {
+    runHelper(["warm"]);
+    const tools = probeTools();
+    const backupPath = path.join(work, "cache-source-backup");
+    const saves: any[] = [];
+    const restores: any[] = [];
+    for (let round = 1; round <= rounds; round++) {
+        const ordered = round % 2 === 1 ? variants : [...variants].reverse();
+        for (const variant of ordered) {
+            const save = await invokeSaveMeasured(variant, round, true);
+            const visible = waitForCacheVisible(save.key);
+            save.archiveBytes = visible.sizeInBytes ?? null;
+            saves.push(save);
+            console.log(
+                `${suiteName} save ${variant.label} r${round}: ${save.ms}ms bytes=${save.archiveBytes} rss=${save.treePeakRssBytes}`
+            );
+            let swapped = false;
+            let restore: any;
+            try {
+                removeLocalPath(backupPath);
+                renameSync(cachePath, backupPath);
+                swapped = true;
+                restore = await invokeRestoreMeasured(
+                    variant.label,
+                    round,
+                    save.key,
+                    variant.env ?? {},
+                    variant.action
+                );
+                runHelper(["stats-check", `${suiteName}-${variant.label}-r${round}`]);
+                restores.push(restore);
+                console.log(
+                    `${suiteName} restore ${variant.label} r${round}: ${restore.ms}ms rss=${restore.treePeakRssBytes}`
+                );
+            } finally {
+                if (swapped) {
+                    removeLocalPath(cachePath);
+                    if (existsSync(backupPath)) renameSync(backupPath, cachePath);
+                }
+                cacheInfoAndDelete(save.key);
+            }
+        }
+    }
+    return {
+        suite: suiteName,
+        tools,
+        variants: variants.map(variant => ({
+            label: variant.label,
+            action: variant.action,
+            env: variant.env ?? {}
+        })),
+        saves,
+        restores
+    };
+}
+
+async function runOrderAction(): Promise<any> {
+    const base = { FAST_CACHE_ADAPTIVE_COMPRESSION: "0" };
+    const variants: VariantSpec[] = [
+        { label: "fast-l3", action: "fast", env: { ...base } },
+        { label: "fast-long24", action: "fast", env: { ...base, FAST_CACHE_ZSTD_LONG: "24" } },
+        { label: "fast-long28", action: "fast", env: { ...base, FAST_CACHE_ZSTD_LONG: "28" } },
+        { label: "fast-long29", action: "fast", env: { ...base, FAST_CACHE_ZSTD_LONG: "29" } },
+        { label: "fast-pass-long28", action: "fast", env: { ...base, FAST_CACHE_PLACEMENT: "pass", FAST_CACHE_ZSTD_LONG: "28" } },
+        { label: "fast-dir-l3", action: "fast", env: { ...base, FAST_CACHE_PLACEMENT: "dir" } },
+        { label: "fast-dir-long24", action: "fast", env: { ...base, FAST_CACHE_PLACEMENT: "dir", FAST_CACHE_ZSTD_LONG: "24" } },
+        { label: "fast-sizeext-l3", action: "fast", env: { ...base, FAST_CACHE_PLACEMENT: "sizeext" } },
+        { label: "fast-sizeext-long24", action: "fast", env: { ...base, FAST_CACHE_PLACEMENT: "sizeext", FAST_CACHE_ZSTD_LONG: "24" } },
+        { label: "fast-sizeext-long28", action: "fast", env: { ...base, FAST_CACHE_PLACEMENT: "sizeext", FAST_CACHE_ZSTD_LONG: "28" } },
+        { label: "fast-large1-long28", action: "fast", env: { ...base, FAST_CACHE_PLACEMENT: "large", FAST_CACHE_PLACEMENT_LARGE_MIB: "1", FAST_CACHE_ZSTD_LONG: "28" } }
+    ];
+    return runActionVariants("order-action", variants);
+}
+
+async function runLdmMemory(): Promise<any> {
+    const windows = (process.env["DIAG_LDM_WINDOWS"] ?? "22,23,24,25,26,27,28,29")
+        .split(",")
+        .map(value => value.trim())
+        .filter(Boolean);
+    const base = { FAST_CACHE_ADAPTIVE_COMPRESSION: "0" };
+    const variants: VariantSpec[] = [{ label: "fast-l3", action: "fast", env: { ...base } }];
+    for (const window of windows) {
+        variants.push({
+            label: `fast-long${window}`,
+            action: "fast",
+            env: { ...base, FAST_CACHE_ZSTD_LONG: window }
+        });
+    }
+    return runActionVariants("ldm-memory", variants);
+}
+
+async function runOrderedPlacement(): Promise<any> {
+    runHelper(["warm"]);
+    const tools = probeTools();
+    const cpuCount = cpus().length;
+    const defaultThreads = process.platform === "darwin"
+        ? "0"
+        : cpuCount >= 3
+            ? String(cpuCount - 1)
+            : "0";
+    const baseArgs = ["-q", "-3", `-T${defaultThreads}`];
+    const configs = [
+        { label: "single-l3", args: baseArgs },
+        { label: "single-l3-long24", args: [...baseArgs, "--long=24"] },
+        { label: "single-l3-long27", args: [...baseArgs, "--long=27"] },
+        { label: "single-l3-long28", args: [...baseArgs, "--long=28"] },
+        { label: "single-l3-long29", args: [...baseArgs, "--long=29"] }
+    ];
+    const modes: Array<{ label: string; env: Record<string, string> }> = [
+        { label: "native", env: {} },
+        { label: "metadata-pass", env: { FAST_CACHE_PLACEMENT: "pass" } },
+        { label: "dir", env: { FAST_CACHE_PLACEMENT: "dir" } },
+        { label: "window128", env: { FAST_CACHE_PLACEMENT: "window", FAST_CACHE_PLACEMENT_WINDOW: "128" } },
+        { label: "large0.25", env: { FAST_CACHE_PLACEMENT: "large", FAST_CACHE_PLACEMENT_LARGE_MIB: "0.25" } },
+        { label: "large1", env: { FAST_CACHE_PLACEMENT: "large", FAST_CACHE_PLACEMENT_LARGE_MIB: "1" } },
+        { label: "sizeext", env: { FAST_CACHE_PLACEMENT: "sizeext" } },
+        { label: "basename", env: { FAST_CACHE_PLACEMENT: "basename" } }
+    ];
+    const rawFile = path.join(diagTmp, "ordered-raw.tar");
+    const outFile = path.join(diagTmp, "ordered-out.zst");
+    const results: any[] = [];
+    const modesOutput: any[] = [];
+    const nullSink = process.platform === "win32" ? "NUL" : "/dev/null";
+    const clearPlacementEnv = (): void => {
+        delete process.env.FAST_CACHE_PLACEMENT;
+        delete process.env.FAST_CACHE_PLACEMENT_WINDOW;
+        delete process.env.FAST_CACHE_PLACEMENT_LARGE_MIB;
+    };
+    const compressSingle = (args: string[]): { ms: number; bytes: number } => {
+        rmSync(outFile, { force: true });
+        const inputFd = openSync(rawFile, "r");
+        const outputFd = openSync(outFile, "w");
+        const started = performance.now();
+        let proc;
+        try {
+            proc = spawnSync("zstd", args, { stdio: [inputFd, outputFd, "ignore"] });
+        } finally {
+            closeSync(inputFd);
+            closeSync(outputFd);
+        }
+        const ms = Math.round(performance.now() - started);
+        if (proc.error) throw proc.error;
+        if (proc.status !== 0) throw new Error(`zstd ${args.join(" ")} failed (${proc.status})`);
+        const bytes = statSync(outFile).size;
+        rmSync(outFile, { force: true });
+        return { ms, bytes };
+    };
+    try {
+        for (const mode of modes) {
+            clearPlacementEnv();
+            Object.assign(process.env, mode.env);
+            let rawBytes = 0;
+            const nullFd = openSync(nullSink, "w");
+            const nullStart = performance.now();
+            try {
+                const source = createArchiveStream(
+                    { workspace: workspacePath(), roots: [cachePath] },
+                    null
+                );
+                for await (const chunk of source) {
+                    writeAll(nullFd, chunk);
+                    rawBytes += chunk.byteLength;
+                }
+            } finally {
+                closeSync(nullFd);
+            }
+            const genMs = Math.round(performance.now() - nullStart);
+            rmSync(rawFile, { force: true });
+            const fileFd = openSync(rawFile, "w");
+            const writeStart = performance.now();
+            let writtenBytes = 0;
+            try {
+                const source = createArchiveStream(
+                    { workspace: workspacePath(), roots: [cachePath] },
+                    null
+                );
+                for await (const chunk of source) {
+                    writeAll(fileFd, chunk);
+                    writtenBytes += chunk.byteLength;
+                }
+            } finally {
+                closeSync(fileFd);
+            }
+            const writeMs = Math.round(performance.now() - writeStart);
+            clearPlacementEnv();
+            const entry: any = {
+                label: mode.label,
+                env: mode.env,
+                rawBytes: writtenBytes,
+                genMs,
+                writeMs,
+                writeMiBPerSec: writeMs > 0 ? Math.round((writtenBytes / 1048576) / (writeMs / 1000) * 10) / 10 : null
+            };
+            modesOutput.push(entry);
+            for (const config of configs) {
+                const measured = compressSingle(config.args);
+                results.push({
+                    mode: mode.label,
+                    config: config.label,
+                    ms: measured.ms,
+                    bytes: measured.bytes,
+                    ratioPct: writtenBytes > 0
+                        ? Math.round((measured.bytes / writtenBytes) * 1000) / 10
+                        : null
+                });
+            }
+            console.log(
+                `ordered ${mode.label}: gen=${genMs}ms write=${writeMs}ms bytes=${writtenBytes} ` +
+                    configs.map(c => {
+                        const row = results.find(x => x.mode === mode.label && x.config === c.label);
+                        return `${c.label}=${row?.ratioPct}%`;
+                    }).join(" ")
+            );
+        }
+    } finally {
+        clearPlacementEnv();
+        rmSync(rawFile, { force: true });
+        rmSync(outFile, { force: true });
+    }
+    return {
+        suite: "ordered",
+        tools,
+        defaultThreads,
+        configs: configs.map(config => ({ label: config.label, args: config.args })),
+        modes: modesOutput,
+        results
+    };
+}
+
+/**
+ * Low-cost single-pass ordering comparison using the research ordered writer
  * promising in the ratio study: baseline vs --long=27 vs --long=29, with the
  * same warmed source swap as runFrames and stats-check after every restore.
  */
@@ -2094,6 +2534,9 @@ try {
     else if (suite === "frame-ldm") payload = await runFrameLdm();
     else if (suite === "placement") payload = await runPlacement();
     else if (suite === "pnpm-structure") payload = await runPnpmStructure();
+    else if (suite === "ordered") payload = await runOrderedPlacement();
+    else if (suite === "order-action") payload = await runOrderAction();
+    else if (suite === "ldm-memory") payload = await runLdmMemory();
     else throw new Error(`unknown DIAG_SUITE ${suite}`);
 } catch (error) {
     failure = String((error as Error)?.stack || error);
