@@ -2226,6 +2226,8 @@ async function invokeRestoreMeasured(
         treePeakRssBytes: run.peakTreeRssBytes,
         childPeakRssBytes: run.peakChildRssBytes,
         metrics: totalMetric,
+        spans: metrics && metrics.length ? metrics[0].spans ?? null : null,
+        bytes: metrics && metrics.length ? metrics[0].bytes ?? null : null,
         meta
     };
 }
@@ -2959,6 +2961,8 @@ async function runRestoreStages(): Promise<any> {
                         cpuUserMs: restore.metrics?.cpuUserMs ?? null,
                         cpuSystemMs: restore.metrics?.cpuSystemMs ?? null,
                         treePeakRssBytes: restore.treePeakRssBytes,
+                        spans: restore.spans,
+                        bytes: restore.bytes,
                         meta: restore.meta
                     });
                     console.log(`restore-stages A r${round}: ${restore.ms}ms`);
