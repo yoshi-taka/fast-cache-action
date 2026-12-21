@@ -2406,6 +2406,7 @@ function dedupExactFiles(root: string): {
 }
 
 async function runPnpmTargets(): Promise<any> {
+    runHelper(["warm"]);
     const tools = probeTools();
     const variants: Array<{
         label: string;
