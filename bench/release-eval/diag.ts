@@ -372,6 +372,7 @@ function analyzeTree(rootDir: string): any {
                 stack.push(full);
             } else if (info.isSymbolicLink()) {
                 totals.symlinks++;
+                totals.bytes += info.size;
             } else if (info.isFile()) {
                 totals.files++;
                 totals.bytes += info.size;
