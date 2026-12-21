@@ -2617,6 +2617,100 @@ async function runRestoreTuning(): Promise<any> {
     };
 }
 
+const SAVE_TUNING_TARGETS = new Set([
+    "playwright-linux-x64",
+    "playwright-linux-arm64",
+    "playwright-macos",
+    "python-linux-x64",
+    "python-linux-arm64",
+    "python-macos",
+    "c-linux-x64",
+    "c-linux-arm64",
+    "c-macos",
+    "java-linux-x64",
+    "java-linux-arm64",
+    "java-macos",
+    "npm-macos",
+    "ruby-macos",
+    "pnpm-linux-x64",
+    "pnpm-linux-arm64"
+]);
+
+async function runSaveTuning(): Promise<any> {
+    const condition = `${ecosystem}-${platform}`;
+    if (!SAVE_TUNING_TARGETS.has(condition)) {
+        return { suite: "save-tuning", skipped: true, reason: "not in P0 save target set" };
+    }
+    runHelper(["warm"]);
+    const tools = probeTools();
+    const base = { FAST_CACHE_ADAPTIVE_COMPRESSION: "0" };
+    const variants: VariantSpec[] = [
+        { label: "upstream", action: "upstream", env: {} },
+        { label: "fast-l3", action: "fast", env: { ...base } },
+        { label: "fast-l1", action: "fast", env: { ...base, FAST_CACHE_ZSTD_LEVEL: "1" } },
+        { label: "fast-long24", action: "fast", env: { ...base, FAST_CACHE_ZSTD_LONG: "24" } },
+        { label: "fast-long27", action: "fast", env: { ...base, FAST_CACHE_ZSTD_LONG: "27" } },
+        { label: "fast-long29", action: "fast", env: { ...base, FAST_CACHE_ZSTD_LONG: "29" } },
+        {
+            label: "fast-long29-l1",
+            action: "fast",
+            env: { ...base, FAST_CACHE_ZSTD_LEVEL: "1", FAST_CACHE_ZSTD_LONG: "29" }
+        }
+    ];
+    if (platform === "macos") {
+        variants.push({
+            label: "fast-sync-read",
+            action: "fast",
+            env: { ...base, FAST_CACHE_SYNC_READ: "1" }
+        });
+    }
+    if (ecosystem === "python" || ecosystem === "c") {
+        variants.push({
+            label: "fast-block16",
+            action: "fast",
+            env: { ...base, FAST_CACHE_UPLOAD_BLOCK_SIZE: String(16 * 1024 * 1024) }
+        });
+    }
+    if (ecosystem === "c") {
+        variants.push(
+            {
+                label: "fast-preconnect8",
+                action: "fast",
+                env: { ...base, FAST_CACHE_PRECONNECT_COUNT: "8" }
+            },
+            {
+                label: "fast-preconnect16",
+                action: "fast",
+                env: { ...base, FAST_CACHE_PRECONNECT_COUNT: "16" }
+            }
+        );
+    }
+    const saves: any[] = [];
+    for (let round = 1; round <= rounds; round++) {
+        const ordered = round % 2 === 1 ? variants : [...variants].reverse();
+        for (const variant of ordered) {
+            const save = await invokeSaveMeasured(variant, round, true);
+            const visible = waitForCacheVisible(save.key);
+            save.archiveBytes = visible.sizeInBytes ?? null;
+            cacheInfoAndDelete(save.key);
+            saves.push(save);
+            console.log(
+                `save-tuning ${variant.label} r${round}: ${save.ms}ms bytes=${save.archiveBytes}`
+            );
+        }
+    }
+    return {
+        suite: "save-tuning",
+        tools,
+        variants: variants.map(variant => ({
+            label: variant.label,
+            action: variant.action,
+            env: variant.env ?? {}
+        })),
+        saves
+    };
+}
+
 async function runOrderAction(): Promise<any> {
     const base = { FAST_CACHE_ADAPTIVE_COMPRESSION: "0" };
     const variants: VariantSpec[] = [
@@ -2874,6 +2968,7 @@ try {
     else if (suite === "order-action") payload = await runOrderAction();
     else if (suite === "pnpm-targets") payload = await runPnpmTargets();
     else if (suite === "restore-tuning") payload = await runRestoreTuning();
+    else if (suite === "save-tuning") payload = await runSaveTuning();
     else if (suite === "ldm-memory") payload = await runLdmMemory();
     else throw new Error(`unknown DIAG_SUITE ${suite}`);
 } catch (error) {
