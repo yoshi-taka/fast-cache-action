@@ -182,6 +182,25 @@ the summary and per-condition tables. The completed 20-condition results and
 findings are in
 [`bench/v0.3-parallel-decompress.md`](../v0.3-parallel-decompress.md).
 
+The restore action can opt into the worker pool with
+`FAST_CACHE_PARALLEL_DECOMPRESS=<1..32>` (default off; single-stream archives
+still use the normal path). The `restore-parallel` suite measures real
+cache-service action restores of the same single/16/32/64 MiB archive with
+current vs parallel concurrency 2/4, alternating order and stats-checking each
+restore:
+
+```sh
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=restore-parallel \
+  -f pdec_ecosystems=pnpm,java,ruby,go,playwright \
+  -f pdec_platforms=linux-x64,linux-arm64,macos,windows \
+  -f pdec_rounds=2 -f pdec_max_parallel=8
+```
+
+Artifacts are `diag-restpar-*` and are summarized by
+`bench/release-eval/restore-parallel-report.ts`; see
+[`bench/v0.3-restore-parallel.md`](../v0.3-restore-parallel.md).
+
 ## Compression ratio study
 
 The `compression` suite materializes the exact uncompressed tar stream once
@@ -207,3 +226,19 @@ follow-up `longstudy` suite runs the real branch Save+Restore action with
 production env enables `--long=<N>` on the external zstd compressor), and
 summarizes with `bench/release-eval/longstudy-report.ts`; results are in
 [`bench/v0.3-longstudy.md`](../v0.3-longstudy.md).
+
+The `frame-ldm` suite materializes raw tar once, sweeps single-stream
+`--long=24..29` (similar-data distance-radius curve) and compares independent
+16/32/64 MiB frames with L3 and per-frame `--long=29`:
+
+```sh
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=frame-ldm \
+  -f comp_ecosystems=pnpm,java,ruby,go,playwright,rust \
+  -f comp_platforms=linux-x64,linux-arm64,macos,windows \
+  -f comp_rounds=2 -f comp_max_parallel=8
+```
+
+Artifacts are `diag-frameldm-*`; summarize with
+`bench/release-eval/frame-ldm-report.ts`. Results are in
+[`bench/v0.3-frame-ldm.md`](../v0.3-frame-ldm.md).
