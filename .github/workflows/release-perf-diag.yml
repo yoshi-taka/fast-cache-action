@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       suites:
-        description: "Comma-separated suites (playwright,pnpm,python,hardlink,cios,floor,frames,pdecompress,compression,longstudy,restore-parallel,frame-ldm,placement,pnpm-structure,ordered,order-action,ldm-memory,pnpm-targets,restore-tuning,save-tuning,restore-stages)"
+        description: "Comma-separated suites (playwright,pnpm,python,hardlink,cios,floor,frames,pdecompress,compression,longstudy,restore-parallel,frame-ldm,placement,pnpm-structure,ordered,order-action,ldm-memory,pnpm-targets,restore-tuning,save-tuning,restore-stages,rustfs-diff,native-smallfile)"
         required: false
         default: "playwright,pnpm,python"
       fast_source:
@@ -1873,6 +1873,8 @@ jobs:
         with:
           node-version: "24"
       - uses: dtolnay/rust-toolchain@stable
+      - name: Ensure zstd CLI
+        run: command -v zstd >/dev/null || (sudo apt-get update && sudo apt-get install -y zstd)
       - name: Mount RustFS workspace
         id: ws
         uses: yoshi-taka/ci-os@instant-clone-kernel
@@ -1984,8 +1986,104 @@ jobs:
             ${{ runner.temp }}/ws/run-kfs/results
           if-no-files-found: ignore
 
+  native-smallfile:
+    if: contains(inputs.suites, 'native-smallfile')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            os: macos-latest
+          - platform: windows
+            os: windows-latest
+    runs-on: ${{ matrix.platform == 'macos' && inputs.mac_runner_os != '' && inputs.mac_runner_os || matrix.os }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - name: Run native small-file benchmark
+        uses: ./bench/release-eval
+        env:
+          EVAL_SCRIPT: native-smallfile.ts
+          EVAL_ID: diag-nativesf-${{ matrix.platform }}
+      - name: Upload native small-file diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-nativesf-${{ matrix.platform }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diag-results
+          if-no-files-found: ignore
+
+  rustfs-diff:
+    if: contains(inputs.suites, 'rustfs-diff')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      ECOSYSTEM: rust
+      PLATFORM: linux-x64
+      EVAL_FAST_REF: "yoshi-taka/fast-cache-action@research/v0.3-performance"
+      EVAL_FAST_DIR: "."
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Mount RustFS workspace
+        id: ws
+        uses: yoshi-taka/ci-os@instant-clone-kernel
+        with:
+          mount-point: ${{ runner.temp }}/ws
+          fallback: "false"
+      - name: Check mounted filesystem
+        run: |
+          test "${{ steps.ws.outputs.mounted }}" = "true"
+          findmnt -no FSTYPE -T "${{ runner.temp }}/ws"
+          findmnt -no FSTYPE -T "${{ runner.temp }}"
+      - name: Analyze ext4 Rust cache
+        uses: ./bench/release-eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVAL_SCRIPT: rustfs-diff.ts
+          EVAL_RUN_DIR: ${{ runner.temp }}/diff-ext4
+      - name: Analyze RustFS Rust cache
+        uses: ./bench/release-eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVAL_SCRIPT: rustfs-diff.ts
+          EVAL_RUN_DIR: ${{ runner.temp }}/ws/diff-kfs
+      - name: Upload rustfs diff diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-rustfsdiff-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/diff-ext4/diag-results
+            ${{ runner.temp }}/ws/diff-kfs/diag-results
+          if-no-files-found: ignore
+
   cleanup:
-    needs: [floor, restore-stages, frames, pdecompress, restore-parallel, frame-ldm, pnpm-structure, ordered, order-action, ldm-memory, pnpm-targets, restore-tuning, save-tuning, placement, compression, longstudy, playwright-macos, pnpm-linux-arm64, python-macos-restore, hardlink-macos, cios-pnpm, cios-rust, cios-python]
+    needs: [floor, restore-stages, rustfs-diff, native-smallfile, frames, pdecompress, restore-parallel, frame-ldm, pnpm-structure, ordered, order-action, ldm-memory, pnpm-targets, restore-tuning, save-tuning, placement, compression, longstudy, playwright-macos, pnpm-linux-arm64, python-macos-restore, hardlink-macos, cios-pnpm, cios-rust, cios-python]
     if: always()
     runs-on: ubuntu-latest
     permissions:
