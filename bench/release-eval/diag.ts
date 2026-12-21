@@ -32,7 +32,7 @@ import { AzureBlockSink, openDownload } from "../../src/cache/http";
 import { downloadConcurrency, isAzureBlobUrl, openRanges } from "../../src/cache/ranges";
 import { createCacheEntryV2, finalizeCacheEntryV2, v2Client } from "../../src/cache/v2";
 import { streamArchive } from "../../src/cache/save";
-import { detectCompressionMethod } from "../../src/cache/version";
+import { detectCompressionMethod, getCacheVersion } from "../../src/cache/version";
 import { CompressionMethod } from "../../src/constants";
 import { createDecompressor, waitForDrain } from "../../src/archive/compression";
 import { SINGLE_STREAM_MARKER } from "../../src/archive/framed";
@@ -3517,6 +3517,10 @@ function levelKey(label: string): string {
 async function runArchiveLevelSave(): Promise<any> {
     runHelper(["warm"]);
     const tools = probeTools();
+    const probeMethod = detectCompressionMethod();
+    console.log(
+        `archive-level-save env path=${cachePath} method=${probeMethod} version=${getCacheVersion([cachePath], probeMethod, false)}`
+    );
     const base = {
         FAST_CACHE_ADAPTIVE_COMPRESSION: "0",
         CACHE_UPLOAD_CONCURRENCY: "8"
@@ -3554,6 +3558,10 @@ async function runArchiveLevelSave(): Promise<any> {
 
 async function runArchiveLevelRestore(): Promise<any> {
     const tools = probeTools();
+    const probeMethod = detectCompressionMethod();
+    console.log(
+        `archive-level-restore env path=${cachePath} method=${probeMethod} version=${getCacheVersion([cachePath], probeMethod, false)} tools=${JSON.stringify(tools)}`
+    );
     const replica = Math.max(0, parseInt(process.env["LEVEL_REPLICA"] ?? "0", 10) || 0);
     const levels = replica % 2 === 0 ? ["L3", "L2"] : ["L2", "L3"];
     const restores: any[] = [];
