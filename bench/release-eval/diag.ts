@@ -2198,7 +2198,7 @@ async function invokeRestoreMeasured(
     console.log(`diag restore ${label} r${round} key=${key}`);
     const run = await spawnWithTreeRss(nodeBin, [entrypoint], { cwd: workspace, env });
     if (run.status !== 0) {
-        throw new Error(`${label} restore failed (${run.status}):\n${run.stderr.slice(-2000)}`);
+        throw new Error(`${label} restore failed (${run.status}):\nstdout=${run.stdout.slice(-2000)}\nstderr=${run.stderr.slice(-2000)}`);
     }
     const outputText = readFileSync(output, "utf8");
     if (!/cache-hit(?:=|<<[^\n]+\n)true/m.test(outputText)) {
