@@ -353,10 +353,11 @@ function fullFingerprint(fd: number, record: TarRecord): { hashes: number[]; byt
     const minChunk = 512;
     const maxChunk = 65536;
     const mask = 0x7ff; // average target ~2 KiB
-    const K = 32;
+    const K = 64;
     const kept: number[] = [];
     const offer = (hash: number): void => {
         if (kept.length === K && hash >= kept[K - 1]) return;
+        if (kept.includes(hash)) return;
         if (kept.length < K) {
             kept.push(hash);
             kept.sort((a, b) => a - b);
@@ -573,7 +574,7 @@ export function applyPlacement(
         fingerprintMs = Math.round((performance.now() - fingerprintStart) * 10) / 10;
         const clustered = method === "F"
             ? clusterComponents(records, signatures, 4, 2, false)
-            : clusterComponents(records, signatures, 8, 4, true);
+            : clusterComponents(records, signatures, 32, 2, true);
         components = clustered.componentCount;
         groupedFiles = clustered.groupedFiles;
         for (const record of records) {
