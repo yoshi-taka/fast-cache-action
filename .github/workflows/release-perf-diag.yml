@@ -556,7 +556,7 @@ jobs:
     steps:
       - id: matrix
         env:
-          INCLUDE_COMP: ${{ contains(inputs.suites, 'compression') || contains(inputs.suites, 'longstudy') || contains(inputs.suites, 'frame-ldm') || contains(inputs.suites, 'placement') || contains(inputs.suites, 'pnpm-structure') || contains(inputs.suites, 'ordered') || contains(inputs.suites, 'order-action') || contains(inputs.suites, 'ldm-memory') || contains(inputs.suites, 'pnpm-targets') || contains(inputs.suites, 'restore-tuning') || contains(inputs.suites, 'save-tuning') }}
+          INCLUDE_COMP: ${{ contains(inputs.suites, 'compression') || contains(inputs.suites, 'longstudy') || contains(inputs.suites, 'frame-ldm') || contains(inputs.suites, 'placement') || contains(inputs.suites, 'pnpm-structure') || contains(inputs.suites, 'ordered') || contains(inputs.suites, 'order-action') || contains(inputs.suites, 'ldm-memory') || contains(inputs.suites, 'pnpm-targets') || contains(inputs.suites, 'restore-tuning') || contains(inputs.suites, 'save-tuning') || contains(inputs.suites, 'save-restore-matrix') }}
           ECOSYSTEMS: ${{ inputs.comp_ecosystems }}
           PLATFORMS: ${{ inputs.comp_platforms }}
         run: |
