@@ -531,6 +531,37 @@
   end-to-end (`bench/v0.3-pnpm-targets.md`), any exclusion/dedup stays
   explicit opt-in/documented recommendation.
 
+## Update 2 (later 2026-12-21): L2/c16 separated; cold-start decomposed
+
+- **L2 default reverted; upload concurrency default back to 8.** L3-c8
+  remains the default (deterministic adaptive chooses L1 only when L3 is
+  incompressible; it no longer flips to L1 on Rust or defaults to L2).
+  See `bench/v0.3-save-restore-matrix.md` (run `50885136123`, 35 conditions
+  x 2 rounds; python-macos follow-up `50889945239` pending):
+  L3-c8 Save -47.2% / Restore -37.4%; L3-c16 -47.8% / -36.5%; L2-c8
+  -48.9% / -35.6%; L2-c16 -53.8% / -39.7% (shard/VM noise large at 2
+  rounds). B alone does not reach 50%; L2 costs +4% archive bytes and
+  earlier registered Restore loss. Weighted Save+N*Restore medians:
+  L3-c8 -42.2/-39.7/-38.4% and L2-c16 -47.3/-42.2/-39.2% for N=1/3/10;
+  keep L3 default, use L2 only for Save-heavy/low-repeat opt-in.
+- **Restore cold-start fixed cost (`bench/v0.3-restore-coldstart.md`,
+  run `50884785627` + netprobe `50886079005`):** startup spawn→metrics
+  begin median 52.4 ms with Node bootstrap vs 20.3 ms direct Bun (saves
+  ~32 ms); Node fallback bundle is 1.5-4x slower extracting large caches.
+  Cold lookup 103.3 ms + connect 163.7 ms dominate before extraction;
+  response headers ~162 ms, first chunk +1 ms, extract starts +0.5 ms,
+  first file entry +40 ms; post-body EOF→finish 18 ms and exit ~18 ms
+  (file-heavy pnpm-macos finish 364 ms). Netprobe: blob DNS/TCP/TLS on
+  linux-x64/arm64/windows/macos = 158/98/102/25 ms total; cache TLS
+  121/92/76/22 ms; early preconnect saves ~19 ms median on lookup.
+  **Next P0:** speculative blob-shard preconnect during lookup and reuse of
+  the matched socket for the initial download request (targets 50-150 ms
+  Linux/Windows, ~20 ms mac); direct Bun/native avoids 32 ms bootstrap.
+- **Restore A-E all 36:** current A reaches 50% on 2/36; A_free 17/36;
+  hot download+decompress C 34/36; tmpfs extract E 35/36; cold action/API/
+  network floors block extractor-only work on 19/36
+  (`bench/v0.3-restore-stages.md`).
+
 ## Next steps (priority order)
 
 1. **P0 verify 50% restore reachability in the real service (currently not met)**

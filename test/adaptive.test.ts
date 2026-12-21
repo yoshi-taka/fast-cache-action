@@ -37,7 +37,7 @@ test("adaptive sampling skips small trees after a bounded scan", async () => {
     expect(plan.sampleBytes).toBe(0);
 });
 
-test("adaptive sampling selects deterministic level 2 for compressible large data", async () => {
+test("adaptive sampling selects deterministic level 3 for compressible large data", async () => {
     const workspace = await tempDir();
     dirs.push(workspace);
     const tree = path.join(workspace, "tree");
@@ -48,7 +48,7 @@ test("adaptive sampling selects deterministic level 2 for compressible large dat
     expect(plan.enabled).toBe(true);
     expect(plan.largeFileFraction).toBe(1);
     expect(plan.ratioL3).toBeLessThan(0.2);
-    expect(plan.level).toBe(2);
+    expect(plan.level).toBe(3);
     expect(plan.threads).toBe("all");
     expect(plan.totalMs).toBeGreaterThan(0);
     expect(plan.sampleBytes).toBeGreaterThan(0);

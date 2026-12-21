@@ -274,12 +274,11 @@ export function sampleAdaptiveCompression(roots: string[]): AdaptiveCompressionP
     const largeDominated = largeFileFraction >= 0.7;
     // Timing-based L1/L3 predictions flipped across samples on the same tree
     // (and grew the Rust archive by 12%). Keep selection deterministic: use
-    // level 1 only when both levels produce essentially the same ratio;
-    // otherwise default to level 2.
+    // level 1 only when L3 is effectively incompressible; otherwise keep L3.
     const chooseL1 = ratioL3 >= 0.95;
     const levels: AdaptiveCompressionPlan = {
         enabled: true,
-        level: chooseL1 ? 1 : 2,
+        level: chooseL1 ? 1 : 3,
         threads: largeDominated ? "all" : "default",
         entriesScanned: entries,
         observedBytes,

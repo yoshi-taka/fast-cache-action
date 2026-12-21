@@ -61,10 +61,10 @@ function uploadConcurrency(): number {
     if (Number.isFinite(env) && env > 0) {
         return Math.min(64, Math.floor(env));
     }
-    // Upload-only sweep: 16 in-flight 4 MiB blocks cut upload wall by ~30%
-    // versus 8 on Linux without the extra tail/memory of 32-64. Keep Windows
-    // unchanged until measured there.
-    return process.platform === "win32" ? 8 : 16;
+    // Real Save+Restore matrix (L3-c8 vs L3-c16) showed no reliable median
+    // gain from 16 in-flight blocks in the full pipeline; keep 8 as default
+    // while the opt-in env override remains available up to 64.
+    return 8;
 }
 
 export interface SaveTiming {
