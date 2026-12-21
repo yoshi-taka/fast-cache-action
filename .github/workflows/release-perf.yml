@@ -86,6 +86,9 @@ jobs:
       EVAL_ID: ${{ matrix.id }}
       EVAL_ROUNDS: ${{ inputs.rounds }}
       EVAL_FAST_REF: "yoshi-taka/fast-cache-action@v0.2.0"
+      EVAL_CANDIDATE_REF: "yoshi-taka/fast-cache-action@research/v0.3-performance"
+      EVAL_CANDIDATE_DIR: ${{ github.ref == 'refs/heads/research/v0.3-performance' && '.' || '' }}
+      EVAL_CANDIDATE_ENV: ${{ github.ref == 'refs/heads/research/v0.3-performance' && '{"FAST_CACHE_ADAPTIVE_COMPRESSION":"0"}' || '{}' }}
       EVAL_UPSTREAM_REF: "actions/cache@v6.1.0"
     steps:
       - uses: actions/checkout@v4
@@ -168,6 +171,11 @@ jobs:
           test "$(git -C .eval-actions/upstream rev-parse HEAD)" = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
           echo "fast-cache-action v0.2.0 = $(git -C .eval-actions/fast rev-parse HEAD)"
           echo "actions/cache v6.1.0 = $(git -C .eval-actions/upstream rev-parse HEAD)"
+          if [ -n "${EVAL_CANDIDATE_DIR:-}" ]; then
+            test -f dist/save-only/index.js
+            test -f dist/restore-only/index.js
+            echo "v0.3 candidate = $(git rev-parse HEAD) env=${EVAL_CANDIDATE_ENV:-}"
+          fi
 
       - name: Run alternating comparison
         uses: ./bench/release-eval
@@ -201,7 +209,12 @@ jobs:
           pattern: release-perf-*
           path: artifacts
       - name: Build report
-        run: bun bench/release-eval/report.ts artifacts --out report.md --json summary.json
+        run: |
+          if [ "${GITHUB_REF}" = "refs/heads/research/v0.3-performance" ]; then
+            bun bench/release-eval/report-3way.ts artifacts --out report.md --json summary.json
+          else
+            bun bench/release-eval/report.ts artifacts --out report.md --json summary.json
+          fi
       - name: Publish job summary
         if: always()
         run: cat report.md >> "$GITHUB_STEP_SUMMARY"
