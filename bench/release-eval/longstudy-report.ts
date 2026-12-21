@@ -15,7 +15,7 @@ if (!targetDir) {
     console.error("usage: longstudy-report.ts <longstudy-artifacts-dir> [--out file.md]");
     process.exit(2);
 }
-const LABELS = ["fast-l3", "fast-long27", "fast-long29"] as const;
+const LABELS = ["fast-l3", "fast-long27", "fast-long28", "fast-long29"] as const;
 const BASELINE = "fast-l3";
 
 function findFiles(root: string, name: string): string[] {
@@ -161,15 +161,19 @@ for (const label of LABELS) {
 lines.push("");
 lines.push("## Per-condition action save / restore (median of 2 rounds)");
 lines.push("");
-lines.push("| Condition | Save L3 | Save long27 | Save long29 | Bytes saving long29 | Restore L3 | Restore long27 | Restore long29 |");
-lines.push("|---|---:|---:|---:|---:|---:|---:|---:|");
+lines.push("| Condition | Save L3 | Save long27 | Save long28 | Save long29 | Bytes saving long27 | Bytes saving long28 | Bytes saving long29 | Restore L3 | Restore long27 | Restore long28 | Restore long29 |");
+lines.push("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
 for (const row of rows) {
     const base = row.stats[BASELINE];
     const l27 = row.stats["fast-long27"];
+    const l28 = row.stats["fast-long28"];
     const l29 = row.stats["fast-long29"];
+    const saving = (value: number) =>
+        base.bytes && value ? fmtPct(((base.bytes - value) / base.bytes) * 100) : "–";
     lines.push(
-        `| ${row.id} | ${fmtMs(base.save)} | ${fmtMs(l27.save)} | ${fmtMs(l29.save)} | ` +
-            `${fmtPct(((base.bytes - l29.bytes) / base.bytes) * 100)} | ${fmtMs(base.restore)} | ${fmtMs(l27.restore)} | ${fmtMs(l29.restore)} |`
+        `| ${row.id} | ${fmtMs(base.save)} | ${fmtMs(l27.save)} | ${fmtMs(l28.save)} | ${fmtMs(l29.save)} | ` +
+            `${saving(l27.bytes)} | ${saving(l28.bytes)} | ${saving(l29.bytes)} | ` +
+            `${fmtMs(base.restore)} | ${fmtMs(l27.restore)} | ${fmtMs(l28.restore)} | ${fmtMs(l29.restore)} |`
     );
 }
 lines.push("");

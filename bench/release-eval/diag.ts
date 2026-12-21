@@ -905,7 +905,7 @@ async function runPdecompress(): Promise<any> {
                 label,
                 fileBytes,
                 saveMs: save.ms,
-                cacheSizeBytes: visible.size_in_bytes ?? null,
+                cacheSizeBytes: visible.sizeInBytes ?? null,
                 frames: meta.streamFrames ?? null,
                 targetBytes: meta.streamFrameTargetBytes ?? null
             });
@@ -1108,6 +1108,7 @@ async function runLongStudy(): Promise<any> {
     const variants: VariantSpec[] = [
         { label: "fast-l3", action: "fast", env: {} },
         { label: "fast-long27", action: "fast", env: { FAST_CACHE_ZSTD_LONG: "27" } },
+        { label: "fast-long28", action: "fast", env: { FAST_CACHE_ZSTD_LONG: "28" } },
         { label: "fast-long29", action: "fast", env: { FAST_CACHE_ZSTD_LONG: "29" } }
     ];
     const saves: any[] = [];
@@ -1117,7 +1118,7 @@ async function runLongStudy(): Promise<any> {
         for (const variant of ordered) {
             const save = invokeSave(variant, round, true);
             const visible = waitForCacheVisible(save.key);
-            save.archiveBytes = visible.size_in_bytes ?? null;
+            save.archiveBytes = visible.sizeInBytes ?? null;
             saves.push({ round, ...save });
             console.log(
                 `longstudy save ${variant.label} r${round}: ${save.ms}ms bytes=${save.archiveBytes}`
