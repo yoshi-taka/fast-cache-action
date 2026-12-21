@@ -6,12 +6,14 @@
 - `main`: released v0.2.0 plus the 36-condition evaluation harness/report
   (`bench/v0.2.0-release-eval.md`), diagnostics workflow, and v0.2 baseline.
 - Active research branch: `research/v0.3-performance` (pushed; includes the
-  all-condition floor suite run `50664045065` and the stream-frame splitter /
-  comparison run `50713321705`). The v0.3 fixes and measurements are on this
-  branch, **not yet merged to main**.
-- Branch validation after the stream-frame work: `bun check --no-script`,
-  `bun test` (198 pass / 2 skip), `bun run build` and `verify:release` pass;
-  tracked `dist/` includes the stream-frame experiment code.
+  floor suite run `50664045065`, stream-frame comparison run `50713321705`,
+  parallel-decompression study runs `50728861301`/`50731196487`, compression
+  ratio study run `50730521423`, and LDM action validation run `50735487371`).
+  The v0.3 fixes and measurements are on this branch, **not yet merged to main**.
+- Branch validation after the parallel-decompression/LDM work:
+  `bun check --no-script`, `bun test` (201 pass / 2 skip), `bun run build` and
+  `verify:release` pass; tracked `dist/` includes the experimental code and
+  decoder window-log-29 support.
 - Local disk is nearly full. Do not add local clones or large local builds;
   run measurements on GitHub-hosted runners and clean cache entries/temp
   files after each run.
@@ -122,9 +124,75 @@
      (504 save + 504 restore samples), all `stats-check` passed, no leftover
      `diag-*` caches. Results and findings in
      `bench/v0.3-stream-frames.md`.
+8. **Parallel frame decompression experiment (opt-in, restore default unchanged)**
+   - `src/archive/parallelFrames.ts`: persistent worker-thread pool using
+     `node:zlib zstdDecompressSync`; `feedFramedStreamParallel` parses frame
+     headers and emits decoded frames strictly in archive order into
+     `TarExtractor`; discard mode drops output inside the worker. Frame
+     reader `ByteReader`/`readSkippable` exported from `framedRestore.ts`.
+   - `pdecompress` diagnostic suite (`diag.ts`, `pdecompress-report.ts`,
+     `release-perf-diag.yml`): creates single/16/32/64 MiB archives once per
+     condition, downloads each to a local file once, then compares A (single
+     decompressor + writer), B (parallel decode + null sink) and C (parallel
+     decode + ordered TarExtractor) at 16/32/64 MiB × concurrency 1/2/4/8.
+   - 20 conditions (pnpm/java/ruby/go/playwright × 4 platforms; ruby-windows
+     rerun after a transient warm failure) in runs `50728861301` +
+     `50731196487`: all stats checks passed. Results/findings in
+     `bench/v0.3-parallel-decompress.md`.
+   - Tests in `test/streamFrames.test.ts` cover ordered parallel decode,
+     discard, corrupt-frame rejection and long29-window worker decode.
+9. **Compression ratio study + LDM validation (opt-in)**
+   - `compression` diagnostic suite (`diag.ts`, `compression-report.ts`,
+     workflow): exact raw tar once per condition, zstd CLI through stdin with
+     production default threads; compares L3 baseline with `wlog=24/27`,
+     `--long=27/29`, `strategy=5/6`. Run `50730521423` completed 20/20
+     (`bench/v0.3-compression-study.md`).
+   - `FAST_CACHE_ZSTD_LONG` env appends `--long=<windowLog>` to external zstd
+     save args (`compression.ts`); `longstudy` suite compares actual branch
+     action Save+Restore for `long27/28/29` with adaptive disabled
+     (`FAST_CACHE_ADAPTIVE_COMPRESSION=0`). Run `50735487371` completed 20/20
+     (`bench/v0.3-longstudy.md`, `longstudy-report.ts`).
+   - Long29 archives initially failed restore in Bun with “Frame requires too
+     much memory for decoding”; fixed by setting `ZSTD_d_windowLogMax=29` in
+     `createDecompressor` and the parallel worker, with regression test.
+     Separate finding: adaptive sampling can flip between level 1 and 3 for
+     the same tree across rounds due timed sample predictions (observed in
+     the un-isolated longstudy run), adding archive-size variance.
 
 ## Latest measurements
 
+- **Parallel decompression (runs `50728861301` + `50731196487`,
+  `bench/v0.3-parallel-decompress.md`):** B decode-only ceiling scales with
+  workers: c4/c8 vs c1 median decode time −42.5%/−42.2%/−33.9% for 16/32/64
+  MiB frames; B is 61–80% faster than A. C ordered parallel decode + existing
+  writer improves A on 17–19/20 conditions: median speedup +16.7/+23.8/+26.9/
+  +27.3% (16 MiB at c1/2/4/8), +13.9/+22.4/+19.7/+22.3% (32 MiB), +8.7/+17.1/
+  +17.9/+17.5% (64 MiB). c2–4 captures most gains; c8 adds little. Big wins on
+  Java (−20 to −43%), Playwright (−43 to −60%), Ruby Linux (−10 to −17%),
+  Linux pnpm (−29%), Ruby/Go macOS. Exceptions: `pnpm-macos` is slower with C
+  (+27% to +37%; writer/hardlink-bound), `pnpm-windows` near parity — next
+  case for D (independent-entry parallel writer), not more C tuning.
+- **Compression ratio (`bench/v0.3-compression-study.md`, run `50730521423`):**
+  `long29` is the ratio winner: 20/20 smaller, median size saving 9.3% / mean
+  11.0% vs L3 at +39% median zstd wall time. Playwright ratio 42.2–45.8% ->
+  33.8–38.2% (15–22% relative reduction), pnpm macOS 25.4% -> 20.1%, pnpm
+  Linux/Windows 28.6–28.9% -> 24.2–25.2%, Java 65.0% -> 61.9%, Ruby 24–25%,
+  Go 25.6% -> 24.3%. Non-LDM wlog24/27 (~0.6% saving) and strategy5/6
+  (~2–3% at +110/+296% time) rejected.
+- **LDM actual action (`bench/v0.3-longstudy.md`, run `50735487371`, adaptive
+  off):** long29 archive saving matches raw study (median 9.3% / mean 11.0%);
+  Save median +2.1% / mean +2.2% (18 wins/22 losses — near parity; Playwright
+  saves −5 to −8%, pnpm Linux arm −10%, pnpm macOS −4%, small/cache-bound
+  conditions slower); Restore median +0.7% / mean +2.7% (17/23, no clear
+  speedup; 512 MiB decoder window memory cost and 2-round noise). long27:
+  Save +4.0%, Restore −3.0% with 128 MiB window and 5.1% byte saving. Keep
+  `FAST_CACHE_ZSTD_LONG` opt-in; validate memory/decode cost and focused
+  repeats on transfer-heavy Playwright/pnpm macOS before defaulting.
+- **Adaptive compression determinism issue:** same tree flipped between level
+  1 and 3 across rounds in longstudy unisolated run (and 4 conditions in the
+  frames run: Go Windows, Ruby macOS/Windows, Playwright Linux arm64) because
+  timed sample predictions cross the policy threshold. Fix/hysteresis needed
+  before trusting adaptive as default.
 - **Hardlink restore (6 VMs × 2 rounds, balanced ABBA/BAAB):** fast restore
   median 2.47 s vs upstream 3.06 s; 11/12 wins; paired median −18.1%,
   mean −19.8%; restore+build 10/12 wins. ABBA 6/6 wins (−18.1% median),
@@ -167,47 +235,49 @@
 
 ## Next steps (priority order)
 
-1. **P0 stream frames: remove overhead and measure parallel restore**
-   - Current frame path is opt-in and loses on save. Next iteration should
-     remove disk spool (bounded in-memory compressed frames or direct ordered
-     emission), avoid one process spawn per frame (persistent worker pool or
-     in-process workers), allow frame 0 upload before later frames finish, and
-     use all available CPUs for frame workers (currently `-T1` x CPU-1; macOS
-     uses only 2 of 3 cores). Re-test 16/32/64/128 MiB.
-   - Implement **parallel frame decompression** with ordered emission into
-     `TarExtractor` and measure on the heavy local-extract conditions from the
-     floor report (`pnpm-macos`, `pnpm-windows`, macOS/Windows Java/Ruby/Go).
-     The completed run only measured the existing non-parallel restore
-     (near parity), so restore potential is still untested.
-   - Make `dynamic` deterministic: sort the bounded scan entries, restrict to
-     fixed candidate targets and require a minimum predicted frame
-     count/benefit; do not pick 90 x 16 MiB frames for pnpm-macos.
-2. **P0 transfer bytes: compression ratio vs speed** — all-36 real-service
-   comparison of adaptive on/off and fixed L1/L3 variants including sampling
-   cost; fix Playwright slice-ratio bias (~0.69 sampled vs ~0.43 full-file)
-   and confirm it never selects L1 for Playwright-like data. The floor run
-   shows upload/download bytes dominate most save/restore targets, so this
-   remains the direct P0 lever.
-3. **P1 heavy extract and save pockets**: parallel extraction/I/O for
+1. **P0 parallel restore: finish the promising C path before Save redesign**
+   - C (worker-pool frame decode + existing writer) is a real win on
+     17–19/20 conditions (median ~20–30% faster at 16–32 MiB, c2–4), while B
+     shows a 42% decode-only ceiling. Do not tune C blindly for
+     `pnpm-macos`/`pnpm-windows`; those are writer-bound and need D
+     (independent-entry parallel writer) or chunked/staged ordered output with
+     bounded memory.
+   - Next: prototype D / chunked output for the heavy writer cases, then wire
+     the winning parallel decode path into the real streaming restore (network
+     framed input, ordered output, memory bound), and measure actual action
+     restore. Only after restore gains survive action/network validation
+     revisit the Save frame design (remove disk spool/per-frame spawn, early
+     first-frame upload, all-CPU workers, deterministic dynamic). Remember E1
+     showed fused compression did not beat the current Save.
+2. **P0 compression: validate LDM long29/long27 before adoption**
+   - `long29` cuts archive bytes 9.3% median / 11.0% mean on all 20 selected
+     conditions, and actual Save is near parity (+2.1% median) with some
+     transfer-heavy wins; actual Restore is neutral/noisy (+0.7% median).
+     Measure decoder/compressor peak memory and decode speed for window log 29
+     vs 27, then run focused more-round repeats on Playwright and pnpm
+     macOS/Linux-arm (where long29 gives 15–21% size savings). Keep
+     `FAST_CACHE_ZSTD_LONG` off by default until memory and restore-time
+     behavior are settled; long27 is the lower-memory fallback (5% saving).
+   - Fix adaptive compression determinism: timed sample predictions currently
+     flip level 1 vs 3 for the same tree across rounds. Make selection
+     deterministic/hysteretic (or disable adaptive) before any default policy
+     changes, and re-validate adaptive on/off in the real service.
+3. **P1 heavy extract/save pockets**: parallel extraction/I/O for
    `pnpm-macos`/`pnpm-windows` (floor local extract 7.88s/5.92s), macOS Ruby
    (2.21s), macOS/Windows Java/Ruby/Go; Linux x64 pnpm/Playwright local
-   archive production; Windows Rust walker/encoder/read path. Reuse the floor
-   table and stream-frame suite for targeted A/B.
+   archive production; Windows Rust walker/encoder/read path. Use the floor
+   table and pdecompress grids for targeted A/B.
 4. **CI-OS full-job evaluation and order separation**: reverse kfs-first vs
    ext4-first VMs to remove position confound and confirm `host.json` records
    `rustfs`; then measure whole job (`mount → restore → install → build →
-   test → save → unmount`) with memory/backing I/O. Cache-only kfs did not
-   uniformly win (pnpm slower, Rust mixed, Python similar), so evaluate whole
-   CI value, not cache time alone.
-5. **Hardlink concurrency default**: current default is 32. macOS sweep shows
-   8 is close to 32 (125–222 ms vs 132–194 ms hardlink wall); Linux/Windows
-   contention is not yet checked. Validate 8 vs 32 and consider lowering.
-6. **Full v0.3 matrix and merge**: rerun all 36 conditions on the branch
-   (extend main `release-perf.yml` with a branch fast action option or use
-   diag); confirm no regressions from macOS L3 and adaptive sampling on
-   Go/Java/Ruby/etc., and recheck close floor>target cases with more VMs. Before
-   merging run `bun run typecheck`, `bun test`, `bun run build` and update
-   tracked `dist/`; `verify:release` must pass. Note main CI has a pre-existing
+   test → save → unmount`) with memory/backing I/O.
+5. **Hardlink concurrency default**: current default is 32; macOS sweep shows
+   8 is close to 32 (125–222 ms vs 132–194 ms hardlink wall); validate
+   8 vs 32 on Linux/Windows before lowering.
+6. **Full v0.3 matrix and merge**: once a promising parallel-restore/LDM mode
+   is selected, rerun the 36-condition matrix on the branch, confirm no
+   regressions, run `bun run typecheck`, `bun test`, `bun run build` and
+   update `dist/`; `verify:release` must pass. Note main CI has a pre-existing
    failure in the official Bun Docker test (not caused by this branch).
 
 ## Useful dispatch commands
@@ -229,6 +299,25 @@ gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
   -f frames_platforms=linux-x64,linux-arm64,macos,windows \
   -f frames_rounds=2 -f frames_max_parallel=8
 
+# Parallel decompression study (A/B/C; 5 ecosystems x 4 platforms)
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=pdecompress \
+  -f pdec_ecosystems=pnpm,java,ruby,go,playwright \
+  -f pdec_platforms=linux-x64,linux-arm64,macos,windows \
+  -f pdec_rounds=2 -f pdec_max_parallel=8
+
+# Compression ratio study and real-action LDM validation
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=compression \
+  -f comp_ecosystems=pnpm,java,ruby,go,playwright \
+  -f comp_platforms=linux-x64,linux-arm64,macos,windows \
+  -f comp_rounds=2 -f comp_max_parallel=8
+gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
+  -f suites=longstudy \
+  -f comp_ecosystems=pnpm,java,ruby,go,playwright \
+  -f comp_platforms=linux-x64,linux-arm64,macos,windows \
+  -f comp_rounds=2 -f comp_max_parallel=8
+
 # Release v0.2.0 evaluation (main workflow)
 gh workflow run release-perf.yml --ref main \
   -f ecosystems=go,npm,pnpm,rust,python,java,ruby,c,playwright \
@@ -238,4 +327,6 @@ gh workflow run release-perf.yml --ref main \
 
 Key docs: `bench/v0.3-perf-investigation.md`,
 `bench/v0.3-floor-analysis.md`, `bench/v0.3-floor-measurements.md`,
-`bench/v0.3-stream-frames.md`, `bench/release-eval/README.md`.
+`bench/v0.3-stream-frames.md`, `bench/v0.3-parallel-decompress.md`,
+`bench/v0.3-compression-study.md`, `bench/v0.3-longstudy.md`,
+`bench/release-eval/README.md`.

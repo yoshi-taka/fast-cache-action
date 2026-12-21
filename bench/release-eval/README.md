@@ -178,7 +178,9 @@ gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
 
 Artifacts are `diag-pdec-<ecosystem>-<platform>-<attempt>` containing
 `diag-results/result.json`; `bench/release-eval/pdecompress-report.ts` produces
-the summary and per-condition tables.
+the summary and per-condition tables. The completed 20-condition results and
+findings are in
+[`bench/v0.3-parallel-decompress.md`](../v0.3-parallel-decompress.md).
 
 ## Compression ratio study
 
@@ -198,4 +200,10 @@ Variants compare level-3 baseline with larger window logs (`wlog=24`, `wlog=27`)
 long-distance matching (`--long=27`, `--long=29`) and higher strategies
 (`strategy=5`, `strategy=6`). Artifacts are
 `diag-comp-<ecosystem>-<platform>-<attempt>`; summarize with
-`bench/release-eval/compression-report.ts`.
+`bench/release-eval/compression-report.ts`. The completed 20-condition results
+are in [`bench/v0.3-compression-study.md`](../v0.3-compression-study.md); the
+follow-up `longstudy` suite runs the real branch Save+Restore action with
+`FAST_CACHE_ZSTD_LONG=27/28/29` and `FAST_CACHE_ADAPTIVE_COMPRESSION=0` (the
+production env enables `--long=<N>` on the external zstd compressor), and
+summarizes with `bench/release-eval/longstudy-report.ts`; results are in
+[`bench/v0.3-longstudy.md`](../v0.3-longstudy.md).
