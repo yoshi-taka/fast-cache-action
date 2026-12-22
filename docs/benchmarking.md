@@ -37,6 +37,8 @@ tools. Methodology noise is often larger than the implementation difference.
 9. Report paired per-condition/per-round deltas: median, P95, wins/losses and
    loss>5%, not only pooled raw medians. Report compressed archive bytes and
    absolute ms alongside percentages.
+10. Record the runner CPU/cloud fingerprint (GitHub-hosted Linux jobs can run
+    on Azure or AWS) and do not mix providers across arms or rounds.
 
 ## What we learned that is specific to GitHub-hosted runners
 
@@ -82,6 +84,46 @@ Causes to check:
 Our release runner sleeps 2 seconds after saves, then polls the cache API
 before restoring and deletes unique `relperf-<run>-<attempt>-...` keys after
 the run. Use unique key prefixes per run and clean them up.
+
+### Linux hosted runners can land on either Azure or AWS (multi-cloud)
+
+GitHub Actions uses a **multi-cloud compute pool** for eligible Linux jobs:
+standard 2-core and 4-core Linux runners (and compatible larger Linux runners
+without specialized configuration such as private networking) can be scheduled
+on either **Microsoft Azure or Amazon Web Services**, automatically. Windows
+runners and Linux runners outside that pool remain on Azure VMs; macOS runners
+use separate Apple/Mac infrastructure. This is a recent change from the older
+single-cloud (Azure for Linux/Windows) setup, so older benchmarks and new
+`ubuntu-latest` runs may not be measuring the same hardware/network provider.
+The official details and eligibility rules evolve; check GitHub's hosted
+runner documentation when reproducing a run.
+
+Consequences for cache-action benchmarks:
+
+- The same workflow label (`ubuntu-latest`, `ubuntu-24.04`,
+  `ubuntu-24.04-arm`) does **not** pin the cloud provider. Two replicas or
+  rounds can be Azure and AWS machines with different CPU models, host load,
+  disk and network paths to the Azure Blob cache storage.
+- Record the runner fingerprint for every job: CPU model/count, RAM, kernel,
+  runner image, CPU architecture and host/cloud metadata if available. Our
+  own results on nominally identical `linux-arm64` runs included both
+  Neoverse-V3 and Neoverse-N2 CPUs; x64/Windows results included EPYC 7763
+  and EPYC 9V74. Raw milliseconds across those runs are not directly
+  comparable.
+- The network path to the cache service also differs by provider (for example
+  Azure/AWS outbound region and routes), so Save/Restore shard latency can mix
+  with VM compute variance. Pair arms on the same VM and use paired deltas;
+  do not compare one arm's AWS run with another arm's Azure run.
+- If a benchmark must pin a provider, use a self-hosted runner or a larger
+  runner with specialized/private-networking configuration (which is excluded
+  from multi-cloud scheduling), and state that explicitly. For standard
+  runners, report the cloud/provider distribution or at least CPU/runner
+  fingerprint and use enough independent VMs.
+- Multi-cloud also changes outbound IP behaviour; Azure-only allowlists and
+  Azure SDK credential paths can behave differently on AWS-scheduled Linux
+  jobs. For cache-action measurements this is primarily a compatibility note,
+  but it explains why some jobs fail differently despite the same workflow
+  label.
 
 ### macOS hosted runners queue, cancel, and have high host variance
 
@@ -206,7 +248,7 @@ At minimum record:
 |---|---|
 | Action refs and commits | `fast-cache-action@v0.3.0` (`<sha>`), `actions/cache@v6.1.0` (`<sha>`) |
 | Effective env | release default `{}`; explicitly list any overrides |
-| Runner image / CPU / memory | from `host.json` or chip; include macOS label |
+| Runner image / CPU / memory / cloud | from `host.json`, CPU model, vCPU count; Linux may be Azure or AWS |
 | Cache host/shard | per key/round (`productionresultssaN...`) |
 | Input | tree path, file count, bytes, cache bytes compressed |
 | Cache conditions | v2 vs v1, fresh vs overwrite, cold vs warm, round count, VM count |
