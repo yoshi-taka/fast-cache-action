@@ -235,6 +235,7 @@ preserved only on `experiment/unadopted-pre-beta` (E1C spool scheduling is on
 
 - [Architecture, mechanism and internals](docs/architecture.md)
 - [Benchmarks, measurements and reproduction](bench/README.md)
+- [Benchmarking notes for third parties](docs/benchmarking.md)
 - [Formal models and scope](formal/README.md)
 - [Release process](docs/release.md)
 

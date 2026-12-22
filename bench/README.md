@@ -1,5 +1,9 @@
 # Benchmarks
 
+> Before comparing cache actions on GitHub-hosted runners, read
+> [docs/benchmarking.md](../docs/benchmarking.md) for shard assignment,
+> cache visibility, A/A variance, cold/warm and metadata-check methodology.
+
 > Historical experiment harnesses and prototypes (native stream/extract/http
 > prototypes, E1 matrix/final A/B, upload-copy A/B, walk A/B, io_uring
 > microbenchmarks and macOS restore diagnostics) are preserved on
