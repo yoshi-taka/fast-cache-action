@@ -29,13 +29,29 @@ import * as path from "node:path";
 import { Readable } from "node:stream";
 import { finished, pipeline } from "node:stream/promises";
 
-import { CompressionMethod } from "../constants";
-import * as metrics from "../metrics";
-import type { AdaptiveCompressionPlan } from "./adaptive";
-import { createSaveCompressor, saveZstdProcessArgs } from "./compression";
-import { encodeSkippableJson } from "./framed";
+import { CompressionMethod } from "../../../src/constants";
+import * as metrics from "../../../src/metrics";
+import type { AdaptiveCompressionPlan } from "../../../src/archive/adaptive";
+import { createSaveCompressor, zstdProcessAvailable } from "../../../src/archive/compression";
+
+function encodeSkippableJson(value: object): Buffer {
+    const payload = Buffer.from(JSON.stringify(value), "utf8");
+    const frame = Buffer.allocUnsafe(8 + payload.byteLength);
+    frame.writeUInt32LE(0x184d2a50, 0);
+    frame.writeUInt32LE(payload.byteLength, 4);
+    payload.copy(frame, 8);
+    return frame;
+}
 
 const MiB = 1024 * 1024;
+
+function researchZstdArgs(method: CompressionMethod, threads: string): string[] | null {
+    if (method === CompressionMethod.Gzip || !zstdProcessAvailable()) return null;
+    const raw = process.env["FAST_CACHE_ZSTD_LEVEL"];
+    const parsed = raw !== undefined ? parseInt(raw, 10) : 3;
+    const level = Number.isFinite(parsed) ? Math.max(1, Math.min(22, parsed)) : 3;
+    return ["-q", `-${level}`, `-T${threads}`];
+}
 const MIN_DYNAMIC_BYTES = 16 * MiB;
 const MAX_DYNAMIC_BYTES = 128 * MiB;
 
@@ -133,7 +149,7 @@ async function compressFrameToFile(
     method: CompressionMethod,
     threads: string
 ): Promise<void> {
-    const args = saveZstdProcessArgs(method, { threads });
+    const args = researchZstdArgs(method, threads);
     if (args) {
         // A per-frame external zstd process writing straight to the spool
         // file. This avoids a Bun pipeline/Transform hang seen when feeding a
@@ -184,7 +200,7 @@ async function compressFrameToFile(
         }
         return;
     }
-    const compressor = createSaveCompressor(method, { threads });
+    const compressor = createSaveCompressor(method);
     await pipeline(
         Readable.from(chunks, { objectMode: false }),
         compressor,

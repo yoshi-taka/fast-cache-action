@@ -18,7 +18,7 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 
-import { applyPax, isZeroBlock, parseHeader, parsePax, type TarEntry } from "./tar";
+import { applyPax, isZeroBlock, parseHeader, parsePax, type TarEntry } from "../../../src/archive/tar";
 
 export type PlacementMethod = "A" | "B" | "C" | "D" | "E" | "F" | "G";
 export const PLACEMENT_METHODS: PlacementMethod[] = ["A", "B", "C", "D", "E", "F", "G"];

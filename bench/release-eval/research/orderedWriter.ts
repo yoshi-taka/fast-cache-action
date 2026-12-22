@@ -24,10 +24,10 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 
-import * as metrics from "../metrics";
-import { createNativeWalker, decodeWalkBatch } from "./nativeWalk";
-import { BLOCK_SIZE, encodeEntry, encodeHeaderInto, needsPax, TAR_END, type TarEntry } from "./tar";
-import type { TarCreateOptions, TarCreateStats } from "./writer";
+import * as metrics from "../../../src/metrics";
+import { createNativeWalker, decodeWalkBatch } from "../../../src/archive/nativeWalk";
+import { BLOCK_SIZE, encodeEntry, encodeHeaderInto, needsPax, TAR_END, type TarEntry } from "../../../src/archive/tar";
+import type { TarCreateOptions, TarCreateStats } from "../../../src/archive/writer";
 
 export type PlacementMode =
     | "pass"

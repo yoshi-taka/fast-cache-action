@@ -92,7 +92,7 @@ jobs:
       EVAL_FAST_REF: "yoshi-taka/fast-cache-action@v0.2.0"
       EVAL_CANDIDATE_REF: "yoshi-taka/fast-cache-action@research/v0.3-performance"
       EVAL_CANDIDATE_DIR: ${{ github.ref == 'refs/heads/research/v0.3-performance' && '.' || '' }}
-      EVAL_CANDIDATE_ENV: ${{ github.ref == 'refs/heads/research/v0.3-performance' && '{"FAST_CACHE_ADAPTIVE_COMPRESSION":"0"}' || '{}' }}
+      EVAL_CANDIDATE_ENV: "{}"
       EVAL_UPSTREAM_REF: "actions/cache@v6.1.0"
     steps:
       - uses: actions/checkout@v4

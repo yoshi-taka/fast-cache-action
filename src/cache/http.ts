@@ -790,17 +790,12 @@ export class AzureBlockSink {
         if (!block) {
             return;
         }
-        const index = this.index++;
-        // The first block of a multi-block upload can use the speculative
-        // socket claimed for this shard; later blocks use normal connections.
-        const preconnected = index === 0 ? this.preconnected : undefined;
-        if (preconnected) {
-            this.preconnected = undefined;
-        } else if (this.preconnected) {
+        if (this.preconnected) {
             this.preconnected.release();
             this.preconnected = undefined;
         }
         this.startedBlocks = true;
+        const index = this.index++;
         const id = blockId(index);
         this.ids.push(id);
         const url = withQuery(this.url, { comp: "block", blockid: id });
@@ -809,30 +804,18 @@ export class AzureBlockSink {
         }
         const requestStart = performance.now();
         const bodyState: BodyStreamState = { settled: true };
-        const headers = {
-            "x-ms-blob-type": "BlockBlob",
-            "x-ms-version": "2023-11-03",
-            "Content-Type": "application/octet-stream"
-        };
-        const contiguous = process.env["FAST_CACHE_UPLOAD_CONTIGUOUS"] === "1";
-        const uploadBody: Uint8Array | Uint8Array[] =
-            contiguous || preconnected ? Buffer.concat(block.parts) : block.parts;
         let promise!: Promise<void>;
-        promise = (preconnected
-            ? putSingleBlockPreconnected(
-                  url,
-                  uploadBody as Buffer,
-                  headers,
-                  { signal: this.signal },
-                  preconnected
-              )
-            : putWithRetry(
-                  url,
-                  uploadBody,
-                  headers,
-                  { signal: this.signal },
-                  bodyState
-              ))
+        promise = putWithRetry(
+            url,
+            block.parts,
+            {
+                "x-ms-blob-type": "BlockBlob",
+                "x-ms-version": "2023-11-03",
+                "Content-Type": "application/octet-stream"
+            },
+            { signal: this.signal },
+            bodyState
+        )
             .then(
                 () => {
                     this.builder.release(block, bodyState.settled);

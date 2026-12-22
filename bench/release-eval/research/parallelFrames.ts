@@ -10,7 +10,18 @@
  */
 import { Worker } from "node:worker_threads";
 
-import { ByteReader, readSkippable } from "./framedRestore";
+import { ByteReader, readSkippable } from "../../../src/archive/framedRestore";
+
+async function readExact(reader: ByteReader, length: number): Promise<Buffer> {
+    const output = Buffer.allocUnsafe(length);
+    let filled = 0;
+    for await (const chunk of reader.take(length)) {
+        output.set(chunk, filled);
+        filled += chunk.byteLength;
+    }
+    if (filled !== length) throw new Error(`Framed archive ended ${length - filled} bytes early`);
+    return output;
+}
 
 const DECODE_WORKER_CODE = `
 const { parentPort } = require("node:worker_threads");
@@ -259,7 +270,7 @@ export async function feedFramedStreamParallel(
                     if (typeof header.n !== "number" || header.n < 0) {
                         throw new Error("Framed archive has an invalid frame length");
                     }
-                    const input = await reader.readExact(header.n);
+                    const input = await readExact(reader, header.n);
                     while (!closed && queue.length >= maxQueued) {
                         await new Promise<void>(resolve => {
                             wakeProducer = resolve;

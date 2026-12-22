@@ -54,26 +54,6 @@ export class ByteReader {
         }
     }
 
-    /** Read exactly `length` bytes into one exact-sized Buffer (transfarable). */
-    async readExact(length: number): Promise<Buffer> {
-        const output = Buffer.allocUnsafe(length);
-        let filled = 0;
-        while (filled < length) {
-            if (this.buffer.byteLength === 0) {
-                const next = await this.iterator.next();
-                if (next.done) {
-                    throw new Error(`Framed archive ended ${length - filled} bytes early`);
-                }
-                this.buffer = Buffer.from(next.value);
-            }
-            const take = Math.min(length - filled, this.buffer.byteLength);
-            this.buffer.copy(output, filled, 0, take);
-            this.buffer = this.buffer.subarray(take);
-            filled += take;
-        }
-        return output;
-    }
-
     /** Consume the rest of the source so an HTTP body or file stream closes. */
     async drain(): Promise<void> {
         this.buffer = Buffer.alloc(0);

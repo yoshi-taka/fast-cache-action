@@ -27,7 +27,6 @@ import {
     writevSync
 } from "node:fs";
 import {
-    copyFile,
     link,
     lstat,
     lutimes,
@@ -126,12 +125,6 @@ export interface TarExtractOptions {
      * Receives the absolute path. Errors thrown by the callback are ignored.
      */
     onDirectoryCreated?: (absolutePath: string) => void;
-    /** Research opt-in: skip rewriting regular files already matching size/mtime/mode. */
-    skipIdentical?: boolean;
-    /** Research opt-in: restore archive hardlinks as APFS/clone copies instead of links. */
-    cloneHardlinks?: boolean;
-    /** Research opt-in: cheaper parent-path handling for small files. */
-    fastParent?: boolean;
     /** Cold-start diagnostics: first regular-file entry and first open. */
     onFirstFileStart?: () => void;
     onFirstFileOpen?: () => void;
@@ -144,7 +137,6 @@ export interface TarExtractStats {
     symlinks: number;
     hardlinks: number;
     skipped: number;
-    identicalSkipped: number;
     fileBytes: number;
     maxBufferedBytes: number;
     maxActiveFiles: number;
@@ -177,7 +169,6 @@ interface FileJob {
     needsChmod: boolean;
     done: boolean;
     sync: boolean;
-    skip?: boolean;
     flushing: Promise<void>;
 }
 
@@ -358,9 +349,6 @@ export class TarExtractor {
     private readonly onDirectoryCreated?: (absolutePath: string) => void;
     private noatimeCalls = 0;
     private noatimeWarned = false;
-    private readonly skipIdentical: boolean;
-    private readonly cloneHardlinks: boolean;
-    private readonly fastParent: boolean;
     private readonly onFirstFileStart?: () => void;
     private readonly onFirstFileOpen?: () => void;
     private firstFileStarted = false;
@@ -373,7 +361,6 @@ export class TarExtractor {
         symlinks: 0,
         hardlinks: 0,
         skipped: 0,
-        identicalSkipped: 0,
         fileBytes: 0,
         maxBufferedBytes: 0,
         maxActiveFiles: 0,
@@ -408,11 +395,6 @@ export class TarExtractor {
                 : undefined;
         this.noatimeSpawn = options.noatimeSpawn ?? defaultNoatimeSpawn;
         this.onDirectoryCreated = options.onDirectoryCreated;
-        this.skipIdentical =
-            options.skipIdentical ?? process.env["FAST_CACHE_SKIP_IDENTICAL"] === "1";
-        this.cloneHardlinks =
-            options.cloneHardlinks ?? process.env["FAST_CACHE_CLONE_HARDLINKS"] === "1";
-        this.fastParent = options.fastParent ?? process.env["FAST_CACHE_FAST_PARENT"] === "1";
         this.onFirstFileStart = options.onFirstFileStart;
         this.onFirstFileOpen = options.onFirstFileOpen;
         // Eight hosted VMs put two and four writers at the same median and the
@@ -467,40 +449,10 @@ export class TarExtractor {
                 throw new ArchiveError(`${unsafe}: ${entryName}`);
             }
         }
-        let target: string | undefined;
+        let target: string;
         if (path.sep === "/" && this.destination !== "/" && !NON_CANONICAL.test(entryName)) {
             target = `${this.destination}/${entryName}`;
-        } else if (
-            this.fastParent &&
-            path.sep === "/" &&
-            entryName.startsWith("/") &&
-            !NON_CANONICAL.test(entryName) &&
-            this.allowedRoots.some(
-                root => entryName === root || entryName.startsWith(`${root}/`)
-            )
-        ) {
-            target = entryName;
-        } else if (
-            this.fastParent &&
-            path.sep === "\\" &&
-            !entryName.includes("\\") &&
-            !NON_CANONICAL.test(entryName) &&
-            !/^[a-zA-Z]:/.test(entryName)
-        ) {
-            target = `${this.destination}\\${entryName.replace(/\//g, "\\")}`;
-        } else if (
-            this.fastParent &&
-            path.sep === "\\" &&
-            /^[a-zA-Z]:\//.test(entryName) &&
-            !entryName.includes("\\") &&
-            !NON_CANONICAL.test(entryName)
-        ) {
-            const candidate = entryName.replace(/\//g, "\\");
-            if (this.allowedRoots.some(root => isUnderNormalized(candidate, root))) {
-                target = candidate;
-            }
-        }
-        if (target === undefined) {
+        } else {
             const normalized = isWindows() ? entryName.replace(/\//g, "\\") : entryName;
             target = path.isAbsolute(normalized)
                 ? path.normalize(normalized)
@@ -624,7 +576,7 @@ export class TarExtractor {
      */
     private ensureParentSync(target: string): void {
         if (!this.wide || path.sep !== "/") {
-            this.ensureDirSync(this.parentPath(target));
+            this.ensureDirSync(path.dirname(target));
             return;
         }
         const slash = target.lastIndexOf("/");
@@ -749,19 +701,9 @@ export class TarExtractor {
         }
     }
 
-    private parentPath(target: string): string {
-        if (!this.fastParent) return path.dirname(target);
-        const slash = target.lastIndexOf(path.sep);
-        if (slash <= 0) return path.dirname(target);
-        if (isWindows() && slash === 2 && target[1] === ":") return target.slice(0, 3);
-        return target.slice(0, slash);
-    }
-
     private ensureDirSync(dir: string): void {
         if (
-            dir === this.lastDirSync &&
-            (!this.fastParent || this.symlinkParents.size === 0 ||
-                !this.hasSymlinkAncestor(path.resolve(dir)))
+            dir === this.lastDirSync && !this.hasSymlinkAncestor(path.resolve(dir))
         ) {
             return;
         }
@@ -813,11 +755,7 @@ export class TarExtractor {
     }
 
     private async ensureDir(dir: string): Promise<void> {
-        if (
-            dir === this.lastDir &&
-            (!this.fastParent || this.symlinkParents.size === 0 ||
-                !this.hasSymlinkAncestor(path.resolve(dir)))
-        ) {
+        if (dir === this.lastDir && !this.hasSymlinkAncestor(path.resolve(dir))) {
             return;
         }
         const normalized = path.resolve(dir);
@@ -939,19 +877,6 @@ export class TarExtractor {
         }
     }
 
-    private identicalExisting(entry: TarEntry, target: string, mode: number): boolean {
-        if (!this.skipIdentical) return false;
-        try {
-            const stat = lstatSync(target);
-            if (stat.isSymbolicLink() || !stat.isFile()) return false;
-            if (stat.size !== entry.size) return false;
-            if ((stat.mode & 0o7777) !== (mode & 0o7777)) return false;
-            return Math.floor(stat.mtimeMs / 1000) === Math.floor(entry.mtime);
-        } catch {
-            return false;
-        }
-    }
-
     private startFile(entry: TarEntry, target: string): void {
         if (!this.firstFileStarted) {
             this.firstFileStarted = true;
@@ -977,11 +902,6 @@ export class TarExtractor {
         this.remainingData = entry.size;
         this.remainingPadding = (BLOCK_SIZE - (entry.size % BLOCK_SIZE)) % BLOCK_SIZE;
         this.pendingFiles++;
-        if (this.identicalExisting(entry, target, mode)) {
-            job.skip = true;
-            this.stats.identicalSkipped++;
-            return;
-        }
         const useSync = this.syncLimit > 0 && entry.size <= this.syncLimit;
         job.sync = useSync;
         if (useSync) {
@@ -989,7 +909,7 @@ export class TarExtractor {
         }
 
         const run = (async () => {
-            await this.ensureDir(this.parentPath(target));
+            await this.ensureDir(path.dirname(target));
             await this.acquireSlot();
             const flags =
                 fsConstants.O_WRONLY |
@@ -1089,10 +1009,6 @@ export class TarExtractor {
         if (!job) {
             throw new ArchiveError("Tar data appeared without a file header");
         }
-        if (job.skip) {
-            job.written += chunk.byteLength;
-            return undefined;
-        }
         if (job.sync) {
             job.chunks.push(chunk);
             job.buffered += chunk.byteLength;
@@ -1129,17 +1045,6 @@ export class TarExtractor {
             return;
         }
         this.currentFile = undefined;
-        if (job.skip) {
-            if (job.written !== job.size) {
-                this.fail(
-                    new ArchiveError(
-                        `Truncated data for ${job.target}: expected ${job.size}, got ${job.written}`
-                    )
-                );
-            }
-            this.pendingFileDone();
-            return;
-        }
         if (job.sync) {
             if (job.written !== job.size) {
                 this.fail(
@@ -1342,7 +1247,6 @@ export class TarExtractor {
      */
     private inlineEntry(size: number): boolean {
         return (
-            !this.skipIdentical &&
             !this.onEntry &&
             size <= NATIVE_INLINE_MAX_BUFFER &&
             this.inlineEligible() &&
@@ -1456,7 +1360,7 @@ export class TarExtractor {
     }
 
     private async handleSymlink(entry: TarEntry, target: string): Promise<void> {
-        await this.ensureDir(this.parentPath(target));
+        await this.ensureDir(path.dirname(target));
         // Preserve archive order: earlier file writes must finish before a
         // symlink can replace a path they might still resolve through.
         await this.drainPendingFiles();
@@ -1494,7 +1398,7 @@ export class TarExtractor {
 
     private async handleHardlink(entry: TarEntry, target: string): Promise<void> {
         const linkTarget = this.resolveEntryTarget(entry.linkname);
-        await this.ensureDir(this.parentPath(target));
+        await this.ensureDir(path.dirname(target));
         this.pendingHardlinks.push({ target, linkTarget });
         this.stats.hardlinks++;
     }
@@ -1730,7 +1634,7 @@ export class TarExtractor {
                     // and FileJob for these. Paths still go through both checks.
                     const inline = !this.onEntry && this.inlineEligible() && this.inlineNativeReady();
                     if (
-                        this.fastTar && !this.onEntry && !this.pendingPax && !this.skipIdentical &&
+                        this.fastTar && !this.onEntry && !this.pendingPax &&
                         (inline || this.writePool?.available) && data[offset + 156] === 0x30 &&
                         !data[offset + 345]
                     ) {
@@ -1902,10 +1806,6 @@ export class TarExtractor {
         this.applyDirectoryMetadata();
         this.finishDirMetaMs = performance.now() - dirMetaStart;
         if (metrics.metricsEnabled()) {
-            metrics.setMeta("identicalSkipped", this.stats.identicalSkipped);
-            metrics.setMeta("skipIdentical", this.skipIdentical);
-            metrics.setMeta("cloneHardlinks", this.cloneHardlinks);
-            metrics.setMeta("fastParent", this.fastParent);
             metrics.setMeta("finishWriterWaitMs", this.finishWriterWaitMs);
             metrics.setMeta("finishHardlinkMs", this.finishHardlinkMs);
             metrics.setMeta("finishDirMetaMs", this.finishDirMetaMs);
@@ -2001,7 +1901,7 @@ export class TarExtractor {
                 return { status: "missing" };
             }
             const targetPrepStart = performance.now();
-            await this.ensureDir(this.parentPath(item.target));
+            await this.ensureDir(path.dirname(item.target));
             try {
                 const existing = await lstat(item.target);
                 if (existing.isDirectory() && !existing.isSymbolicLink()) {
@@ -2016,30 +1916,6 @@ export class TarExtractor {
             }
             this.hardlinkTargetPrepMs += performance.now() - targetPrepStart;
             const linkStart = performance.now();
-            if (this.cloneHardlinks) {
-                await copyFile(
-                    item.linkTarget,
-                    item.target,
-                    fsConstants.COPYFILE_FICLONE ?? 2
-                );
-                let cloned;
-                try {
-                    cloned = await lstat(item.target, { bigint: true });
-                } catch (err) {
-                    await unlink(item.target).catch(() => undefined);
-                    throw err;
-                }
-                if (
-                    cloned.isSymbolicLink() ||
-                    !cloned.isFile() ||
-                    cloned.size !== source.size
-                ) {
-                    await unlink(item.target).catch(() => undefined);
-                    throw new ArchiveError(`Clone source changed while copying: ${item.linkTarget}`);
-                }
-                this.hardlinkLinkMs += performance.now() - linkStart;
-                return { status: "linked" };
-            }
             await link(item.linkTarget, item.target);
             let linked;
             try {

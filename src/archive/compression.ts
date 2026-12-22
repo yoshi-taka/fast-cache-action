@@ -61,13 +61,7 @@ export function createDecompressor(
             const options: PipelinedZstdOptions = {
                 chunkSize: 512 * 1024,
                 readableHighWaterMark: 512 * 1024,
-                writableHighWaterMark: 4 * 1024 * 1024,
-                // Allow long-distance-matching frames up to window log 29
-                // (512 MiB). The decoder allocates only the frame's actual
-                // window; the default cap rejected --long=29 archives.
-                params: {
-                    [zlibConstants.ZSTD_d_windowLogMax]: 29
-                }
+                writableHighWaterMark: 4 * 1024 * 1024
             };
             return createZstdDecompress(options);
         }
@@ -222,52 +216,17 @@ function defaultZstdThreads(): string {
     return count >= 3 ? String(count - 1) : "0";
 }
 
-export interface SaveCompressorOptions {
-    /** Override the adaptive/level-3 selection for one compressor instance. */
-    level?: number;
-    /** Override the zstd worker count (e.g. one thread per parallel frame). */
-    threads?: string;
-}
-
-function zstdLongArgs(): string[] {
-    const raw = process.env["FAST_CACHE_ZSTD_LONG"];
-    if (raw === undefined || raw === "") return [];
-    const windowLog = Number(raw);
-    if (!Number.isFinite(windowLog) || windowLog <= 0 || windowLog > 31) return [];
-    return [`--long=${Math.floor(windowLog)}`];
-}
-
-/**
- * Command-line arguments for one external zstd save compressor, or null when
- * the method is gzip or no zstd process is available in this runtime.
- */
-export function saveZstdProcessArgs(
-    method: CompressionMethod,
-    options: SaveCompressorOptions = {}
-): string[] | null {
-    if (method === CompressionMethod.Gzip || !zstdProcessAvailable()) {
-        return null;
+export function createSaveCompressor(method: CompressionMethod): Transform {
+    if (method !== CompressionMethod.Gzip && zstdProcessAvailable()) {
+        const level = saveZstdLevel();
+        const threads =
+            process.env["FAST_CACHE_ZSTD_THREADS"] ??
+            (adaptivePolicy?.threads === "all" ? "0" : defaultZstdThreads());
+        return new ZstdProcessCompressor(["-q", `-${level}`, `-T${threads}`]);
     }
-    const level = options.level ?? saveZstdLevel();
-    let threads = options.threads ?? process.env["FAST_CACHE_ZSTD_THREADS"];
-    if (threads === undefined) {
-        threads = adaptivePolicy?.threads === "all" ? "0" : defaultZstdThreads();
-    }
-    return ["-q", `-${level}`, `-T${threads}`, ...zstdLongArgs()];
-}
-
-export function createSaveCompressor(
-    method: CompressionMethod,
-    options: SaveCompressorOptions = {}
-): Transform {
-    const args = saveZstdProcessArgs(method, options);
-    if (args) {
-        return new ZstdProcessCompressor(args);
-    }
-    const level = options.level ?? saveZstdLevel();
     return createCompressor(
         method,
-        method === CompressionMethod.Gzip ? undefined : level
+        method === CompressionMethod.Gzip ? undefined : saveZstdLevel()
     );
 }
 
