@@ -113,6 +113,37 @@ test("rejects writes through a symlink created by the archive", async () => {
   ).resolves.toBe(false);
 });
 
+test("rejects writes deep below an archive-created symlink", async () => {
+  const workspace = await tempDir();
+  dirs.push(workspace);
+  const out = path.join(workspace, "out");
+  const outside = path.join(workspace, "outside");
+  await mkdir(out);
+  await mkdir(outside);
+  const archive = rawTar([
+    { name: "evil", type: "symlink", linkname: outside },
+    { name: "evil/a/b/pwned.txt", data: "pwned" },
+  ]);
+  await expect(extractRaw(out, archive)).rejects.toThrow(/symlink/);
+  await expect(
+    Bun.file(path.join(outside, "a", "b", "pwned.txt")).exists(),
+  ).resolves.toBe(false);
+});
+
+test("an archive symlink does not block a sibling with the same prefix", async () => {
+  const workspace = await tempDir();
+  dirs.push(workspace);
+  const out = path.join(workspace, "out");
+  await mkdir(out);
+  await mkdir(path.join(out, "real"));
+  const archive = rawTar([
+    { name: "link", type: "symlink", linkname: "real" },
+    { name: "link2/kept.txt", data: "ok" },
+  ]);
+  await extractRaw(out, archive);
+  expect(await Bun.file(path.join(out, "link2", "kept.txt")).text()).toBe("ok");
+});
+
 test("rejects writes through a pre-existing symlink escaping the workspace", async () => {
   const workspace = await tempDir();
   dirs.push(workspace);

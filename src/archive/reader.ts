@@ -659,12 +659,22 @@ export class TarExtractor {
     if (this.symlinkParents.size === 0) {
       return false;
     }
-    for (const blocked of this.symlinkParents) {
-      if (isUnderNormalized(target, blocked)) {
+    let current = this.symlinkKey(target);
+    for (;;) {
+      if (this.symlinkParents.has(current)) {
         return true;
       }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return false;
+      }
+      current = parent;
     }
-    return false;
+  }
+
+  /** Absolute path key: archive symlink paths are compared as a set. */
+  private symlinkKey(value: string): string {
+    return isWindows() ? value.toLowerCase() : value;
   }
 
   /**
@@ -1489,7 +1499,7 @@ export class TarExtractor {
       }
     }
     this.invalidateDirectoryState(target);
-    this.symlinkParents.add(target);
+    this.symlinkParents.add(this.symlinkKey(target));
     this.stats.symlinks++;
   }
 

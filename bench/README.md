@@ -25,6 +25,23 @@ times fell by 41.5% and 30.8% respectively, leaving gaps of 8.5 and 19.2
 percentage points to the 50% reduction targets. Compare pairs from the same
 run; storage and cache service performance vary between runners.
 
+### Real repository benchmarks
+
+Times are averages in seconds, shown as `actions/cache` → `fast-cache-action`.
+`n` is the number of measurements per action and operation (two per run).
+Percent changes are as reported; displayed times are rounded.
+
+| Repository | Cached data | Restore (s) | Save (s) | n |
+| --- | --- | ---: | ---: | ---: |
+| `apache/superset` | `~/.npm` 418 MB; `node_modules` 2.0 GB (159,000 files) | 10.2 → 7.6 (−25%) | 8.1 → 6.4 (−21%) | 6 |
+| `vercel/next.js` | pnpm store 142 MB | 1.7 → 1.8 (+4%) | 2.1 → 1.2 (−44%) | 6 |
+| `rust-lang/rust-analyzer` | Cargo registry 177 MB; `target` 6.8 GB | 28.9 → 18.9 (−34%) | 16.5 → 13.2 (−20%) | 6 |
+| `grafana/grafana` | Go module cache 6.5 GB; Go build cache 6.0 GB | 84.0 → 58.5 (−30%) | 52.9 → 49.5 (−6%) | 2 |
+
+Observed minimum–maximum times: Superset restore 7.6–13.3 s → 6.0–9.0 s;
+rust-analyzer restore 20.7–40.0 s → 14.5–27.6 s; Grafana save 46.7–59.1 s →
+27.9–71.1 s. Grafana save varied substantially across its two measurements.
+
 ### Save memory with smaller zstd jobs
 
 On macOS arm64 with Bun 1.5.0, zstd 1.6.0 and a local mock v2 cache service,
