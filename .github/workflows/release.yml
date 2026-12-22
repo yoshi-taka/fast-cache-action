@@ -46,10 +46,7 @@ jobs:
       - run: bun run typecheck
       - run: bun test
       - name: Rebuild and verify committed dist
-        run: |
-          bun run build
-          git diff --exit-code -- dist
-          test -z "$(git status --porcelain -- dist)"
+        run: bun run verify:dist
       - name: Smoke committed action entry points
         env:
           GITHUB_OUTPUT: ${{ runner.temp }}/restore-output

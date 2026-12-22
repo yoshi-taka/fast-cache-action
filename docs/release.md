@@ -13,8 +13,8 @@ All of these must pass on the release commit before a tag is pushed:
    randomized round trips, security regressions)
 3. `bun run formal` (Z3, Alloy, TLA+ bounded models; see
    [formal/README.md](../formal/README.md) for scope)
-4. `bun run build` followed by `git diff --exit-code -- dist` and a clean
-   `git status --porcelain -- dist`: `dist/` is a tracked release artifact.
+4. `bun run verify:dist`: rebuilds the bundles and fails if the committed
+   `dist/` differs: `dist/` is a tracked release artifact.
 5. Smoke the actual committed entry points before rebuilding:
    `node dist/restore/index.js`, `node dist/restore-only/index.js`,
    `node dist/node/restore.js restore`, `bun dist/bun/restore.js restore`, and

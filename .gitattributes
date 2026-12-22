@@ -1,0 +1,4 @@
+# dist/ is the built runtime GitHub Actions executes from a tag checkout.
+# It is committed on release refs, but it is generated code: collapse it in
+# review and regenerate it with `bun run build` instead of editing by hand.
+dist/** linguist-generated=true

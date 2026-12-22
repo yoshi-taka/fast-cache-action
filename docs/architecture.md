@@ -458,7 +458,8 @@ tree-shaken bundles so a save does not load the restore parser/download graph
 and vice versa; `dist/bun/index.js` and `dist/node/index.js` remain the full
 CLI bundles used by direct entry points, benchmarks and the native binary
 build. The bootstraps, per-mode bundles and `package.json` files under `dist/`
-are committed; CI rebuilds and rejects any diff under `dist/`.
+are committed on release refs; `bun run verify:dist` rebuilds them and rejects
+any diff under `dist/`.
 
 `bun run build` creates the bundles and bootstraps. `bun run build:native`
 adds a binary for the host; `bun run scripts/build.ts --native --all`

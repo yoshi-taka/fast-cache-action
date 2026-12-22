@@ -22,6 +22,7 @@
     "bench:fixture": "bun run bench/gen-fixture.ts",
     "formal": "bash formal/run.sh",
     "verify:release": "bun run scripts/verify-release.ts",
+    "verify:dist": "bun run scripts/verify-dist.ts",
     "bench:parse": "bun run bench/parse-l1.ts",
     "bench:l2": "bun run bench/l2-extract.ts"
   },

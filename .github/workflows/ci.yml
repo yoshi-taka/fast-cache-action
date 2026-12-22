@@ -63,11 +63,8 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/work" -w /work oven/bun:1.5.0 bun --version
           docker run --rm -v "$PWD:/work" -w /work oven/bun:1.5.0 bun test
-      - run: bun run build
-      - name: Ensure checked-in dist is reproducible
-        run: |
-          git diff --exit-code -- dist
-          test -z "$(git status --porcelain -- dist)"
+      - name: Verify checked-in dist is reproducible
+        run: bun run verify:dist
       - run: bun run build:native
       - name: Verify the standalone Linux binary starts
         env:
