@@ -21,12 +21,9 @@ import { constants as zlibConstants, zstdCompressSync } from "node:zlib";
 
 import * as metrics from "../metrics";
 
-type AdaptiveThreads = "default" | "all";
-
 export interface AdaptiveCompressionPlan {
   enabled: boolean;
   level: number;
-  threads: AdaptiveThreads;
   skipped?: string;
   entriesScanned: number;
   observedBytes: number;
@@ -64,7 +61,6 @@ function defaultPlan(
   return {
     enabled: false,
     level: 3,
-    threads: "default",
     skipped,
     entriesScanned: 0,
     observedBytes: 0,
@@ -296,7 +292,6 @@ export function sampleAdaptiveCompression(
     (observedBytes * ratioL3) / uploadBytesPerMs,
   );
   const largeFileFraction = observedBytes ? largeBytes / observedBytes : 0;
-  const largeDominated = largeFileFraction >= 0.7;
   // Timing-based L1/L3 predictions flipped across samples on the same tree
   // (and grew the Rust archive by 12%). Keep selection deterministic: use
   // level 1 only when L3 is effectively incompressible; otherwise keep L3.
@@ -304,7 +299,6 @@ export function sampleAdaptiveCompression(
   const levels: AdaptiveCompressionPlan = {
     enabled: true,
     level: chooseL1 ? 1 : 3,
-    threads: largeDominated ? "all" : "default",
     entriesScanned: entries,
     observedBytes,
     largeFileFraction,
@@ -356,7 +350,6 @@ export function recordAdaptiveMetrics(
     metrics.setMeta("adaptivePredictedMsL1", plan.predictedMsL1);
     metrics.setMeta("adaptivePredictedMsL3", plan.predictedMsL3);
     metrics.setMeta("adaptiveChosenLevel", plan.level);
-    metrics.setMeta("adaptiveChosenThreads", plan.threads);
   }
   if (saveMethod) metrics.setMeta("adaptiveCompressionMethod", saveMethod);
 }

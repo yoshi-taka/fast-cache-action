@@ -13,7 +13,11 @@ import { fileURLToPath } from "node:url";
 
 import { saveCache } from "../src/cache/save";
 import { restoreCache } from "../src/cache/restore";
-import { isSkippableMagic, SINGLE_STREAM_MARKER } from "../src/archive/framed";
+import {
+  isFramedArchiveMagic,
+  isSkippableMagic,
+  SINGLE_STREAM_MARKER,
+} from "../src/archive/framed";
 import {
   captureEnv,
   cleanup,
@@ -376,9 +380,7 @@ test("v2 save switches to streaming compression above the small archive threshol
   process.env["GITHUB_WORKSPACE"] = saveRoot;
   expect(await saveCache(["tree"], "large-stream-key")).toBe(42);
   const archive = entries.get("large-stream-key")!.data;
-  expect(Array.from(archive.subarray(0, 4))).toEqual(
-    Array.from(SINGLE_STREAM_MARKER.subarray(0, 4)),
-  );
+  expect(isFramedArchiveMagic(archive)).toBe(true);
 
   const restoreRoot = await tempDir();
   process.env["GITHUB_WORKSPACE"] = restoreRoot;

@@ -158,10 +158,12 @@ after pulling the first compressed chunk, so producing the archive cannot
 serialize behind the reservation. The parallel-fragment plan is computed once
 per save and shared by the framed and single-stream paths. If the uncompressed
 source ends within the first 3 MiB, the archive is compressed in-process in
-one call; larger archives stream through Bun's in-process `node:zlib` zstd
-compressor. The `zstd` CLI is never executed: the compression-method decision
-still mirrors upstream by checking whether it is on `PATH`, and restores
-decode zstd in-process.
+one call; larger archives are split into segments that independent
+single-threaded zstd streams compress in parallel (up to
+`FAST_CACHE_ZSTD_WORKERS`, default four on a larger host), emitted as
+length-prefixed frames. The `zstd` CLI is never executed: the
+compression-method decision still mirrors upstream by checking whether it is
+on `PATH`, and restores decode zstd in-process.
 Where Bun provides `fetch.preconnect`, the cache-service URL is
 warmed as the bundle evaluates and the signed upload URL is warmed when the
 upload sink is constructed; `FAST_CACHE_PRECONNECT=0` disables connection
@@ -349,8 +351,8 @@ are low-risk to skip, but their saving is small compared with open/write/close.
   and 3 by estimated streaming completion `max(compress, upload)`; callers
   can override the level explicitly or disable sampling with
   `FAST_CACHE_ADAPTIVE_COMPRESSION=0`. Compression runs in Bun's
-  `node:zlib` zstd stream in-process (single-threaded by default;
-  `FAST_CACHE_ZSTD_WORKERS` opts into worker threads).
+  `node:zlib` zstd stream in-process, one stream per segment, with
+  `FAST_CACHE_ZSTD_WORKERS` segments compressed at once.
   Restore uses Bun's libzstd streaming
   decoder. Hardlinks are resolved after the data stream in independent batches,
   with a default concurrency of 32 (`FAST_CACHE_HARDLINK_CONCURRENCY=1`

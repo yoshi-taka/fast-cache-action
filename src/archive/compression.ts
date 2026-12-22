@@ -9,10 +9,12 @@ import {
 } from "node:zlib";
 import { Transform } from "node:stream";
 import { spawnSync } from "node:child_process";
+import { availableParallelism, cpus } from "node:os";
 
 import { CompressionMethod } from "../constants";
 import * as metrics from "../metrics";
 import type { AdaptiveCompressionPlan } from "./adaptive";
+import { compressParallelFrames } from "./parallelFrames";
 
 export type ArchiveFormat = "zstd" | "gzip" | "tar";
 
@@ -83,38 +85,13 @@ function createCompressor(
   if (method === CompressionMethod.Gzip) {
     return createGzip({ level: clampGzipLevel(level) });
   }
-  // Upstream uses zstdmt (multi-threaded) with level 3. Worker-thread zstd
-  // can end the readable side before the writable side finishes on a very
-  // large stream; the next write then fails with ERR_STREAM_PUSH_AFTER_EOF
-  // and the cache is not saved (seen in CI with Node at ~250 MB and with Bun
-  // at 2.4-2.8 GB). Upstream tracks this as nodejs/node#59899 (see also
-  // #66078), and Bun's node:zlib compatibility layer follows the same
-  // behavior. Compression is not the bottleneck of the save path
-  // (measured ~8.9 s with and without workers), so default to one thread.
-  // FAST_CACHE_ZSTD_WORKERS still opts in; fragment workers set it to 0 so N
-  // children do not each spawn N threads.
-  const workersEnv = process.env["FAST_CACHE_ZSTD_WORKERS"];
-  const workers =
-    workersEnv !== undefined ? Math.max(0, parseInt(workersEnv, 10) || 0) : 0;
-  const jobSizeEnv = process.env["FAST_CACHE_ZSTD_JOB_SIZE"];
-  const jobSize =
-    jobSizeEnv !== undefined ? Math.max(0, parseInt(jobSizeEnv, 10) || 0) : 0;
-  const opts: Record<string, unknown> = { level: level ?? 3 };
-  if (workers > 0) {
-    const params: Record<number, number> = {
-      [zlibConstants.ZSTD_c_nbWorkers]: workers,
-    };
-    if (jobSize > 0) {
-      params[zlibConstants.ZSTD_c_jobSize] = jobSize;
-    }
-    opts.params = params;
-  }
-  try {
-    return createZstdCompress(opts as never);
-  } catch {
-    // Some Bun builds are linked without zstd's multithread support.
-    return createZstdCompress({ level: level ?? 3 } as never);
-  }
+  // Worker-thread zstd can end the readable side before the writable side
+  // finishes on very large streams (nodejs/node#59899, also #66078). Save
+  // parallelism is done with independent frames instead, one zstd stream per
+  // segment (see parallelFrames.ts), so each stream stays single-threaded.
+  return createZstdCompress({
+    params: { [zlibConstants.ZSTD_c_compressionLevel]: level ?? 3 },
+  });
 }
 
 /**
@@ -228,6 +205,24 @@ export function waitForDrain(stream: Transform): Promise<void> {
  */
 const SMALL_SAVE_BYTES = 3 * 1024 * 1024;
 
+/**
+ * Frames compressed at once by the parallel save compressor. Reuses
+ * FAST_CACHE_ZSTD_WORKERS: the worker-thread zstd path is not used, so the
+ * name now selects independent frames instead.
+ */
+function saveFrameWorkers(): number {
+  const raw = process.env["FAST_CACHE_ZSTD_WORKERS"];
+  const parsed = raw === undefined ? 0 : parseInt(raw, 10) || 0;
+  if (parsed > 0) {
+    return Math.min(8, parsed);
+  }
+  const count =
+    typeof availableParallelism === "function"
+      ? availableParallelism()
+      : cpus().length;
+  return Math.max(1, Math.min(4, count - 1));
+}
+
 export async function* compressSaveIterable(
   source: AsyncIterable<Uint8Array>,
   method: CompressionMethod,
@@ -284,11 +279,13 @@ export async function* compressSaveIterable(
         yield next.value;
       }
     }
-    yield* compressIterable(
+    yield* compressParallelFrames(
       replay(),
-      method,
-      onUncompressed,
-      createSaveCompressor,
+      saveZstdLevel(),
+      saveFrameWorkers(),
+      {
+        onBytes: onUncompressed,
+      },
     );
   } finally {
     if (!finished) {

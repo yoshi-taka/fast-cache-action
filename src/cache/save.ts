@@ -14,6 +14,7 @@ import {
 } from "../archive/writer";
 import {
   createFramedArchiveStream,
+  isFramedArchiveMagic,
   SINGLE_STREAM_MARKER,
 } from "../archive/framed";
 import {
@@ -297,7 +298,12 @@ export async function streamArchive(
           try {
             const first = await iterator.next();
             done = first.done === true;
-            yield SINGLE_STREAM_MARKER;
+            // The parallel save compressor emits its own framed marker; a
+            // plain single zstd stream needs the single-stream marker so the
+            // restore can pick the fast tar parser.
+            if (first.done || !isFramedArchiveMagic(first.value)) {
+              yield SINGLE_STREAM_MARKER;
+            }
             if (!first.done) {
               yield first.value;
               for (;;) {

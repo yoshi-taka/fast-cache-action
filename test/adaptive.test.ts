@@ -51,7 +51,6 @@ test("adaptive sampling selects deterministic level 3 for compressible large dat
   expect(plan.largeFileFraction).toBe(1);
   expect(plan.ratioL3).toBeLessThan(0.2);
   expect(plan.level).toBe(3);
-  expect(plan.threads).toBe("all");
   expect(plan.totalMs).toBeGreaterThan(0);
   expect(plan.sampleBytes).toBeGreaterThan(0);
 });
@@ -74,5 +73,4 @@ test("adaptive sampling selects level 1 for incompressible data", async () => {
   expect(plan.enabled).toBe(true);
   expect(plan.ratioL3).toBeGreaterThan(0.95);
   expect(plan.level).toBe(1);
-  expect(plan.threads).toBe("all");
 });
