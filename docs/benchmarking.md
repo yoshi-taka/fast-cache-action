@@ -34,9 +34,10 @@ tools. Methodology noise is often larger than the implementation difference.
    (paths, type, mode, mtime, size, symlink target) and hardlink groups
    against a pre-save snapshot. Then time install/build separately from
    Restore if CI end-to-end latency is the claim.
-9. Report paired per-condition/per-round deltas: median, P95, wins/losses and
-   loss>5%, not only pooled raw medians. Report compressed archive bytes and
-   absolute ms alongside percentages.
+9. Report paired per-condition/per-round deltas: median, P95, tail losses,
+   absolute ms saved, relative %, 95% CI and A/A noise band, not only pooled
+   raw medians or win/loss rate. Bucket by independent task size/duration for
+   scaling claims.
 10. Record the runner CPU/cloud fingerprint (GitHub-hosted Linux jobs can run
     on Azure or AWS) and do not mix providers across arms or rounds.
 
@@ -178,6 +179,56 @@ and can even flip sign when condition mixes or shard latencies differ.
 Always compute the delta inside each condition/round pair, then aggregate
 those deltas; report both median and tail (P95 / loss>5%).
 
+## Task duration scaling and measurement noise
+
+Cache savings grow in absolute terms with task duration, but noise does too.
+In the v0.3.0 36-condition final run, official-time buckets showed median
+paired reductions of:
+
+| Official time | Save delta / saved | Restore delta / saved |
+|---|---:|---:|
+| <1 s | -27.8% / 143 ms (n=2) | -21.6% / 169 ms (n=4) |
+| 1-3 s | -39.6% / 724 ms (n=15) | -28.2% / 620 ms (n=16) |
+| 3-5 s | -38.0% / 1217 ms (n=10) | -40.5% / 1385 ms (n=9) |
+| >=5 s | -57.4% / 5214 ms (n=9) | -38.6% / 3062 ms (n=7) |
+
+The trend survives independent classification by cache input size quartiles
+(Save -27.8%/-41.5%/-42.9%/-46.8%; Restore -23.7%/-24.8%/-34.2%/-39.7%) and
+leave-one-round-out official-time classification, so it is not only
+same-run selection bias. Still, use a pre-measured baseline or cache
+size/bytes rather than the same run's observed time when classifying
+strictly; file count alone is a weaker proxy.
+
+A/A official-vs-official measurement across duration buckets (10 conditions x
+2 VMs x 4 rounds; separate keys so the noise includes cache-service/shard
+variance) gave:
+
+| Operation | Duration bucket | median duration | abs paired diff median / p90 | 95% single-pair band | median abs relative |
+|---|---:|---:|---:|---:|---:|
+| Save | <1s | 0.9 s | 100 / 245 ms | +/-325 ms | 11.6% |
+| Save | 1-3s | 2.0 s | 159 / 542 ms | +/-646 ms | 7.3% |
+| Save | 3-5s | 3.6 s | 241 / 673 ms | +/-753 ms | 6.6% |
+| Save | >=5s | 22.9 s | 2671 / 11911 ms | +/-12105 ms | 10.8% |
+| Restore | <1s | 0.9 s | 34 / 167 ms | +/-165 ms | 3.7% |
+| Restore | 1-3s | 1.4 s | 99 / 232 ms | +/-297 ms | 6.0% |
+| Restore | 3-5s | 3.7 s | 241 / 577 ms | +/-747 ms | 6.7% |
+| Restore | >=5s | 9.8 s | 1163 / 5502 ms | +/-5985 ms | 9.4% |
+
+Noise is heteroskedastic and heavy-tailed: occasional cache-service shard
+outliers create multi-second differences even between identical official
+actions. Use paired deltas with median/P90/P95/bootstrap CI, report the
+sample count and A/A band, and do not use a fixed +/-300 ms model alone.
+Long builds must be evaluated separately from cache operations (e.g. Go
+builds of 29-67 s can move by seconds while a 0.3-1.3 s cache win is real).
+See `bench/v0.3-duration-noise.md` for the full tables and robustness checks.
+
+### Primary and secondary metrics
+
+Primary: absolute P50 latency (ms), absolute P95/tail loss, absolute reduction
+ms/s by independent task-size bucket, relative reduction with 95% CI, and
+A/A noise band by task duration. Secondary: per-condition win/loss rate.
+Always report Save, Restore, and Restore+install/build as separate rows.
+
 ## Cache defaults, keys, and tags
 
 ### Use release defaults, not research settings
@@ -254,7 +305,7 @@ At minimum record:
 | Cache conditions | v2 vs v1, fresh vs overwrite, cold vs warm, round count, VM count |
 | Order | ABBA/BAAB/rotated; Save and Restore orders |
 | Timing boundary | child process exit-to-exit; install/build split if measured |
-| Results | paired median / P95 / win-loss / loss>5% for Save, Restore, Restore+install/build, full cycle |
+| Results | paired median / P95 / absolute ms saved / 95% CI / A/A band / win-loss (secondary) for Save, Restore, Restore+install/build, full cycle |
 | Validity | metadata/hardlink digest match, internal work counts, A/A noise band |
 
 ## Evidence from this repository
