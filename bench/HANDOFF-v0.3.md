@@ -3,31 +3,25 @@
 ## Repository state
 
 - Working directory: `/Users/as/var/localrepos/fast-cache-action`
-- `main`: released v0.2.0 plus the 36-condition evaluation harness/report
-  (`bench/v0.2.0-release-eval.md`), diagnostics workflow, and v0.2 baseline.
-- Active research branch: `research/v0.3-performance` (pushed; includes the
-  floor suite run `50664045065`, stream-frame comparison run `50713321705`,
-  parallel-decompression study runs `50728861301`/`50731196487`, compression
-  ratio study run `50730521423`, LDM action validation run `50735487371`,
-  real-service parallel restore run `50743952547`, LDM/frame compatibility
-  runs `50744016670`/`50746426220`, tar placement study run `50755907920`,
-  pnpm store structure run `50761332866`, single-pass ordered writer run
-  `50763029956`, LDM memory sweep run `50763716493`, pnpm macOS
-  order-action run `50765523819`, three-way 36-condition runs
-  `50763668280` + `50770650485` (last two mac conditions in the second run),
-  pnpm-targets run `50800848077`, restore-tuning run `50802043290`,
-  floor+cios run `50806023924`, and floor mac rerun `50811217863`). The v0.3
-  fixes and measurements are on this branch, **not yet merged to main**.
-- Branch validation: `bun check --no-script`, `bun test` (206 pass / 2 skip),
-  `bun run build` and `verify:release` pass; tracked `dist/` includes the
-  experimental code, opt-in parallel restore (`FAST_CACHE_PARALLEL_DECOMPRESS`),
-  env-gated research ordered writer (`FAST_CACHE_PLACEMENT`, default off),
-  restore research opt-ins (`FAST_CACHE_SKIP_IDENTICAL`,
-  `FAST_CACHE_CLONE_HARDLINKS`, `FAST_CACHE_FAST_PARENT`, all default off),
-  and decoder window-log-29 support.
-- Local disk is nearly full. Do not add local clones or large local builds;
-  run measurements on GitHub-hosted runners and clean cache entries/temp
-  files after each run.
+- `main`: v0.2.0 plus the 36-condition evaluation harness/report
+  (`bench/v0.2.0-release-eval.md`) and diagnostics workflow.
+- Release candidate: `research/v0.3-performance` at package version
+  `0.3.0`. Final 36-condition evaluation run `50934363729` (v0.2.0 / v0.3
+  default / actions/cache v6.1.0) is recorded in
+  `bench/v0.3.0-release-eval.md`; summary and cleanup in Update 5 below.
+- Production `src/` contains adopted v0.3 changes only: deterministic
+  adaptive L3/c8 compression, native hardlink encoding, parallel deferred
+  hardlink restore, macOS zstd thread default, lightweight phases/startup
+  telemetry. Unadopted prototypes (stream frames, parallel frame decode,
+  ordered writer/placement, range scheduling/head streaming/adaptive hedge,
+  restore opt-ins) were removed from production and archived under
+  `bench/release-eval/research/`; historical result docs remain in `bench/`.
+- Branch validation on the release candidate:
+  `bun check --no-script`, `bun test` (192 pass / 2 skip),
+  `bun run build`, `bun run verify:release`, `bun run formal`,
+  and the compatibility e2e workflow pass; tracked `dist/` is rebuilt.
+- Local disk is nearly full. Run additional measurements on GitHub-hosted
+  runners and clean cache entries/temp files after each run.
 - `/Users/as/var/localrepos/ci-os` is a separate existing repo (pre-existing
   uncommitted changes in its working tree; do not reset it). CI-OS evaluation
   uses the remote action `yoshi-taka/ci-os@instant-clone-kernel` with its
@@ -641,6 +635,48 @@
   promising opt-in candidate for large HOL/slow-line stalls, E zero-duplicate
   alternative but sometimes worsens HOL; B/D rejected; C inconsistent. Need
   adaptive trigger (avoid hedging marginal waits) before adopting.
+
+## Update 5 (final 2026-12-22): head streaming gate, cleanup, v0.3.0 evaluation
+
+- **Head-range streaming (H) / adaptive hedge (HF) tested and not adopted.**
+  Run `50930543437` (15 conditions; `c-macos` canceled while queued), 3
+  balanced rounds, 45 paired samples/variant: H Restore p50 -1.7%, p95
+  +23.3%; HF p50 -1.0%, p95 +11.3%, hedges triggered in only 3/45 restores.
+  pnpm-macos improved (H -15.5% / wait -61%, HF -18.1%), and the synthetic
+  delayed server showed H wait 120->43 ms, but the overall P95 gate failed.
+  Per the agreed rule, hedged GET research is ended and H/HF were not
+  integrated (`bench/v0.3-head-streaming.md`).
+- **Unadopted production experiment code removed/moved.** Deleted tests for
+  stream frames, parallel frame decode, placement/ordered writer and restore
+  opt-ins; moved those prototypes to `bench/release-eval/research/`; removed
+  their production hooks (stream-frame save branch, parallel-decompress
+  restore branch, placement/ordered writer, skip-identical/clone-hardlinks/
+  fast-parent, LDM/long29 and preconnect-all/contiguous-body toggles); removed
+  range scheduling/head-streaming/hedge code from `src/cache/ranges.ts`
+  (default whole-range path with telemetry remains). Production `src` now
+  contains adopted v0.3 changes only: deterministic adaptive compression
+  (L3/c8 default), native hardlink encoding, parallel deferred-hardlink
+  restore, macOS zstd thread default, and lightweight startup/phase telemetry.
+  Package version is 0.3.0; tracked `dist/` rebuilt; research docs remain.
+- **Full 36-condition final evaluation (run `50934363729`, report
+  `bench/v0.3.0-release-eval.md`).** All 36 conditions (two rounds, 3 arms:
+  v0.2.0, v0.3.0 candidate default env `{}`, actions/cache v6.1.0); 34
+  completed in the first attempt and the 2 queued macOS jobs were rerun
+  successfully. Candidate vs actions/cache:
+  - Save: 72/72 wins, loss>5% 0%, **median -41.5%**, P95 -14.3%.
+  - Restore: 72/72 wins, loss>5% 0%, **median -30.8%**, P95 -7.6%.
+  - Restore+install/build: 66/72 wins, loss>5% 4.2%, median -15.4%, P95 +2.5%.
+  - Save+restore+install/build: 69/72 wins, loss>5% 4.2%, median -22.8%,
+    P95 -2.7%.
+  - Mean cache size 134.9 MiB vs upstream 135.4 MiB (total 4587.7 vs
+    4602.6 MiB), meeting the smaller-archive comparison.
+  - Candidate vs v0.2.0: Save median -3.3% (macOS -19.5% from zstd threads),
+    Restore +0.8% median (near parity; P95 noise +21.7%), full cycle -0.3%.
+  The 50% Save/Restore targets are not reached with L3/c8 default; L2 opt-in
+  remains the documented save-heavy tradeoff. Release gates `bun check
+  --no-script`, `bun test` (192 pass/2 skip), `bun run build`,
+  `bun run verify:release`, `bun run formal` all passed on `e27d49c`/release
+  commit.
 
 ## Next steps (priority order)
 
