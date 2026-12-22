@@ -143,6 +143,27 @@ if [ "$buggy_code" -eq 0 ] || ! grep -q 'Invariant DependentOrder is violated' "
 else
     echo "  StreamOrdering (no drain): DependentOrder violated as expected"
 fi
+"$JAVA" -cp tools/tla2tools.jar tlc2.TLC -config tla/HardlinkScheduler.cfg tla/HardlinkScheduler.tla > "$tmp/hardlink.out" 2>&1 || {
+    cat "$tmp/hardlink.out" >&2
+    exit 1
+}
+grep -q 'No error has been found' "$tmp/hardlink.out" || {
+    echo "FAIL: TLC found a HardlinkScheduler invariant violation" >&2
+    fail=1
+}
+echo "  HardlinkScheduler: $(grep -o '[0-9]* distinct states found' "$tmp/hardlink.out" | head -1)"
+# Without the retry guard an earlier duplicate target overwrites a later one.
+set +e
+"$JAVA" -cp tools/tla2tools.jar tlc2.TLC -config tla/HardlinkSchedulerBuggy.cfg tla/HardlinkScheduler.tla > "$tmp/hardlink-buggy.out" 2>&1
+hardlink_code=$?
+set -e
+if [ "$hardlink_code" -eq 0 ] || ! grep -q 'Invariant TargetOrder is violated' "$tmp/hardlink-buggy.out"; then
+    echo "FAIL: HardlinkScheduler without the retry guard did not overtake a later duplicate" >&2
+    cat "$tmp/hardlink-buggy.out" >&2
+    fail=1
+else
+    echo "  HardlinkScheduler (no retry guard): TargetOrder violated as expected"
+fi
 "$JAVA" -cp tools/tla2tools.jar tlc2.TLC -config tla/SegmentPool.cfg tla/SegmentPool.tla > "$tmp/segment.out" 2>&1 || {
     cat "$tmp/segment.out" >&2
     exit 1

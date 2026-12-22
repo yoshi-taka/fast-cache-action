@@ -220,6 +220,10 @@ ranged PATCH requests. The archive size is not needed until finalize/commit.
   multiply-linked files are emitted once in a links frame after all fragments,
   so tar never sees a forward reference; the extractor also defers unresolved
   links until the target appears and applies directory metadata after linking.
+  A queued link is dropped when a later entry writes the same target, and
+  duplicate targets keep archive order across retries. Because links resolve
+  after the data stream, a later rewrite of a link's source path changes the
+  content the link captures; save-produced archives contain each path once.
 - Files outside `GITHUB_WORKSPACE` are stored as absolute names (upstream
   stores relative `../..` names; both are accepted on restore).
 - Archives written by this action (framed or single-stream, identified by

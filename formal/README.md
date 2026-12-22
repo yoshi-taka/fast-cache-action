@@ -12,6 +12,7 @@ answer different questions from the unit/integration suite.
 | TLA+ | `tla/CacheLifecycle.tla` | Are `CACHE_KEY`, `cache-hit`, save-on-exact-hit, lookup-only and fail-on-cache-miss invariants preserved? | These are the observable `actions/cache` lifecycle semantics. |
 | TLA+ | `tla/ExtractLinks.tla` | Can a hardlink source resolve through a symlink to an inode outside the allowed roots? The unsafe config checks only when the entry is parsed; the safe one rechecks at link time and still allows inside links. | Tar hardlinks are created at the end, after every symlink entry. |
 | TLA+ | `tla/StreamOrdering.tla` | Do dependent extraction operations execute in archive order, are independent ones order-insensitive, is a segment never reused while in flight, and can backpressure deadlock before completion? | The batched streaming engine overlaps writes with synchronous mkdir/symlink/link operations. |
+| TLA+ | `tla/HardlinkScheduler.tla` | Can a retried earlier hardlink overwrite a target already written by a later duplicate, and are conflicting hardlinks ever resolved concurrently? | Deferred hardlinks resolve at the end, and a missing source pushes an entry to the next pass; archive order must still decide duplicate targets. |
 | TLA+ | `tla/SegmentPool.tla` | Are segment ownership, double free, the memory budget, head-range progress, reclamation on failure and deadlock freedom all maintained while ranges are received and consumed? | The HTTP segment pool hands memory between network and extractor. |
 | TLA+ | `tla/SegmentPoolBuggy.cfg` | Does the same model without a head reservation starve the head range? | Shows `HeadProgress` is not vacuous. |
 | TLA+ | `tla/StreamOrderingBuggy.cfg` | Does the same model with the stripe drain removed produce a counterexample? | Shows the ordering invariants are not vacuous. |
@@ -51,6 +52,12 @@ OpenJDK plus `z3` on `PATH`.
 - `RangeWindow` models at most four blocks and a window of two. It checks
   delivery order, version consistency and fail-closed behavior, not HTTP
   retries or timeouts, which are covered by `test/ranges.test.ts`.
+- `HardlinkScheduler` models four hardlink entries with abstract
+  one-component paths, a concurrency bound of two, and source presence only.
+  It checks that conflicting entries never resolve concurrently and that each
+  target ends up owned by the highest archive rank. It does not model inode
+  contents, symlink resolution, link errors, or the filesystem; the regression
+  tests in `test/hardlink.test.ts` cover the implementation.
 
 ## How StreamOrdering maps to the implementation
 
@@ -87,6 +94,12 @@ OpenJDK plus `z3` on `PATH`.
 - The drain wait could miss a `drain` event emitted before the listener was
   attached. Exposed by the worker-thread write pool; fixed by checking
   `writableNeedDrain` at attach time and after the current turn.
+- Deferred hardlink replay could undo later archive entries: a retried
+  hardlink whose source appeared later overwrote a duplicate target already
+  written by a later entry, and a queued hardlink overwrote a later regular
+  file at the same target. Found while building the `HardlinkScheduler` model;
+  fixed by ranking duplicate targets across passes and superseding queued
+  links when a later entry writes the target, with regression tests.
 - Security regressions were found by direct executable tests rather than the
   bounded models: a cached inside symlink replaced by an archive symlink could
   bypass `symlinkParents`; directory metadata followed a replaced symlink;

@@ -34,6 +34,41 @@ test("parallel hardlink resolution keeps the last duplicate target", async () =>
     expect(await readFile(path.join(out, "copy.txt"), "utf8")).toBe("second");
 });
 
+test("parallel hardlink resolution does not let a retried earlier duplicate win", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const out = path.join(workspace, "out");
+    await mkdir(out);
+    // copy.txt -> s.txt misses first (s.txt does not exist yet), so it is
+    // retried after copy.txt -> u.txt and s.txt -> v.txt have already run.
+    const archive = rawTar([
+        { name: "u.txt", data: "u" },
+        { name: "v.txt", data: "v" },
+        { name: "copy.txt", type: "hardlink", linkname: "s.txt" },
+        { name: "copy.txt", type: "hardlink", linkname: "u.txt" },
+        { name: "s.txt", type: "hardlink", linkname: "v.txt" }
+    ]);
+    await extract(out, archive);
+    const copy = await stat(path.join(out, "copy.txt"));
+    const u = await stat(path.join(out, "u.txt"));
+    expect(copy.ino).toBe(u.ino);
+    expect(await readFile(path.join(out, "copy.txt"), "utf8")).toBe("u");
+});
+
+test("a later regular file wins over an earlier deferred hardlink", async () => {
+    const workspace = await tempDir();
+    dirs.push(workspace);
+    const out = path.join(workspace, "out");
+    await mkdir(out);
+    const archive = rawTar([
+        { name: "u.txt", data: "u" },
+        { name: "copy.txt", type: "hardlink", linkname: "u.txt" },
+        { name: "copy.txt", data: "later" }
+    ]);
+    await extract(out, archive);
+    expect(await readFile(path.join(out, "copy.txt"), "utf8")).toBe("later");
+});
+
 test("parallel hardlink resolution resolves forward hardlink chains", async () => {
     const workspace = await tempDir();
     dirs.push(workspace);

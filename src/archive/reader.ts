@@ -180,6 +180,10 @@ interface DirMeta {
 interface PendingHardlink {
     target: string;
     linkTarget: string;
+    /** Archive order; later duplicates win. */
+    rank: number;
+    /** A later archive entry wrote this target; the hardlink must not run. */
+    superseded: boolean;
 }
 
 const MAX_META_SIZE = 16 * 1024 * 1024;
@@ -328,6 +332,7 @@ export class TarExtractor {
     private smallFiles = 0;
     private writePool?: WritePool;
     private readonly pendingHardlinks: PendingHardlink[] = [];
+    private readonly pendingHardlinkTargets = new Map<string, PendingHardlink[]>();
     private readonly hardlinkConcurrency: number;
     private hardlinkSourceMs = 0;
     private hardlinkSafetyMs = 0;
@@ -878,6 +883,7 @@ export class TarExtractor {
     }
 
     private startFile(entry: TarEntry, target: string): void {
+        this.supersedePendingHardlinks(target);
         if (!this.firstFileStarted) {
             this.firstFileStarted = true;
             this.onFirstFileStart?.();
@@ -1347,6 +1353,7 @@ export class TarExtractor {
     }
 
     private async handleDirectory(entry: TarEntry, target: string): Promise<void> {
+        this.supersedePendingHardlinks(target);
         if (this.syncLimit > 0) {
             this.ensureDirSync(target);
         } else {
@@ -1360,6 +1367,7 @@ export class TarExtractor {
     }
 
     private async handleSymlink(entry: TarEntry, target: string): Promise<void> {
+        this.supersedePendingHardlinks(target);
         await this.ensureDir(path.dirname(target));
         // Preserve archive order: earlier file writes must finish before a
         // symlink can replace a path they might still resolve through.
@@ -1399,8 +1407,35 @@ export class TarExtractor {
     private async handleHardlink(entry: TarEntry, target: string): Promise<void> {
         const linkTarget = this.resolveEntryTarget(entry.linkname);
         await this.ensureDir(path.dirname(target));
-        this.pendingHardlinks.push({ target, linkTarget });
+        const item: PendingHardlink = {
+            target,
+            linkTarget,
+            rank: this.pendingHardlinks.length,
+            superseded: false
+        };
+        this.pendingHardlinks.push(item);
+        const waiting = this.pendingHardlinkTargets.get(target);
+        if (waiting) {
+            waiting.push(item);
+        } else {
+            this.pendingHardlinkTargets.set(target, [item]);
+        }
         this.stats.hardlinks++;
+    }
+
+    /**
+     * A tar entry later in the archive writes this path. A hardlink entry
+     * queued earlier must not run at the end and undo it.
+     */
+    private supersedePendingHardlinks(target: string): void {
+        const waiting = this.pendingHardlinkTargets.get(target);
+        if (!waiting) {
+            return;
+        }
+        for (const item of waiting) {
+            item.superseded = true;
+        }
+        this.pendingHardlinkTargets.delete(target);
     }
 
     private async handleEntry(entry: TarEntry): Promise<void> {
@@ -1893,9 +1928,16 @@ export class TarExtractor {
     }
 
     private async resolveOneHardlink(
-        item: PendingHardlink
-    ): Promise<{ status: "linked" | "missing" } | { status: "error"; error: Error }> {
+        item: PendingHardlink,
+        linkedTargets: Map<string, number>
+    ): Promise<{ status: "linked" | "missing" | "superseded" } | { status: "error"; error: Error }> {
         try {
+            // A later archive entry already wrote this target. Retrying this
+            // earlier entry would undo the later one (last duplicate wins).
+            const owner = linkedTargets.get(item.target);
+            if (owner !== undefined && owner > item.rank) {
+                return { status: "superseded" };
+            }
             const source = await this.checkHardlinkSource(item.linkTarget);
             if (source.status === "missing") {
                 return { status: "missing" };
@@ -1934,6 +1976,7 @@ export class TarExtractor {
                 throw new ArchiveError(`Hardlink source changed while linking: ${item.linkTarget}`);
             }
             this.hardlinkLinkMs += performance.now() - linkStart;
+            linkedTargets.set(item.target, item.rank);
             return { status: "linked" };
         } catch (err) {
             const code = (err as NodeJS.ErrnoException).code;
@@ -1945,20 +1988,23 @@ export class TarExtractor {
     }
 
     private async resolveHardlinks(): Promise<void> {
-        let pending = this.pendingHardlinks;
+        // Tracks the highest archive rank that has written each target so a
+        // retried earlier entry cannot undo a later duplicate.
+        const linkedTargets = new Map<string, number>();
+        let pending = this.pendingHardlinks.filter(item => !item.superseded);
         let progress = true;
         while (pending.length > 0 && progress) {
             progress = false;
-            const results = new Array<{ status: "linked" | "missing" } | { status: "error"; error: Error } | undefined>(
-                pending.length
-            );
+            const results = new Array<
+                { status: "linked" | "missing" | "superseded" } | { status: "error"; error: Error } | undefined
+            >(pending.length);
             const inflight: Array<{ index: number; item: PendingHardlink; promise: Promise<void> }> = [];
             let nextIndex = 0;
             let firstErrorIndex = -1;
             let firstError: Error | undefined;
             const launch = (index: number, item: PendingHardlink): void => {
                 const entry = { index, item, promise: Promise.resolve() };
-                entry.promise = this.resolveOneHardlink(item).then(result => {
+                entry.promise = this.resolveOneHardlink(item, linkedTargets).then(result => {
                     results[index] = result;
                     if (result.status === "error") {
                         if (firstErrorIndex < 0 || index < firstErrorIndex) {
