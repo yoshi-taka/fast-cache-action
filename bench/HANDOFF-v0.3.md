@@ -678,6 +678,28 @@
   `bun run verify:release`, `bun run formal` all passed on `e27d49c`/release
   commit.
 
+## Update 6 (post-v0.3.0): install/build loss isolation
+
+- Re-measured the six v0.3.0 `Restore + install/build` losses on independent
+  VMs with alternating AB (v0.3 vs actions/cache), AA (official vs official
+  on the same VM), and AB-settled (`sync` + 5 s) modes; run `50964031693`
+  (22/22 jobs success), detailed results in `bench/v0.3-postrestore-losses.md`.
+  Workflow `.github/workflows/release-perf-losses.yml`, report
+  `bench/release-eval/loss-report.ts`, split timing/internal volume in
+  `eval.sh`/`internal.ts`, metadata+hardlink digest in `stats.ts`/`run.ts`.
+- **No Fast-Cache-caused slowdown found; no production fix made.** AB build1
+  median delta -0.3% (range -15.2..+7.0) matches official AA median -0.3%
+  (range -10.2..+4.6); restore remained faster in 20/20 AB pairs (median
+  -27.3%). All 88 restored samples matched pre-save metadata and hardlink
+  digests; internal processing volumes were identical (Go 4,647 GOCACHE files
+  / 521,773,115 B / 743 packages, npm node_modules/lock/added package counts,
+  Gradle 5/5 tasks and 109/3,157,917 B classes, ccache hit/miss counts).
+  Repeat builds on the same restored tree (build2: AB/AA median +0.2%) and
+  `sync`+5 s settled runs (c +0.5%, go +0.7%) showed no writeback/layout
+  effect. Original losses were transient build/VM variation (c configure
+  outlier; Go macOS host loadavg 27-33 on 3 vCPUs; npm/java within 2-3% A/A
+  noise). v0.3.0 production code/dist untouched.
+
 ## Next steps (priority order)
 
 1. **P0 verify 50% restore reachability in the real service (currently not met)**

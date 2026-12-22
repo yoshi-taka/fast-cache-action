@@ -19,6 +19,7 @@ import {
     statSync,
     writeFileSync
 } from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 
 type Variant = "fast" | "upstream" | "candidate";
@@ -29,6 +30,7 @@ interface SampleEvent {
     round: number;
     ms: number;
     key?: string;
+    repeat?: number;
 }
 
 const root = path.resolve(import.meta.dir, "../..");
@@ -47,6 +49,11 @@ const ecosystem = process.env.ECOSYSTEM!;
 const platform = process.env.PLATFORM!;
 const evalId = process.env.EVAL_ID || `${ecosystem}-${platform}`;
 const rounds = Math.max(1, Math.min(5, Number(process.env.EVAL_ROUNDS || "2")));
+const skipTest = process.env.EVAL_SKIP_TEST === "1";
+const repeatBuild = Math.max(1, Math.min(5, Number(process.env.EVAL_REPEAT_BUILD || "1")));
+const postSync = process.env.EVAL_POST_RESTORE_SYNC === "1";
+const settleMs = Math.max(0, Number(process.env.EVAL_POST_RESTORE_SETTLE_MS || "0"));
+const probeEnabled = process.env.EVAL_PROBE === "1";
 const orderSetting = (process.env.EVAL_ORDER || "").toUpperCase();
 const keepCache = process.env.EVAL_KEEP_CACHE === "1";
 const runId = process.env.GITHUB_RUN_ID || "local";
@@ -104,6 +111,43 @@ const bash = bashPath();
 const nodeBin = Bun.which("node") || "node";
 const bunBin = Bun.which("bun") || "bun";
 const timingsFile = path.join(resultsDir, "timings.jsonl");
+const buildsFile = path.join(resultsDir, "builds.jsonl");
+const testsFile = path.join(resultsDir, "tests.jsonl");
+const probes: any[] = [];
+
+function probeSystem(phase: string): any {
+    const info: any = {
+        phase,
+        at: new Date().toISOString(),
+        freeMem: os.freemem(),
+        totalMem: os.totalmem(),
+        loadavg: os.loadavg(),
+        cpus: os.cpus().length
+    };
+    try {
+        if (process.platform === "linux") {
+            const meminfo = readFileSync("/proc/meminfo", "utf8");
+            for (const key of ["MemAvailable", "Dirty", "Writeback", "Cached", "SwapFree"]) {
+                const match = new RegExp(`^${key}:\\s+(\\d+)`, "m").exec(meminfo);
+                if (match) info[key] = Number(match[1]) * 1024;
+            }
+        } else if (process.platform === "darwin") {
+            const vm = spawnSync("vm_stat", [], { encoding: "utf8" });
+            if (vm.status === 0) {
+                const pageSize = Number(/page size of (\d+)/.exec(vm.stdout)?.[1] ?? 4096);
+                for (const key of ["Pages free", "Pages active", "Pages inactive", "Pages wired down", "Pages occupied by compressor", "Pages purgeable"]) {
+                    const match = new RegExp(`${key}:\\s+(\\d+)`).exec(vm.stdout);
+                    if (match) info[`vm_${key.replace(/[^a-z]/gi, "_")}`] = Number(match[1]) * pageSize;
+                }
+            }
+            const swap = spawnSync("sysctl", ["-n", "vm.swapusage"], { encoding: "utf8" });
+            if (swap.status === 0) info.swap = swap.stdout.trim();
+        }
+    } catch {
+        // Probe is diagnostic only.
+    }
+    return info;
+}
 
 function readJsonl(file: string): any[] {
     if (!existsSync(file)) return [];
@@ -321,6 +365,15 @@ async function collect(failure?: string): Promise<void> {
         const file = path.join(resultsDir, name);
         return existsSync(file) ? readFileSync(file, "utf8").trim() : null;
     };
+    const internal: Record<string, any> = {};
+    for (const name of readdirSync(resultsDir).sort()) {
+        if (!name.startsWith("internal-") || !name.endsWith(".json")) continue;
+        try {
+            internal[name.slice("internal-".length, -".json".length)] = JSON.parse(readFileSync(path.join(resultsDir, name), "utf8"));
+        } catch {
+            // Ignore incomplete detail files.
+        }
+    }
     const gitHead = (dir: string) => {
         const result = spawnSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8" });
         return result.status === 0 ? result.stdout.trim() : null;
@@ -366,6 +419,10 @@ async function collect(failure?: string): Promise<void> {
         cacheApi,
         cleanup,
         restoredStats: restored,
+        internal,
+        buildRuns: readJsonl(buildsFile),
+        testRuns: readJsonl(testsFile),
+        probes,
         metrics,
         host,
         failure: failure || null,
@@ -411,24 +468,45 @@ try {
             appendEvent({ kind: "restore", variant, round, ms, key });
             const label = `${variant}-r${round}`;
             runHelper(["stats-check", label]);
+            if (probeEnabled) probes.push(probeSystem("after-restore"));
+            if (postSync) spawnSync("sync", [], { stdio: "ignore" });
+            if (settleMs > 0) await Bun.sleep(settleMs);
+            if (probeEnabled) probes.push(probeSystem("before-build"));
 
-            const beforeBuilds = readJsonl(path.join(resultsDir, "builds.jsonl")).length;
+            const beforeBuilds = readJsonl(buildsFile).length;
             runHelper(["measure", label]);
-            const builds = readJsonl(path.join(resultsDir, "builds.jsonl"));
+            const builds = readJsonl(buildsFile);
             const build = builds[builds.length - 1];
             if (builds.length !== beforeBuilds + 1 || !build || build.label !== label) {
                 throw new Error(`missing build timing for ${label}`);
             }
             appendEvent({ kind: "build", variant, round, ms: build.ms });
+            if (probeEnabled) probes.push(probeSystem("after-build"));
 
-            const beforeTests = readJsonl(path.join(resultsDir, "tests.jsonl")).length;
-            runHelper(["test", label]);
-            const tests = readJsonl(path.join(resultsDir, "tests.jsonl"));
-            const test = tests[tests.length - 1];
-            if (tests.length !== beforeTests + 1 || !test || test.label !== label) {
-                throw new Error(`missing test timing for ${label}`);
+            for (let repeat = 2; repeat <= repeatBuild; repeat++) {
+                runHelper(["reset-build"]);
+                const repeatLabel = `${label}-rep${repeat}`;
+                const beforeRepeat = readJsonl(buildsFile).length;
+                runHelper(["measure", repeatLabel]);
+                const repeated = readJsonl(buildsFile);
+                const repeatedBuild = repeated[repeated.length - 1];
+                if (repeated.length !== beforeRepeat + 1 || !repeatedBuild || repeatedBuild.label !== repeatLabel) {
+                    throw new Error(`missing repeated build timing for ${repeatLabel}`);
+                }
+                appendEvent({ kind: "build", variant, round, ms: repeatedBuild.ms, repeat });
+                if (probeEnabled) probes.push(probeSystem(`after-build-repeat-${repeat}`));
             }
-            appendEvent({ kind: "test", variant, round, ms: test.ms });
+
+            if (!skipTest) {
+                const beforeTests = readJsonl(testsFile).length;
+                runHelper(["test", label]);
+                const tests = readJsonl(testsFile);
+                const test = tests[tests.length - 1];
+                if (tests.length !== beforeTests + 1 || !test || test.label !== label) {
+                    throw new Error(`missing test timing for ${label}`);
+                }
+                appendEvent({ kind: "test", variant, round, ms: test.ms });
+            }
         }
     }
 } catch (error) {
