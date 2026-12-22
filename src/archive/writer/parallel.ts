@@ -10,6 +10,7 @@ import {
   rmSync,
 } from "node:fs";
 import type { Stats } from "node:fs";
+import { lstat, readdir } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { cpus, tmpdir } from "node:os";
 import * as path from "node:path";
@@ -103,31 +104,59 @@ export interface ParallelPlan {
 /**
  * Metadata-only size estimate for one top-level child. It walks the tree with
  * lstat but never reads file data, so it costs one warm metadata pass and lets
- * the planner balance fragments by bytes instead of by entry count.
+ * the planner balance fragments by bytes instead of by entry count. The walk
+ * batches lstat/readdir so the filesystem thread pool overlaps cold metadata
+ * reads instead of paying their latency one entry at a time.
  */
-function estimateTreeBytes(absolute: string): number {
+const EstimateBatch = 64;
+/** Top-level children estimated at once; each uses one fs thread. */
+const EstimateTrees = 8;
+
+async function estimateTrees(paths: string[]): Promise<number[]> {
+  const results = new Array<number>(paths.length).fill(0);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < paths.length) {
+      const index = next++;
+      results[index] = await estimateTreeBytes(paths[index]);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(EstimateTrees, paths.length) }, worker),
+  );
+  return results;
+}
+
+async function estimateTreeBytes(absolute: string): Promise<number> {
   let total = 0;
   const stack = [absolute];
   while (stack.length > 0) {
-    const current = stack.pop()!;
-    let stat;
-    try {
-      stat = lstatSync(current);
-    } catch {
-      continue;
-    }
-    if (stat.isDirectory()) {
-      let children;
-      try {
-        children = readdirSync(current);
-      } catch {
-        continue;
+    const batch = stack.splice(Math.max(0, stack.length - EstimateBatch));
+    const results = await Promise.all(
+      batch.map(async (current) => {
+        try {
+          const stat = await lstat(current);
+          if (stat.isDirectory()) {
+            try {
+              return { current, children: await readdir(current) };
+            } catch {
+              return undefined;
+            }
+          }
+          if (stat.isFile()) {
+            total += stat.size;
+          }
+        } catch {
+          // Vanished entries are skipped, like the sync walk did.
+        }
+        return undefined;
+      }),
+    );
+    for (const result of results) {
+      if (!result) continue;
+      for (const child of result.children) {
+        stack.push(path.join(result.current, child));
       }
-      for (const child of children) {
-        stack.push(path.join(current, child));
-      }
-    } else if (stat.isFile()) {
-      total += stat.size;
     }
   }
   return total;
@@ -180,9 +209,9 @@ function splitGroups(
 }
 
 /** Decide whether the tree is large enough for parallel fragments. */
-export function planParallelFragments(
+export async function planParallelFragments(
   options: TarCreateOptions,
-): ParallelPlan | null {
+): Promise<ParallelPlan | null> {
   const root = options.roots[0];
   if (process.env["FAST_CACHE_FRAGMENT_READY"] !== "1") {
     return null;
@@ -237,7 +266,12 @@ export function planParallelFragments(
   let groups: string[][];
   let estimatedBytes: number[] = [];
   if (balance) {
-    const weights = paths.map(estimateTreeBytes);
+    const estimateStart = performance.now();
+    const weights = await estimateTrees(paths);
+    metrics.setMeta(
+      "parallelEstimateMs",
+      Math.round((performance.now() - estimateStart) * 10) / 10,
+    );
     groups = splitGroups(paths, weights, workers, firstFrameFraction);
     // Recompute from the original weights by path position.
     const weightOf = new Map<string, number>();
@@ -266,7 +300,9 @@ export async function* createParallelTarStream(
   providedPlan?: ParallelPlan | null,
 ): AsyncGenerator<Uint8Array> {
   const plan =
-    providedPlan === undefined ? planParallelFragments(options) : providedPlan;
+    providedPlan === undefined
+      ? await planParallelFragments(options)
+      : providedPlan;
   if (!plan) {
     yield* createSingleTarStream(options);
     return;

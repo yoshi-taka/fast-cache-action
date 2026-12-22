@@ -75,7 +75,7 @@ async function saveOurs(
   const roots = (await resolvePaths([rootName], workspace)).roots;
   metrics.start("save.pack");
   const options = { workspace, roots };
-  const framed = createFramedArchiveStream(options, method);
+  const framed = await createFramedArchiveStream(options, method);
   const source =
     framed ??
     compressIterable(

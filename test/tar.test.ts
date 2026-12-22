@@ -383,7 +383,7 @@ test("fragment planning balances by estimated bytes, not child count", async () 
   process.env["FAST_CACHE_PARALLEL_BALANCE"] = "1";
   process.env["FAST_CACHE_FIRST_FRAME_FRACTION"] = "0";
   try {
-    const plan = planParallelFragments({ workspace, roots: [tree] });
+    const plan = await planParallelFragments({ workspace, roots: [tree] });
     expect(plan).not.toBeNull();
     // Sorted children start with the large one. A count split would pair
     // it with a small child; the byte split gives it its own group.
@@ -424,7 +424,7 @@ test("the first frame can be sized below the average share", async () => {
   process.env["FAST_CACHE_PARALLEL_BALANCE"] = "1";
   process.env["FAST_CACHE_FIRST_FRAME_FRACTION"] = "0.5";
   try {
-    const plan = planParallelFragments({ workspace, roots: [tree] });
+    const plan = await planParallelFragments({ workspace, roots: [tree] });
     expect(plan).not.toBeNull();
     // The average share is 200 KB; half of it stops after one 100 KB child.
     expect(plan!.groups[0]).toHaveLength(1);

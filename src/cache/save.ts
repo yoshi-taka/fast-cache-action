@@ -273,11 +273,11 @@ export async function streamArchive(
   const plan =
     method === CompressionMethod.Gzip
       ? null
-      : planParallelFragments(archiveOptions);
+      : await planParallelFragments(archiveOptions);
   const framed: AsyncGenerator<Uint8Array> | undefined =
     method === CompressionMethod.Gzip
       ? undefined
-      : createFramedArchiveStream(archiveOptions, method, plan);
+      : await createFramedArchiveStream(archiveOptions, method, plan);
   const rawSource: AsyncIterable<Uint8Array> =
     framed ??
     compressSaveIterable(

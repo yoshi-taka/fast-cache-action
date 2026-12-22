@@ -120,7 +120,7 @@ async function framedArchive(
   onStats?: (stats: TarCreateStats) => void,
 ): Promise<Buffer> {
   const chunks: Buffer[] = [];
-  const stream = createFramedArchiveStream(
+  const stream = await createFramedArchiveStream(
     { workspace, roots: [tree], onEntry, onStats },
     CompressionMethod.ZstdWithoutLong,
   );
@@ -414,7 +414,7 @@ test("small trees stay on the single-stream path", async () => {
   }
   enableFragments();
   expect(
-    createFramedArchiveStream(
+    await createFramedArchiveStream(
       { workspace, roots: [tree] },
       CompressionMethod.ZstdWithoutLong,
     ),

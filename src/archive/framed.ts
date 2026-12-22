@@ -115,9 +115,11 @@ async function compressChunks(
   return Buffer.concat(out);
 }
 
+type ParallelPlan = Awaited<ReturnType<typeof planParallelFragments>>;
+
 function rootEntryFor(
   options: TarCreateOptions,
-  plan: NonNullable<ReturnType<typeof planParallelFragments>>,
+  plan: NonNullable<ParallelPlan>,
 ): TarEntry {
   const name = toArchiveName(plan.root, options.workspace);
   return {
@@ -143,16 +145,18 @@ function encodedEntry(entry: TarEntry): Uint8Array[] {
   return [...encoded.preamble, encoded.header];
 }
 
-export function createFramedArchiveStream(
+export async function createFramedArchiveStream(
   options: TarCreateOptions,
   method: CompressionMethod,
-  providedPlan?: ReturnType<typeof planParallelFragments>,
-): AsyncGenerator<Uint8Array> | undefined {
+  providedPlan?: ParallelPlan,
+): Promise<AsyncGenerator<Uint8Array> | undefined> {
   if (method === CompressionMethod.Gzip) {
     return undefined;
   }
   const plan =
-    providedPlan === undefined ? planParallelFragments(options) : providedPlan;
+    providedPlan === undefined
+      ? await planParallelFragments(options)
+      : providedPlan;
   if (!plan) {
     return undefined;
   }
@@ -161,7 +165,7 @@ export function createFramedArchiveStream(
 
 async function* generateFramedArchive(
   options: TarCreateOptions,
-  plan: NonNullable<ReturnType<typeof planParallelFragments>>,
+  plan: NonNullable<ParallelPlan>,
 ): AsyncGenerator<Uint8Array> {
   const rootEntry = rootEntryFor(options, plan);
   const tmp = mkdtempSync(path.join(tmpdir(), "fast-cache-frame-"));
