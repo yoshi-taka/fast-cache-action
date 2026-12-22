@@ -1,0 +1,214 @@
+name: Post-restore install/build loss investigation
+
+on:
+  workflow_dispatch:
+    inputs:
+      conditions:
+        required: false
+        default: "c-linux-arm64,go-macos,npm-windows,npm-linux-x64,java-linux-arm64"
+      modes:
+        required: false
+        default: "ab,aa"
+      replicas:
+        required: false
+        default: "2"
+      settled_conditions:
+        required: false
+        default: "go-macos,c-linux-arm64"
+      settle_replicas:
+        required: false
+        default: "1"
+      rounds:
+        required: false
+        default: "2"
+      max_parallel:
+        required: false
+        default: "8"
+      mac_runner_os:
+        required: false
+        default: "macos-15"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-perf-losses-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - id: matrix
+        env:
+          CONDITIONS: ${{ inputs.conditions }}
+          MODES: ${{ inputs.modes }}
+          REPLICAS: ${{ inputs.replicas }}
+          SETTLED: ${{ inputs.settled_conditions }}
+          SETTLE_REPLICAS: ${{ inputs.settle_replicas }}
+        run: |
+          node - <<'NODE' >> "$GITHUB_OUTPUT"
+          const conditions = (process.env.CONDITIONS || "").split(",").map(v => v.trim()).filter(Boolean);
+          const modes = (process.env.MODES || "").split(",").map(v => v.trim()).filter(Boolean);
+          const replicas = Math.max(1, Number(process.env.REPLICAS || "2"));
+          const settled = (process.env.SETTLED || "").split(",").map(v => v.trim()).filter(Boolean);
+          const settleReplicas = Math.max(1, Number(process.env.SETTLE_REPLICAS || "1"));
+          const ecosystems = new Set(["go", "npm", "pnpm", "rust", "python", "java", "ruby", "c", "playwright"]);
+          const osByPlatform = {
+            "linux-x64": "ubuntu-latest",
+            "linux-arm64": "ubuntu-24.04-arm",
+            "macos": "macos-latest",
+            "windows": "windows-latest"
+          };
+          const include = [];
+          const add = (condition, mode, replica) => {
+            const dash = condition.indexOf("-");
+            const ecosystem = condition.slice(0, dash);
+            const platform = condition.slice(dash + 1);
+            if (!ecosystems.has(ecosystem) || !osByPlatform[platform]) {
+              throw new Error(`unknown condition ${condition}`);
+            }
+            const aa = mode === "aa";
+            include.push({
+              id: `${condition}-${mode}-r${replica}`,
+              condition,
+              ecosystem,
+              platform,
+              os: osByPlatform[platform],
+              mode,
+              replica,
+              fastDir: aa ? ".eval-actions/upstreamA" : ".",
+              upstreamDir: aa ? ".eval-actions/upstreamB" : ".eval-actions/upstream",
+              fastRef: aa ? "actions/cache@v6.1.0" : "fast-cache-action@v0.3.0-branch",
+              upstreamRef: "actions/cache@v6.1.0"
+            });
+          };
+          for (const condition of conditions) {
+            for (const mode of modes) {
+              for (let replica = 0; replica < replicas; replica++) add(condition, mode, replica);
+            }
+          }
+          for (const condition of settled) {
+            for (let replica = 0; replica < settleReplicas; replica++) add(condition, "ab-settled", replica);
+          }
+          console.log("matrix=" + JSON.stringify({ include }));
+          NODE
+
+  evaluate:
+    needs: plan
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ inputs.mac_runner_os != '' && matrix.platform == 'macos' && inputs.mac_runner_os || matrix.os }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      ECOSYSTEM: ${{ matrix.ecosystem }}
+      PLATFORM: ${{ matrix.platform }}
+      EVAL_ID: loss-${{ matrix.condition }}-${{ matrix.mode }}-r${{ matrix.replica }}
+      EVAL_ROUNDS: ${{ inputs.rounds }}
+      EVAL_FAST_DIR: ${{ matrix.fastDir }}
+      EVAL_UPSTREAM_DIR: ${{ matrix.upstreamDir }}
+      EVAL_FAST_REF: ${{ matrix.fastRef }}
+      EVAL_UPSTREAM_REF: ${{ matrix.upstreamRef }}
+      EVAL_DETAILED: "1"
+      EVAL_SKIP_TEST: "1"
+      EVAL_REPEAT_BUILD: "2"
+      EVAL_PROBE: "1"
+      EVAL_POST_RESTORE_SYNC: ${{ matrix.mode == 'ab-settled' && '1' || '0' }}
+      EVAL_POST_RESTORE_SETTLE_MS: ${{ matrix.mode == 'ab-settled' && '5000' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check out actions/cache v6.1.0 (B)
+        if: matrix.mode != 'aa'
+        uses: actions/checkout@v4
+        with:
+          repository: actions/cache
+          ref: 55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+          path: .eval-actions/upstream
+          persist-credentials: false
+      - name: Check out actions/cache v6.1.0 (A for A/A)
+        if: matrix.mode == 'aa'
+        uses: actions/checkout@v4
+        with:
+          repository: actions/cache
+          ref: 55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+          path: .eval-actions/upstreamA
+          persist-credentials: false
+      - name: Check out actions/cache v6.1.0 (B for A/A)
+        if: matrix.mode == 'aa'
+        uses: actions/checkout@v4
+        with:
+          repository: actions/cache
+          ref: 55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+          path: .eval-actions/upstreamB
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - if: matrix.ecosystem == 'go'
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - if: matrix.ecosystem == 'java'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - if: matrix.ecosystem == 'c'
+        name: Install ccache and ninja
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            sudo apt-get update
+            sudo apt-get install -y ccache ninja-build
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            brew install ccache ninja
+          else
+            choco install ccache ninja -y --no-progress
+          fi
+      - name: Run detailed alternating comparison
+        uses: ./bench/release-eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVAL_SCRIPT: run.ts
+      - name: Upload detailed results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: loss-${{ matrix.condition }}-${{ matrix.mode }}-r${{ matrix.replica }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/results
+          if-no-files-found: ignore
+
+  cleanup:
+    needs: evaluate
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Delete leftover loss caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          prefix="relperf-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-"
+          ids=$(gh cache list --repo "$REPO" --limit 1000 --json id,key --jq ".[] | select(.key | startswith(\"$prefix\")) | .id" 2>/dev/null || true)
+          if [ -n "$ids" ]; then
+            for id in $ids; do gh cache delete --repo "$REPO" "$id" >/dev/null 2>&1 || true; done
+            echo "deleted leftover caches for $prefix"
+          fi
