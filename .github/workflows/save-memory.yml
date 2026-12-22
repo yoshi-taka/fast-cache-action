@@ -1,0 +1,60 @@
+name: Save memory
+
+on:
+  workflow_dispatch:
+    inputs:
+      files:
+        description: Number of files in the generated fixture
+        required: false
+        default: "300000"
+      rounds:
+        description: Rounds per variant
+        required: false
+        default: "2"
+      delay:
+        description: Mock upload delay per block in ms
+        required: false
+        default: "300"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: save-memory-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  save-memory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - name: Install benchmark tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd time
+      - run: bun install --frozen-lockfile
+      - run: bun run build:native
+      - run: bun run build
+      - name: Generate fixture
+        run: bun run bench:fixture --files "${{ inputs.files }}" --out "$RUNNER_TEMP/save-memory-fixture"
+      - name: Measure save memory
+        run: |
+          bun bench/save-memory.ts \
+            --workspace "$RUNNER_TEMP/save-memory-fixture" \
+            --root tree \
+            --rounds "${{ inputs.rounds }}" \
+            --delay "${{ inputs.delay }}" \
+            --out "$RUNNER_TEMP/save-memory-results"
+      - name: Write job summary
+        if: always()
+        run: cat "$RUNNER_TEMP/save-memory-results/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: save-memory-results
+          path: ${{ runner.temp }}/save-memory-results
+          if-no-files-found: ignore

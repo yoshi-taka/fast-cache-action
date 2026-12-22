@@ -377,7 +377,11 @@ export async function* compressIterable(
     // peak fell from 553-560 MiB at 64 MiB to 482 MiB at 4 fragment workers,
     // with no save-time change; one large incompressible fragment child fell
     // from ~229 to ~127 MiB. The archive bytes are identical.
-    const MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
+    // FAST_CACHE_COMPRESS_BUFFER_MIB overrides the cap for benchmarks and
+    // unusual sinks.
+    const requestedMiB = Number(process.env["FAST_CACHE_COMPRESS_BUFFER_MIB"] ?? 8);
+    const MAX_BUFFERED_BYTES =
+        Math.max(1, Number.isFinite(requestedMiB) ? requestedMiB : 8) * 1024 * 1024;
     const chunks: Uint8Array[] = [];
     let bufferedBytes = 0;
     let blocked = false;
