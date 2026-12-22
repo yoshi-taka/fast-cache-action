@@ -67,7 +67,7 @@ metrics, expected/restored stats, host fingerprint) and a combined
 collection, and the cleanup job removes any entries left by failed jobs.
 
 The completed v0.2.0 evaluation is recorded in
-[`bench/v0.2.0-release-eval.md`](../v0.2.0-release-eval.md).
+[`bench/history/v0.2.0-release-eval.md`](../history/v0.2.0-release-eval.md).
 
 ## Targeted diagnostics
 
@@ -85,7 +85,7 @@ Dispatch with `gh workflow run release-perf-diag.yml --ref <branch> -f
 suites=playwright,pnpm,python`. The `fast_source=branch` input runs the
 dispatched branch's built `dist/` instead of the v0.2.0 tag for fix
 validation. Findings and fixes are recorded in
-[`bench/v0.3-perf-investigation.md`](../v0.3-perf-investigation.md).
+[`bench/history/v0.3-perf-investigation.md`](../history/v0.3-perf-investigation.md).
 
 ## All-condition physical floors
 
@@ -151,7 +151,7 @@ suite. Artifacts are `diag-frames-<ecosystem>-<platform>-<attempt>` containing
 `diag-results/result.json`; `bench/release-eval/frames-report.ts` summarizes
 the artifacts and paired deltas. The completed 36-condition comparison and
 its findings are in
-[`bench/v0.3-stream-frames.md`](../v0.3-stream-frames.md).
+[`bench/history/v0.3-stream-frames.md`](../history/v0.3-stream-frames.md).
 
 ## Parallel decompression study
 
@@ -180,7 +180,7 @@ Artifacts are `diag-pdec-<ecosystem>-<platform>-<attempt>` containing
 `diag-results/result.json`; `bench/release-eval/pdecompress-report.ts` produces
 the summary and per-condition tables. The completed 20-condition results and
 findings are in
-[`bench/v0.3-parallel-decompress.md`](../v0.3-parallel-decompress.md).
+[`bench/history/v0.3-parallel-decompress.md`](../history/v0.3-parallel-decompress.md).
 
 The restore action can opt into the worker pool with
 `FAST_CACHE_PARALLEL_DECOMPRESS=<1..32>` (default off; single-stream archives
@@ -199,7 +199,7 @@ gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
 
 Artifacts are `diag-restpar-*` and are summarized by
 `bench/release-eval/restore-parallel-report.ts`; see
-[`bench/v0.3-restore-parallel.md`](../v0.3-restore-parallel.md).
+[`bench/history/v0.3-restore-parallel.md`](../history/v0.3-restore-parallel.md).
 
 ## Compression ratio study
 
@@ -220,12 +220,12 @@ long-distance matching (`--long=27`, `--long=29`) and higher strategies
 (`strategy=5`, `strategy=6`). Artifacts are
 `diag-comp-<ecosystem>-<platform>-<attempt>`; summarize with
 `bench/release-eval/compression-report.ts`. The completed 20-condition results
-are in [`bench/v0.3-compression-study.md`](../v0.3-compression-study.md); the
+are in [`bench/history/v0.3-compression-study.md`](../history/v0.3-compression-study.md); the
 follow-up `longstudy` suite runs the real branch Save+Restore action with
 `FAST_CACHE_ZSTD_LONG=27/28/29` and `FAST_CACHE_ADAPTIVE_COMPRESSION=0` (the
 production env enables `--long=<N>` on the external zstd compressor), and
 summarizes with `bench/release-eval/longstudy-report.ts`; results are in
-[`bench/v0.3-longstudy.md`](../v0.3-longstudy.md).
+[`bench/history/v0.3-longstudy.md`](../history/v0.3-longstudy.md).
 
 The `frame-ldm` suite materializes raw tar once, sweeps single-stream
 `--long=24..29` (similar-data distance-radius curve) and compares independent
@@ -241,7 +241,7 @@ gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
 
 Artifacts are `diag-frameldm-*`; summarize with
 `bench/release-eval/frame-ldm-report.ts`. Results are in
-[`bench/v0.3-frame-ldm.md`](../v0.3-frame-ldm.md).
+[`bench/history/v0.3-frame-ldm.md`](../history/v0.3-frame-ldm.md).
 
 ## Tar entry placement study
 
@@ -292,7 +292,7 @@ gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
 
 Artifacts are `diag-pstore-*`; summarize with
 `bench/release-eval/pnpm-structure-report.ts`. Findings are in
-[`bench/v0.3-pnpm-structure.md`](../v0.3-pnpm-structure.md).
+[`bench/history/v0.3-pnpm-structure.md`](../history/v0.3-pnpm-structure.md).
 
 ## pnpm macOS cache-target comparison (A/B/C/D)
 
@@ -314,7 +314,7 @@ gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
 
 Artifacts are `diag-pnpmtarget-*`; summarize with
 `bench/release-eval/pnpm-targets-report.ts`; results in
-[`bench/v0.3-pnpm-targets.md`](../v0.3-pnpm-targets.md).
+[`bench/history/v0.3-pnpm-targets.md`](../history/v0.3-pnpm-targets.md).
 
 ## Restore tuning (identity skip and small-file path options)
 
@@ -334,9 +334,9 @@ gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
 
 Artifacts are `diag-resttune-*`; summarize with
 `bench/release-eval/restore-tuning-report.ts`; results in
-[`bench/v0.3-restore-tuning.md`](../v0.3-restore-tuning.md). CI-OS
+[`bench/history/v0.3-restore-tuning.md`](../history/v0.3-restore-tuning.md). CI-OS
 ext4/rustfs full-cycle integration is summarized in
-[`bench/v0.3-cios.md`](../v0.3-cios.md).
+[`bench/history/v0.3-cios.md`](../history/v0.3-cios.md).
 
 ## Single-pass ordered writer (low-cost placement candidates)
 
@@ -367,8 +367,8 @@ gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
 Artifacts are `diag-order-*` / `diag-orderact-*`; summarize with
 `bench/release-eval/ordered-report.ts` and
 `bench/release-eval/action-variants-report.ts`; results in
-[`bench/v0.3-ordered-writer.md`](../v0.3-ordered-writer.md) and
-[`bench/v0.3-order-action.md`](../v0.3-order-action.md).
+[`bench/history/v0.3-ordered-writer.md`](../history/v0.3-ordered-writer.md) and
+[`bench/history/v0.3-order-action.md`](../history/v0.3-order-action.md).
 
 ## LDM memory/speed action sweep
 
@@ -386,7 +386,7 @@ gh workflow run release-perf-diag.yml --ref research/v0.3-performance \
 
 Artifacts are `diag-ldmmem-*`; summarize with
 `bench/release-eval/action-variants-report.ts`; results in
-[`bench/v0.3-ldm-memory.md`](../v0.3-ldm-memory.md).
+[`bench/history/v0.3-ldm-memory.md`](../history/v0.3-ldm-memory.md).
 
 ## Three-way 36-condition release performance
 
@@ -405,4 +405,4 @@ gh workflow run release-perf.yml --ref research/v0.3-performance \
 
 Artifacts are `release-perf-*`; report with
 `bench/release-eval/report-3way.ts`; results in
-[`bench/v0.3-3way-36.md`](../v0.3-3way-36.md).
+[`bench/history/v0.3-3way-36.md`](../history/v0.3-3way-36.md).

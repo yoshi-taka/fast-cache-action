@@ -11,7 +11,8 @@
 > The reproducible tools kept here are the production benchmark
 > (`bench/run.ts`, `bench/worker.ts`, `bench/gen-fixture.ts`), the L1 parser
 > and L2 extraction comparisons, the race harness (`bench/race`) and the RSS
-> sampler. Historical measurements below remain for context.
+> sampler. Historical measurements below remain for context; detailed
+> research and evaluation records live in [`bench/history/`](history/).
 
 The benchmark compares this implementation with the archive pipeline used by
 `actions/cache` on Linux: GNU/BSD tar `--posix` piped through zstd/unzstd.
@@ -279,9 +280,10 @@ two marginal restore losses (macOS grpc-go +2.1%, 1/2 rounds; Windows etcd
 [run 50586078972](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50586078972):
 macOS grpc-go fast 4241 vs upstream 4741 ms (-10.6%, fast won 3/4) and Windows
 etcd fast 22428 vs upstream 25809 ms (-13.1%, fast won 3/4). Neither loss
-reproduced; no condition- specific bottleneck was needed. The focused
-recheck workflow was temporary and removed after the run; the full final
-matrix remains in `.github/workflows/final-perf.yml` as dispatch-only.
+reproduced; no condition-specific bottleneck was needed. The focused recheck
+and full-matrix workflows were temporary and removed after the runs; the
+reusable evaluation harness is `.github/workflows/release-perf.yml`, and the
+results are recorded above.
 
 ### Platform follow-up after the final matrix
 
@@ -889,9 +891,9 @@ The real-service finalists are N (fastest), R (balanced: near-fastest with
 lower RSS) and C (lowest RSS, 173 MiB). The 150 MiB memory target remains
 unreached; it was not forced at the cost of save speed.
 
-`.github/workflows/e1-matrix.yml` repeats the matrix on `ubuntu-latest`
-through `workflow_dispatch`, with an optional tree and configuration filter,
-and uploads both round tables and the metrics.
+The historical `e1-matrix.yml` workflow repeated the matrix on
+`ubuntu-latest` through `workflow_dispatch`; it is not part of the release
+branch (see `experiment/unadopted-pre-beta`).
 
 #### Real-service final comparison
 
@@ -1848,8 +1850,8 @@ trailer; treat pre-fix timings as historical.
 
 ### Reproducing the race
 
-The workflow used for these runs (`.github/workflows/race.yml`, push to the
-`race-linux-d96y2w` branch) runs on `ubuntu-latest` and:
+The workflow used for these runs (not in the current tree; it lived on the
+`race-linux-d96y2w` branch) ran on `ubuntu-latest` and:
 
 1. checks out this repository, and `actions/cache` at
    `55cc8345863c7cc4c66a329aec7e433d2d1c52a9` into `upstream/`;
@@ -2329,7 +2331,7 @@ performance margin while eliminating all speculative connections.
 
 ### v0.2.0 release multi-ecosystem evaluation
 
-[bench/v0.2.0-release-eval.md](v0.2.0-release-eval.md) records a same-VM
+[bench/history/v0.2.0-release-eval.md](history/v0.2.0-release-eval.md) records a same-VM
 comparison of the released v0.2.0 distribution against `actions/cache`
 v6.1.0 across Go, npm, pnpm, Rust, Python, Java, Ruby, C/C++ (ccache) and
 Playwright browser caches on Linux x64/arm64, macOS and Windows (36
@@ -2347,9 +2349,9 @@ commits; no local clone or development-branch archive code is used).
 
 The follow-up diagnostics and v0.3 fixes for the Playwright macOS save and
 pnpm Linux arm64 save losses are in
-[bench/v0.3-perf-investigation.md](v0.3-perf-investigation.md), and the
+[bench/history/v0.3-perf-investigation.md](history/v0.3-perf-investigation.md), and the
 36-condition floor recalculation is in
-[bench/v0.3-floor-analysis.md](v0.3-floor-analysis.md).
+[bench/history/v0.3-floor-analysis.md](history/v0.3-floor-analysis.md).
 
 ## Reproducing on a runner
 

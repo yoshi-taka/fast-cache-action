@@ -20,19 +20,20 @@ bundles.
 
 ## Performance
 
-Against upstream `actions/cache` over four runner platforms, five real OSS Go
-module caches (etcd, grpc-go, terraform, prometheus, cobra; cache sizes from
-2 MiB to 2.4 GiB) and two measured rounds per condition:
+Against upstream `actions/cache` in the final v0.3.0 evaluation: 36
+conditions (nine dependency/build ecosystems on Linux x64/arm64, macOS and
+Windows), two alternating rounds per condition, and every restore checked:
 
-- Save time reduction median: **42.6%**
-- Restore time reduction median: **31.9%**
-- Overall win rate: **98.75% (79/80)**; the single loss was a macOS grpc-go
-  save outlier. With speculative shard preconnect (opt-in) disabled, the
-  overall median saving was still 36.2%.
+- Save time reduction median: **41.5%** (72/72 wins; P95 delta -14.3%)
+- Restore time reduction median: **30.8%** (72/72 wins; P95 delta -7.6%)
+- Restore + install/build median: **15.4%**; Save + restore + install/build
+  median: **22.8%**
+- Mean cache size: **128.6 MiB vs 129.1 MiB** for upstream
 
-The full tables, caveats and host fingerprints are in
-[bench/README.md](bench/README.md). Numbers vary with runner storage and
-cache service; compare pairs from the same run rather than mixing hosts.
+The 50% Save/Restore targets are not met yet; the remaining gaps and
+per-condition tables are in [bench/README.md](bench/README.md). Numbers vary
+with runner storage and cache service; compare pairs from the same run rather
+than mixing hosts.
 
 ## Quick start
 

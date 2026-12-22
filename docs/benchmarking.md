@@ -220,7 +220,7 @@ actions. Use paired deltas with median/P90/P95/bootstrap CI, report the
 sample count and A/A band, and do not use a fixed +/-300 ms model alone.
 Long builds must be evaluated separately from cache operations (e.g. Go
 builds of 29-67 s can move by seconds while a 0.3-1.3 s cache win is real).
-See `bench/v0.3-duration-noise.md` for the full tables and robustness checks.
+See `bench/history/v0.3-duration-noise.md` for the full tables and robustness checks.
 
 ### Primary and secondary metrics
 
@@ -310,20 +310,20 @@ At minimum record:
 
 ## Evidence from this repository
 
-- `bench/v0.3.0-release-eval.md` — final 36-condition three-way run
+- `bench/history/v0.3.0-release-eval.md` — final 36-condition three-way run
   (`50934363729`): v0.3.0 vs actions/cache Save median −41.5% (72/72 wins),
   Restore −30.8% (72/72), Restore+install/build −15.4%, full cycle −22.8%;
   mean archive size 128.6 MiB vs 129.1 MiB. Candidate vs v0.2.0 was Save
   −3.3%, Restore +0.8% (parity within noise), full cycle −0.3%.
-- `bench/v0.3-postrestore-losses.md` — independent-VM isolation of the six
+- `bench/history/v0.3-postrestore-losses.md` — independent-VM isolation of the six
   end-to-end losses, with A/A official baseline, metadata/hardlink digests,
   split install/build times, internal work volume, repeat builds and
   settled/writeback runs.
-- `bench/v0.3-archive-level-restore.md` — same-archive L2 vs L3 restore
+- `bench/history/v0.3-archive-level-restore.md` — same-archive L2 vs L3 restore
   isolation showing the random-shard noise floor and the ~1–2% size penalty.
-- `bench/v0.3-restore-coldstart.md` — cold startup/lookup/connect phases,
+- `bench/history/v0.3-restore-coldstart.md` — cold startup/lookup/connect phases,
   TLS session resumption failure, keep-alive reuse, and 48-key shard probe.
-- `bench/v0.3-transfer-structure.md` — range timing structure and why
+- `bench/history/v0.3-transfer-structure.md` — range timing structure and why
   per-range/stall measurements need the same external boundary.
 - `bench/release-eval/run.ts`, `eval.sh`, `stats.ts`,
   `internal.ts`, `loss-report.ts` — working reference implementation of the
