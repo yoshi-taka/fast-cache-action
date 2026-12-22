@@ -356,9 +356,9 @@ async function* generateFramedArchive(
 
       waitingBytes -= item.settledBytes;
       item.settledBytes = 0;
-      const length = statSync(item.output).size;
-      const header = encodeSkippableJson({ t: "f", k: "fragment", n: length });
-      yield header;
+      // The child writes self-describing zstd frames (parallelFrames), so
+      // they are copied through one frame at a time instead of wrapping the
+      // whole fragment in a single frame that Node could not decode past.
       sampleSpool();
       const stream = createReadStream(item.output);
       let sinceSample = 0;

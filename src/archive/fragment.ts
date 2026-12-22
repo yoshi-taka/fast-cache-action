@@ -13,7 +13,21 @@ import {
   type TarCreateStats,
 } from "./writer";
 import { compressIterable } from "./compression";
+import { compressParallelFrames } from "./parallelFrames";
 import { CompressionMethod } from "../constants";
+
+function fragmentZstdLevel(): number {
+  const raw = process.env["FAST_CACHE_ZSTD_LEVEL"];
+  const parsed = raw === undefined ? NaN : parseInt(raw, 10);
+  return Number.isFinite(parsed) ? Math.max(1, Math.min(22, parsed)) : 3;
+}
+
+/** One stream per child by default: the fragment processes already run N-wide. */
+function fragmentZstdWorkers(): number {
+  const raw = process.env["FAST_CACHE_ZSTD_WORKERS"];
+  const parsed = raw === undefined ? 0 : parseInt(raw, 10) || 0;
+  return parsed > 0 ? Math.min(8, parsed) : 1;
+}
 
 export async function writeFragment(
   output: string,
@@ -39,14 +53,16 @@ export async function writeFragment(
   const compression = process.env["FAST_CACHE_FRAGMENT_COMPRESSION"];
   const source = createSingleTarStream(options);
   const outputChunks =
-    compression === "zstd" || compression === "gzip"
-      ? compressIterable(
+    compression === "zstd"
+      ? compressParallelFrames(
           source,
-          compression === "gzip"
-            ? CompressionMethod.Gzip
-            : CompressionMethod.ZstdWithoutLong,
+          fragmentZstdLevel(),
+          fragmentZstdWorkers(),
+          { endMarker: false },
         )
-      : source;
+      : compression === "gzip"
+        ? compressIterable(source, CompressionMethod.Gzip)
+        : source;
   try {
     for await (const chunk of outputChunks) {
       // Every source yields an exclusive chunk here; the file stream can

@@ -46,6 +46,8 @@ export async function* compressParallelFrames(
   options: {
     segmentBytes?: number;
     onBytes?: (bytes: number) => void;
+    /** Emit the end marker (off when the frames are embedded in a larger archive). */
+    endMarker?: boolean;
   } = {},
 ): AsyncGenerator<Uint8Array> {
   const segmentBytes = options.segmentBytes ?? DefaultSegmentBytes;
@@ -94,7 +96,9 @@ export async function* compressParallelFrames(
     while (queue.length > 0) {
       yield* emitOne();
     }
-    yield encodeSkippableJson({ t: "end" });
+    if (options.endMarker !== false) {
+      yield encodeSkippableJson({ t: "end" });
+    }
   } finally {
     await iterator.return?.();
   }
