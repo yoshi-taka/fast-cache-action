@@ -158,15 +158,10 @@ after pulling the first compressed chunk, so producing the archive cannot
 serialize behind the reservation. The parallel-fragment plan is computed once
 per save and shared by the framed and single-stream paths. If the uncompressed
 source ends within the first 3 MiB, the archive is compressed in-process in
-one call instead of spawning a zstd child; larger archives hand the buffered
-bytes to the streaming compressor. The external zstd child defaults to one
-fewer than the available CPU count when at least three CPUs are present
-(`-T0` auto remains available through `FAST_CACHE_ZSTD_THREADS=0`) so the
-producer keeps a core; higher levels on tiny archives did not improve real
-service saves. The `zstd` CLI is optional at runtime: when it is on `PATH`,
-streaming saves use it for multi-threaded compression, and archives up to
-3 MiB still use Bun's in-process zstd. Without it, saves use gzip, matching
-upstream's cache-version decision, and restores decode zstd in-process.
+one call; larger archives stream through Bun's in-process `node:zlib` zstd
+compressor. The `zstd` CLI is never executed: the compression-method decision
+still mirrors upstream by checking whether it is on `PATH`, and restores
+decode zstd in-process.
 Where Bun provides `fetch.preconnect`, the cache-service URL is
 warmed as the bundle evaluates and the signed upload URL is warmed when the
 upload sink is constructed; `FAST_CACHE_PRECONNECT=0` disables connection
@@ -352,14 +347,10 @@ are low-risk to skip, but their saving is small compared with open/write/close.
 - Save uses a bounded size-weighted sample of 128 KiB slices (largest files
   plus an even spread over a bounded metadata scan) to compare zstd level 1
   and 3 by estimated streaming completion `max(compress, upload)`; callers
-  can override level/threads explicitly or disable sampling with
-  `FAST_CACHE_ADAPTIVE_COMPRESSION=0`. The zstd CLI is used when available
-  (level 3; macOS uses automatic threads `-T0` and Linux leaves one core for
-  the producer; large-file-dominated samples may use all cores), with Bun's
-  `node:zlib` zstd stream as fallback. At levels 1–3 the CLI uses 1 MiB
-  compression jobs to reduce per-worker buffers. `FAST_CACHE_ZSTD_JOB_SIZE`
-  overrides the job size in bytes; `0` lets zstd choose automatically.
-  Higher levels keep zstd's automatic job size by default.
+  can override the level explicitly or disable sampling with
+  `FAST_CACHE_ADAPTIVE_COMPRESSION=0`. Compression runs in Bun's
+  `node:zlib` zstd stream in-process (single-threaded by default;
+  `FAST_CACHE_ZSTD_WORKERS` opts into worker threads).
   Restore uses Bun's libzstd streaming
   decoder. Hardlinks are resolved after the data stream in independent batches,
   with a default concurrency of 32 (`FAST_CACHE_HARDLINK_CONCURRENCY=1`
@@ -404,8 +395,8 @@ Lower-level tuning:
   `FAST_CACHE_RANGE_BLOCK_BYTES`, `FAST_CACHE_RANGE_WINDOW_BYTES`.
 - **Save:** `FAST_CACHE_PARALLEL_SAVE`, `FAST_CACHE_PARALLEL_MIN_CHILDREN`,
   `FAST_CACHE_SYNC_READ`, `FAST_CACHE_NATIVE_WALK`, `FAST_CACHE_NATIVE_ENCODE`,
-  `FAST_CACHE_ZSTD_WORKERS`, `FAST_CACHE_ZSTD_LEVEL`, `FAST_CACHE_ZSTD_JOB_SIZE`,
-  `FAST_CACHE_ZSTD_THREADS`, `FAST_CACHE_ADAPTIVE_COMPRESSION`,
+  `FAST_CACHE_ZSTD_WORKERS`, `FAST_CACHE_ZSTD_LEVEL`,
+  `FAST_CACHE_ADAPTIVE_COMPRESSION`,
   `FAST_CACHE_ADAPTIVE_SCAN_LIMIT`, `FAST_CACHE_ADAPTIVE_SAMPLE_FILES`,
   `FAST_CACHE_ADAPTIVE_SAMPLE_BYTES`, `FAST_CACHE_ADAPTIVE_UPLOAD_MBPS`,
   `FAST_CACHE_UPLOAD_BLOCK_SIZE`, `CACHE_UPLOAD_CHUNK_SIZE`,

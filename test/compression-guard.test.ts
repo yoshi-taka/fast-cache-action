@@ -1,14 +1,8 @@
 import { expect, test } from "bun:test";
-import { chmod, writeFile } from "node:fs/promises";
-import * as path from "node:path";
 import { Transform } from "node:stream";
 
-import {
-  compressIterable,
-  createSaveCompressor,
-} from "../src/archive/compression";
+import { compressIterable } from "../src/archive/compression";
 import { CompressionMethod } from "../src/constants";
-import { cleanup, tempDir } from "./helpers";
 
 /** Emits one chunk and then EOF while the producer still has input left. */
 class EndsEarly extends Transform {
@@ -55,35 +49,4 @@ test("a compressor that ends before the input is exhausted fails the save", asyn
     }
   };
   await expect(consume()).rejects.toThrow(/ended before the input/);
-});
-
-test("a zstd process that exits non-zero fails the save", async () => {
-  if (process.platform === "win32") return;
-  const dir = await tempDir("fast-cache-zstd-");
-  const oldPath = process.env["PATH"];
-  try {
-    const fake = path.join(dir, "zstd");
-    await writeFile(
-      fake,
-      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "zstd v1.5.0"; exit 0; fi\ncat >/dev/null\nexit 1\n',
-    );
-    await chmod(fake, 0o755);
-    process.env["PATH"] = `${dir}:${oldPath ?? ""}`;
-
-    const compressor = createSaveCompressor(CompressionMethod.Zstd);
-    const done = new Promise<void>((resolve, reject) => {
-      compressor.on("data", () => {});
-      compressor.on("end", resolve);
-      compressor.on("error", reject);
-    });
-    compressor.end(Buffer.alloc(64 * 1024));
-    await expect(done).rejects.toThrow(/zstd exited with code 1/);
-  } finally {
-    if (oldPath === undefined) {
-      delete process.env["PATH"];
-    } else {
-      process.env["PATH"] = oldPath;
-    }
-    await cleanup(dir);
-  }
 });

@@ -8,8 +8,7 @@ import {
   type ZstdOptions,
 } from "node:zlib";
 import { Transform } from "node:stream";
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { availableParallelism, cpus } from "node:os";
+import { spawnSync } from "node:child_process";
 
 import { CompressionMethod } from "../constants";
 import * as metrics from "../metrics";
@@ -119,86 +118,8 @@ function createCompressor(
 }
 
 /**
- * Compress through a separate zstd process, which uses libzstd's own
- * multithreading. Worker-thread zstd inside this process can end the stream
- * early on very large saves, so the process path is the way to keep parallel
- * compression. The child is killed if the stream is destroyed.
+ * zstd exists and can be executed here.
  */
-class ZstdProcessCompressor extends Transform {
-  private readonly child: ChildProcess;
-  private childClosed = false;
-  private childExitCode: number | null = null;
-  private childExitSignal: NodeJS.Signals | null = null;
-
-  constructor(args: string[]) {
-    super();
-    this.child = spawn("zstd", args, { stdio: ["pipe", "pipe", "ignore"] });
-    this.child.stdout!.on("data", (chunk: Buffer) => {
-      if (!this.push(chunk)) {
-        this.child.stdout!.pause();
-      }
-    });
-    this.child.on("error", (err) => this.destroy(err));
-    this.child.on("close", (code, signal) => {
-      this.childClosed = true;
-      this.childExitCode = code;
-      this.childExitSignal = signal;
-    });
-    this.child.stdin!.on("error", (err) => this.destroy(err));
-  }
-
-  _read(): void {
-    this.child.stdout?.resume();
-  }
-
-  _transform(
-    chunk: Buffer,
-    _encoding: BufferEncoding,
-    callback: (error?: Error | null) => void,
-  ): void {
-    if (this.child.stdin!.write(chunk)) {
-      callback();
-    } else {
-      this.child.stdin!.once("drain", () => callback());
-    }
-  }
-
-  _flush(callback: (error?: Error | null) => void): void {
-    this.child.stdin!.end();
-    const finish = (): void => {
-      if (this.childExitCode === 0) {
-        callback();
-        return;
-      }
-      callback(
-        new Error(
-          this.childExitCode !== null
-            ? `zstd exited with code ${this.childExitCode}`
-            : `zstd was terminated by signal ${this.childExitSignal}`,
-        ),
-      );
-    };
-    if (this.childClosed) {
-      finish();
-    } else {
-      this.child.once("close", finish);
-    }
-  }
-
-  _destroy(
-    error: Error | null,
-    callback: (error?: Error | null) => void,
-  ): void {
-    try {
-      this.child.kill("SIGTERM");
-    } catch {
-      // already gone
-    }
-    callback(error);
-  }
-}
-
-/** zstd exists and can be executed here. */
 export function zstdProcessAvailable(): boolean {
   if (process.env["FAST_CACHE_ZSTD_PROCESS"] === "0") {
     return false;
@@ -243,42 +164,7 @@ function saveZstdLevel(): number {
   return adaptivePolicy?.level ?? 3;
 }
 
-function defaultZstdThreads(): string {
-  const count =
-    typeof availableParallelism === "function"
-      ? availableParallelism()
-      : cpus().length;
-  // zstd auto uses the available macOS cores; native testing on the
-  // Playwright browser cache showed -T0 faster than leaving one core idle.
-  // On Linux leave a core for the producer/encoder and upload loop.
-  if (process.platform === "darwin") {
-    return "0";
-  }
-  // Leave a core for the tar producer and upload loop. The JS or native
-  // encoder handles every entry while zstd compresses, so using every core
-  // for zstd was slower on the 4-vCPU arm64 runner (about 7-10% in local
-  // mock saves). FAST_CACHE_ZSTD_THREADS overrides the count.
-  return count >= 3 ? String(count - 1) : "0";
-}
-
 export function createSaveCompressor(method: CompressionMethod): Transform {
-  if (method !== CompressionMethod.Gzip && zstdProcessAvailable()) {
-    const level = saveZstdLevel();
-    const threads =
-      process.env["FAST_CACHE_ZSTD_THREADS"] ??
-      (adaptivePolicy?.threads === "all" ? "0" : defaultZstdThreads());
-    const args = ["-q", `-${level}`, `-T${threads}`];
-    const defaultJobSize = level <= 3 ? "1048576" : "0";
-    const jobSize = parseInt(
-      process.env["FAST_CACHE_ZSTD_JOB_SIZE"] ?? defaultJobSize,
-      10,
-    );
-    // Keep the per-worker input buffers smaller at the normal save levels.
-    if (Number.isSafeInteger(jobSize) && jobSize > 0) {
-      args.push(`-B${jobSize}`);
-    }
-    return new ZstdProcessCompressor(args);
-  }
   return createCompressor(
     method,
     method === CompressionMethod.Gzip ? undefined : saveZstdLevel(),
