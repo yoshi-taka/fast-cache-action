@@ -13,12 +13,6 @@ import {
 } from "../constants";
 import { HttpError } from "../errors";
 import { addBytes, markOnce, setMeta } from "../metrics";
-import {
-  claimUploadPreconnect,
-  putWithPreconnectedSocket,
-  uploadPreconnectWaitMs,
-  type UploadPreconnectHandle,
-} from "./uploadPreconnect";
 
 interface JsonResponse<T> {
   status: number;
@@ -613,115 +607,6 @@ class UploadBlockBuilder {
   }
 }
 
-function recordSocketUpload(result: { status: number; body: string }): void {
-  const retryableFailure =
-    result.status === 429 ||
-    result.status === 502 ||
-    result.status === 503 ||
-    result.status === 504 ||
-    result.status >= 500;
-  noteResponse(result.status, retryableFailure);
-  if (result.status < 200 || result.status >= 300) {
-    throw new HttpError(
-      result.body || `Upload failed with ${result.status}`,
-      result.status,
-    );
-  }
-}
-
-function waitForPreconnectedSocket(
-  handle: UploadPreconnectHandle,
-  waitMs: number,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  if (handle.isReady()) return Promise.resolve(handle.isUsable());
-  if (!handle.isUsable() || waitMs <= 0 || signal?.aborted)
-    return Promise.resolve(false);
-  return new Promise<boolean>((resolve) => {
-    let done = false;
-    const finish = (ready: boolean) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-      resolve(ready);
-    };
-    const onAbort = () => finish(false);
-    const timer = setTimeout(() => finish(false), waitMs);
-    (timer as { unref?: () => void }).unref?.();
-    signal?.addEventListener("abort", onAbort, { once: true });
-    handle.ready.then(
-      () => finish(handle.isUsable()),
-      () => finish(false),
-    );
-  });
-}
-
-/**
- * Single Put Blob upload that uses the speculative TLS socket when it is
- * ready within a short bound. The normal fetch path is only entered after
- * the speculative socket is abandoned, so a blob is never PUT twice
- * concurrently.
- */
-async function putSingleBlockPreconnected(
-  url: string,
-  body: Buffer,
-  headers: Record<string, string>,
-  options: BlobUploadOptions,
-  handle: UploadPreconnectHandle,
-): Promise<void> {
-  const complete = () => {
-    addBytes("upload", body.byteLength);
-    options.onUploaded?.(body.byteLength);
-  };
-  if (!handle.isUsable()) {
-    setMeta("uploadPreconnectUsed", "unusable");
-    handle.release();
-    await putWithRetry(url, body, headers, options);
-    return;
-  }
-  if (options.signal?.aborted) {
-    handle.release();
-    await putWithRetry(url, body, headers, options);
-    return;
-  }
-  const initiallyReady = handle.isReady();
-  const waitStarted = performance.now();
-  const ready = await waitForPreconnectedSocket(
-    handle,
-    uploadPreconnectWaitMs(),
-    options.signal,
-  );
-  setMeta(
-    "uploadPreconnectWaitMs",
-    Math.round((performance.now() - waitStarted) * 10) / 10,
-  );
-  if (!ready) {
-    setMeta("uploadPreconnectUsed", "timeout");
-    handle.release();
-    await putWithRetry(url, body, headers, options);
-    return;
-  }
-  try {
-    const result = await putWithPreconnectedSocket(
-      url,
-      body,
-      headers,
-      handle,
-      options.signal,
-    );
-    recordSocketUpload(result);
-    setMeta("uploadPreconnectUsed", initiallyReady ? "ready" : "waited");
-    complete();
-    return;
-  } catch (error) {
-    setMeta("uploadPreconnectUsed", "failed");
-    handle.release();
-    if (options.signal?.aborted) throw error;
-  }
-  await putWithRetry(url, body, headers, options);
-}
-
 async function putWithRetry(
   url: string,
   body: Uint8Array | Uint8Array[],
@@ -836,7 +721,6 @@ export class AzureBlockSink {
   private uploadRequestMs = 0;
   private firstUploadAt?: number;
   private failure: unknown;
-  private preconnected: UploadPreconnectHandle | undefined;
 
   constructor(url: string, options: BlobUploadOptions = {}) {
     this.url = url;
@@ -851,15 +735,10 @@ export class AzureBlockSink {
     try {
       const parsed = new URL(url);
       setMeta("uploadHost", parsed.hostname);
-      if (parsed.protocol === "https:") {
-        this.preconnected = claimUploadPreconnect(parsed.hostname);
-      }
     } catch {
       // Invalid URLs are reported by the upload itself.
     }
-    if (!this.preconnected) {
-      preconnectUpload(this.url);
-    }
+    preconnectUpload(this.url);
   }
 
   async write(
@@ -886,10 +765,6 @@ export class AzureBlockSink {
     const block = this.builder.take();
     if (!block) {
       return;
-    }
-    if (this.preconnected) {
-      this.preconnected.release();
-      this.preconnected = undefined;
     }
     this.startedBlocks = true;
     const index = this.index++;
@@ -949,27 +824,14 @@ export class AzureBlockSink {
       // body avoids the streaming-body wrapper on tiny caches and lets
       // every borrowed buffer be released as soon as the request ends.
       const body = Buffer.concat(parts);
-      const preconnected = this.preconnected;
-      this.preconnected = undefined;
       const headers = {
         "x-ms-blob-type": "BlockBlob",
         "x-ms-version": "2023-11-03",
         "Content-Type": "application/octet-stream",
       };
       try {
-        if (preconnected) {
-          await putSingleBlockPreconnected(
-            this.url,
-            body,
-            headers,
-            { signal: this.signal },
-            preconnected,
-          );
-        } else {
-          await putWithRetry(this.url, body, headers, { signal: this.signal });
-        }
+        await putWithRetry(this.url, body, headers, { signal: this.signal });
       } finally {
-        preconnected?.release();
         if (block) {
           this.builder.release(block, true);
         }
@@ -1003,10 +865,6 @@ export class AzureBlockSink {
         },
         { signal: this.signal },
       );
-    }
-    if (this.preconnected) {
-      this.preconnected.release();
-      this.preconnected = undefined;
     }
     setMeta("uploadRequestMs", this.uploadRequestMs);
     setMeta("uploadBytes", this.totalSize);

@@ -240,8 +240,7 @@ The v0.3.0 release defaults are fixed:
   concurrency are explicit opt-ins.
 - Restore: whole-range 8 MiB ranged download window (16 ranges on Linux, 8
   on macOS/Windows with Bun), parallel hardlink restore, no parallel-frame
-  decoder, no placement/ordered writer, no head-streaming/hedge scheduler,
-  no speculative blob-shard preconnect.
+  decoder, no placement/ordered writer, no head-streaming/hedge scheduler.
 - `FAST_CACHE_ADAPTIVE_COMPRESSION=0` only disables sampling; it does not
   change the default level to L2. Earlier research runs that wanted a fixed
   level or candidate branch used special env settings; do not copy them into

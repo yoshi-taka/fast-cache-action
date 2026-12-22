@@ -9,7 +9,6 @@ import { ValidationError } from "../errors";
 import * as metrics from "../metrics";
 import {
   createArchiveStream,
-  estimateArchiveWithinLimit,
   planParallelFragments,
   type TarCreateStats,
 } from "../archive/writer";
@@ -36,10 +35,6 @@ import {
 } from "./config";
 import { detectCompressionMethod } from "./version";
 import { AzureBlockSink, ChunkUploadSink } from "./http";
-import {
-  armUploadPreconnect,
-  releaseUploadPreconnect,
-} from "./uploadPreconnect";
 import { chunkUploadUrl, commitCacheV1, reserveCacheV1 } from "./v1";
 import { createCacheEntryV2, finalizeCacheEntryV2 } from "./v2";
 
@@ -92,11 +87,7 @@ export async function saveCache(
   options: CacheOptions = {},
   enableCrossOsArchive = false,
 ): Promise<number> {
-  try {
-    return await saveCacheInner(paths, key, options, enableCrossOsArchive);
-  } finally {
-    releaseUploadPreconnect();
-  }
+  return await saveCacheInner(paths, key, options, enableCrossOsArchive);
 }
 
 async function saveCacheInner(
@@ -155,19 +146,6 @@ async function saveCacheInner(
       4 * MiB,
       Number.isFinite(requestedBlockSize) ? requestedBlockSize : 4 * MiB,
     );
-    let predictedSingleBlock = false;
-    try {
-      predictedSingleBlock = estimateArchiveWithinLimit(
-        resolved.roots,
-        Math.floor(uploadBlockSize * 0.9),
-      );
-    } catch {
-      predictedSingleBlock = false;
-    }
-    metrics.setMeta("uploadPreconnectEligible", predictedSingleBlock);
-    if (predictedSingleBlock) {
-      armUploadPreconnect();
-    }
     metrics.start("save.reserve");
     const reservation = createCacheEntryV2(
       key,

@@ -11,7 +11,6 @@ import {
   saveImpl,
   StateProvider,
 } from "./runtime/lifecycle";
-import { releaseUploadPreconnect } from "./cache/uploadPreconnect";
 
 const entryPerfMs = performance.now();
 const trace = process.env["FAST_CACHE_STARTUP_TRACE"] === "1";
@@ -54,7 +53,6 @@ async function main(): Promise<void> {
       mode === "save-only" ? new NullStateProvider() : new StateProvider(),
     );
   } finally {
-    releaseUploadPreconnect();
     metrics.finish();
     code = core.hasFailed() ? 1 : 0;
   }

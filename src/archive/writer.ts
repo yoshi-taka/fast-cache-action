@@ -32,7 +32,6 @@ export { createSingleTarStream } from "./writer/single";
 export {
   addStats,
   createParallelTarStream,
-  estimateArchiveWithinLimit,
   linkedFileStream,
   planParallelFragments,
   readFragmentSidecar,
