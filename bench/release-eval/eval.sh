@@ -150,10 +150,20 @@ run_logged() {
   shift
   local log="$LOGS/$name.log"
   echo "+ $*" >"$log"
+  local step_start=""
+  if [ "${EVAL_DETAILED:-0}" = "1" ] && [ -n "${EVAL_MEASURE_LABEL:-}" ]; then
+    step_start="$(timer_ms)"
+  fi
   if ! "$@" >>"$log" 2>&1; then
     echo "command failed: $*" >&2
     tail -n 200 "$log" >&2 || true
     return 1
+  fi
+  if [ -n "$step_start" ]; then
+    local step_end step_ms
+    step_end="$(timer_ms)"
+    step_ms=$((step_end - step_start))
+    printf '{"name":"%s","ms":%s}\n' "$name" "$step_ms" >>"$RES/steps-$EVAL_MEASURE_LABEL.jsonl"
   fi
   echo "ok: $name"
 }
@@ -418,6 +428,24 @@ case "$cmd" in
     bun "$ROOT/bench/release-eval/stats.ts" "$NATIVE_CACHE" --out "$RES/expected.json" --label expected
     : >"$WORK/timings.jsonl"
     ;;
+  reset-build)
+    remove_path "$BUILD"
+    if [ "$ECOSYSTEM" = "playwright" ]; then
+      remove_path "$REPO/node_modules"
+      remove_path "$REPO/test-results"
+      remove_path "$REPO/playwright-report"
+      remove_path "$REPO/blob-report"
+    else
+      (
+        cd "$REPO"
+        git reset --hard -q
+        if [ "$ECOSYSTEM" = "npm" ] || [ "$ECOSYSTEM" = "pnpm" ]; then
+          bun "$ROOT/bench/release-eval/remove.ts" --find "$NATIVE_REPO" node_modules
+        fi
+        git clean -fdxq
+      )
+    fi
+    ;;
   reset)
     remove_path "$CACHE"
     remove_path "$BUILD"
@@ -440,11 +468,19 @@ case "$cmd" in
   measure)
     label="${1:?measure label required}"
     export_env
+    export EVAL_MEASURE_LABEL="$label"
+    if [ "${EVAL_DETAILED:-0}" = "1" ]; then
+      rm -f "$RES/steps-$label.jsonl" "$RES/internal-$label.json"
+    fi
     start="$(timer_ms)"
     install_build measure
     end="$(timer_ms)"
     ms=$((end - start))
     printf '{"label":"%s","ms":%s,"ok":true}\n' "$label" "$ms" >>"$RES/builds.jsonl"
+    if [ "${EVAL_DETAILED:-0}" = "1" ]; then
+      bun "$ROOT/bench/release-eval/internal.ts" "$label"
+    fi
+    unset EVAL_MEASURE_LABEL
     echo "measured build $label ${ms}ms"
     ;;
   test)
@@ -475,7 +511,7 @@ case "$cmd" in
       --label "snapshot-$label"
     ;;
   *)
-    echo "usage: eval.sh warm|reset|measure <label>|test <label>|stats-check <label>|snapshot <label>" >&2
+    echo "usage: eval.sh warm|reset|reset-build|measure <label>|test <label>|stats-check <label>|snapshot <label>" >&2
     exit 2
     ;;
 esac
