@@ -1,143 +1,65 @@
-name: Benchmark
+name: Save memory
 
 on:
   workflow_dispatch:
     inputs:
       files:
-        description: Number of files in the fixture
+        description: Number of files in the generated fixture
         required: false
         default: "300000"
-      runs:
-        description: Number of measured runs
+      rounds:
+        description: Rounds per variant
         required: false
-        default: "3"
-      sync_limit:
-        description: "Small-file threshold in bytes (auto: production default, 0: async only)"
+        default: "2"
+      delay:
+        description: Mock upload delay per block in ms
         required: false
-        default: "auto"
-      sync_read:
-        description: "Use synchronous file reads during save (auto, 0, 1)"
-        required: false
-        default: "auto"
-      write_workers:
-        description: "Small-file extraction worker threads (auto, 0, 2, 4)"
-        required: false
-        default: "auto"
-      gc_every:
-        description: "Full GC interval during extraction (0 = disable)"
-        required: false
-        default: "10000"
-      extract_concurrency:
-        description: "Async extraction concurrency"
-        required: false
-        default: "64"
-      parallel_save:
-        description: "Parallel save fragments: auto or 0"
-        required: false
-        default: "auto"
-      tune_dirty:
-        description: "Tune Linux dirty writeback for a disposable runner (1 = yes)"
-        required: false
-        default: "0"
-      nodiscard:
-        description: "Remount / without discard on a disposable runner (1 = yes)"
-        required: false
-        default: "0"
+        default: "300"
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: save-memory-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  benchmark:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            files: "300000"
-          - os: macos-latest
-            files: "100000"
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+  save-memory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
-      - name: Install benchmark tools (Linux)
-        if: runner.os == 'Linux'
+      - name: Install benchmark tools
         run: |
           sudo apt-get update
           sudo apt-get install -y zstd time
-      - name: Install benchmark tools (macOS)
-        if: runner.os == 'macOS'
-        run: brew install zstd
       - run: bun install --frozen-lockfile
       - run: bun run build:native
-      - name: Record host fingerprint
-        run: node bench/race/host.cjs --dir "$RUNNER_TEMP" --out "$RUNNER_TEMP/fast-cache-bench/host.json"
-      - name: Tune Linux runner
-        if: runner.os == 'Linux'
-        shell: bash
-        env:
-          TUNE_DIRTY: ${{ github.event.inputs.tune_dirty || '0' }}
-          NODISCARD: ${{ github.event.inputs.nodiscard || '0' }}
+      - run: bun run build
+      - name: Generate fixture
         run: |
-          set -x
-          findmnt -no TARGET,OPTIONS /
-          if [ "$NODISCARD" = "1" ]; then
-            sudo mount -o remount,nodiscard / || true
-          fi
-          if [ "$TUNE_DIRTY" = "1" ]; then
-            echo 268435456 | sudo tee /proc/sys/vm/dirty_bytes >/dev/null
-            echo 67108864 | sudo tee /proc/sys/vm/dirty_background_bytes >/dev/null
-            echo 100 | sudo tee /proc/sys/vm/dirty_expire_centisecs >/dev/null
-            echo 100 | sudo tee /proc/sys/vm/dirty_writeback_centisecs >/dev/null
-          fi
-          findmnt -no TARGET,OPTIONS /
-          cat /proc/sys/vm/dirty_bytes /proc/sys/vm/dirty_background_bytes 2>/dev/null || true
-      - name: Run benchmark
-        env:
-          FAST_CACHE_SYNC_EXTRACT_LIMIT: ${{ github.event.inputs.sync_limit || 'auto' }}
-          FAST_CACHE_SYNC_READ: ${{ github.event.inputs.sync_read || 'auto' }}
-          FAST_CACHE_WRITE_WORKERS: ${{ github.event.inputs.write_workers || 'auto' }}
-          FAST_CACHE_GC_EVERY: ${{ github.event.inputs.gc_every || '10000' }}
-          FAST_CACHE_EXTRACT_CONCURRENCY: ${{ github.event.inputs.extract_concurrency || '64' }}
-          FAST_CACHE_PARALLEL_SAVE: ${{ github.event.inputs.parallel_save || 'auto' }}
+          bun run bench:fixture --files "${{ inputs.files }}" --out "$RUNNER_TEMP/save-memory-fixture"
+          mkdir -p "$RUNNER_TEMP/save-memory-fixture/tree/big"
+          for i in $(seq 1 8); do
+            dd if=/dev/urandom of="$RUNNER_TEMP/save-memory-fixture/tree/big/blob-$i.bin" bs=1M count=16 status=none
+          done
+      - name: Measure save memory
         run: |
-          if [ "$FAST_CACHE_SYNC_EXTRACT_LIMIT" = auto ]; then
-            unset FAST_CACHE_SYNC_EXTRACT_LIMIT
-          fi
-          bun run bench -- \
-            --workdir "$RUNNER_TEMP/fast-cache-bench" \
-            --files "${{ github.event.inputs.files || matrix.files }}" \
-            --runs "${{ github.event.inputs.runs || '3' }}" \
-            --strict
-      - name: Extraction L2 (production vs tar)
-        if: runner.os == 'Linux'
-        run: bun run bench:l2 -- --tree "$RUNNER_TEMP/fast-cache-bench/fixture/tree" --out "$RUNNER_TEMP/l2" --runs 2
+          bun bench/save-memory.ts \
+            --workspace "$RUNNER_TEMP/save-memory-fixture" \
+            --root tree \
+            --rounds "${{ inputs.rounds }}" \
+            --delay "${{ inputs.delay }}" \
+            --out "$RUNNER_TEMP/save-memory-results"
       - name: Write job summary
         if: always()
-        run: |
-          {
-            echo '## fast-cache-action benchmark (${{ matrix.os }})'
-            echo
-            echo '```'
-            node -e 'console.log(require("./bench/race/host.cjs").formatHost(require(process.argv[1])))' "$RUNNER_TEMP/fast-cache-bench/host.json" || echo 'Host information unavailable'
-            echo '```'
-            echo '```json'
-            cat "$RUNNER_TEMP/fast-cache-bench/results.json" 2>/dev/null || echo '{}'
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: cat "$RUNNER_TEMP/save-memory-results/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: benchmark-results-${{ matrix.os }}
-          path: |
-            ${{ runner.temp }}/fast-cache-bench/results.json
-            ${{ runner.temp }}/fast-cache-bench/host.json
+          name: save-memory-results
+          path: ${{ runner.temp }}/save-memory-results
           if-no-files-found: ignore
