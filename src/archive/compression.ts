@@ -124,6 +124,9 @@ function createCompressor(
  */
 class ZstdProcessCompressor extends Transform {
   private readonly child: ChildProcess;
+  private childClosed = false;
+  private childExitCode: number | null = null;
+  private childExitSignal: NodeJS.Signals | null = null;
 
   constructor(args: string[]) {
     super();
@@ -134,6 +137,11 @@ class ZstdProcessCompressor extends Transform {
       }
     });
     this.child.on("error", (err) => this.destroy(err));
+    this.child.on("close", (code, signal) => {
+      this.childClosed = true;
+      this.childExitCode = code;
+      this.childExitSignal = signal;
+    });
     this.child.stdin!.on("error", (err) => this.destroy(err));
   }
 
@@ -155,7 +163,24 @@ class ZstdProcessCompressor extends Transform {
 
   _flush(callback: (error?: Error | null) => void): void {
     this.child.stdin!.end();
-    this.child.stdout!.once("end", () => callback());
+    const finish = (): void => {
+      if (this.childExitCode === 0) {
+        callback();
+        return;
+      }
+      callback(
+        new Error(
+          this.childExitCode !== null
+            ? `zstd exited with code ${this.childExitCode}`
+            : `zstd was terminated by signal ${this.childExitSignal}`,
+        ),
+      );
+    };
+    if (this.childClosed) {
+      finish();
+    } else {
+      this.child.once("close", finish);
+    }
   }
 
   _destroy(

@@ -404,63 +404,54 @@ test("the adaptive window grows when starved and shrinks when the consumer is th
   expect(adaptWindow(8, 16, 30, 30)).toBe(8); // balanced
 });
 
-test("parallel download defaults on GitHub-hosted Linux, macOS and Windows Bun", () => {
+test("parallel download defaults on GitHub-hosted Linux, macOS and Windows", () => {
   const hosted = {
     GITHUB_ACTIONS: "true",
     RUNNER_ENVIRONMENT: "github-hosted",
   };
-  expect(downloadConcurrency(hosted, "linux", true)).toBe(16);
+  expect(downloadConcurrency(hosted, "linux")).toBe(16);
   expect(
     downloadConcurrency(
       { ...hosted, FAST_CACHE_DOWNLOAD_CONCURRENCY: "8" },
       "linux",
-      true,
     ),
   ).toBe(8);
   expect(
     downloadConcurrency(
       { ...hosted, FAST_CACHE_DOWNLOAD_CONCURRENCY: "1" },
       "linux",
-      true,
     ),
   ).toBe(1);
-  expect(downloadConcurrency(hosted, "linux", false)).toBe(1);
-  expect(downloadConcurrency(hosted, "darwin", true)).toBe(8);
+  expect(downloadConcurrency(hosted, "darwin")).toBe(8);
   expect(
     downloadConcurrency(
       { ...hosted, FAST_CACHE_DOWNLOAD_CONCURRENCY: "2" },
       "darwin",
-      true,
     ),
   ).toBe(2);
-  expect(downloadConcurrency(hosted, "win32", true)).toBe(8);
+  expect(downloadConcurrency(hosted, "win32")).toBe(8);
   expect(
     downloadConcurrency(
       { ...hosted, FAST_CACHE_DOWNLOAD_CONCURRENCY: "4" },
       "win32",
-      true,
     ),
   ).toBe(4);
-  expect(downloadConcurrency(hosted, "win32", false)).toBe(1);
   expect(
     downloadConcurrency(
       { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "self-hosted" },
       "darwin",
-      true,
     ),
   ).toBe(1);
   expect(
     downloadConcurrency(
       { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "self-hosted" },
       "linux",
-      true,
     ),
   ).toBe(1);
   expect(
     downloadConcurrency(
       { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "self-hosted" },
       "win32",
-      true,
     ),
   ).toBe(1);
   expect(

@@ -53,8 +53,8 @@ function advisedBytes(text: string): number {
 
 /**
  * Prefetch cache inodes for created directories under literal cache roots.
- * On by default for GitHub-hosted Linux x64 Bun runners; FAST_CACHE_INODE_PREFETCH=0
- * disables it and any other value or platform keeps it off.
+ * Off by default; FAST_CACHE_INODE_PREFETCH=1 enables it on GitHub-hosted
+ * Linux x64 Bun runners. Any other value or platform keeps it off.
  */
 export function startInodePrefetch(
   roots: string[],
@@ -62,7 +62,7 @@ export function startInodePrefetch(
 ): InodePrefetch | undefined {
   const env = hooks.env ?? process.env;
   if (
-    env["FAST_CACHE_INODE_PREFETCH"] === "0" ||
+    env["FAST_CACHE_INODE_PREFETCH"] !== "1" ||
     env["GITHUB_ACTIONS"] !== "true" ||
     env["RUNNER_ENVIRONMENT"] !== "github-hosted" ||
     (hooks.platform ?? process.platform) !== "linux" ||

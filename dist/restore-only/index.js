@@ -4,6 +4,10 @@ const path = require("node:path");
 const fs = require("node:fs");
 
 const root = path.resolve(__dirname, "../..");
+// Bun loads bunfig.toml preloads and .env from the working directory. Run
+// from the action directory so the caller's workspace config cannot execute
+// inside the action; input paths resolve from GITHUB_WORKSPACE.
+process.chdir(root);
 const mode = "restore-only";
 const kind = "restore";
 const startupLoadedMs = Date.now();

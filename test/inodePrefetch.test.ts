@@ -21,6 +21,7 @@ afterEach(async () => {
 const BASE_ENV = {
   GITHUB_ACTIONS: "true",
   RUNNER_ENVIRONMENT: "github-hosted",
+  FAST_CACHE_INODE_PREFETCH: "1",
 };
 
 function hooks(
@@ -109,12 +110,21 @@ async function cacheRoot(): Promise<string> {
   return root;
 }
 
-test("is on by default for a GitHub-hosted Linux x64 Bun runner", async () => {
+test("is enabled by FAST_CACHE_INODE_PREFETCH=1 on a GitHub-hosted Linux x64 Bun runner", async () => {
   const enabled = startInodePrefetch(["/cache"], hooks());
   expect(enabled).toBeDefined();
   expect(await enabled!.stop()).toBe(0);
 
   const cases: Array<[string, Partial<InodePrefetchHooks>]> = [
+    [
+      "default off",
+      {
+        env: {
+          GITHUB_ACTIONS: "true",
+          RUNNER_ENVIRONMENT: "github-hosted",
+        },
+      },
+    ],
     ["explicit off", { env: { ...BASE_ENV, FAST_CACHE_INODE_PREFETCH: "0" } }],
     ["github actions", { env: { ...BASE_ENV, GITHUB_ACTIONS: "false" } }],
     [

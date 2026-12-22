@@ -6,6 +6,10 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, "..");
+// Bun loads bunfig.toml preloads and .env from the working directory. Run
+// from the action directory so the caller's workspace config cannot execute
+// inside the action; input paths resolve from GITHUB_WORKSPACE.
+process.chdir(root);
 
 const trace = process.env.FAST_CACHE_STARTUP_TRACE === "1";
 const stamp = label => {

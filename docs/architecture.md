@@ -72,14 +72,12 @@ entry-aligned byte-range experiment was also removed (36.2 s versus 9.8 s).
 
 ### Inode table prefetch
 
-Inode prefetch runs by default on GitHub-hosted Linux x64 runners with Bun
-(`FAST_CACHE_INODE_PREFETCH=0` disables it; `1` bypasses the 16 MiB threshold
-on supported hosted hosts). It targets
-first-time creation of large trees on the root ext4 filesystem. The helper
-starts only once the archive size is known and is at least 16 MiB (or for a
-chunked response of unknown size): tearing it down cost hundreds of
-milliseconds on tiny restores. A lookup-only hit or miss never starts the
-helper. It is independent of `FAST_CACHE_NOATIME`.
+Inode prefetch is opt-in: set `FAST_CACHE_INODE_PREFETCH=1` on
+GitHub-hosted Linux x64 runners with Bun. It runs a helper under sudo to
+prefetch inode tables, so it stays off unless explicitly requested. It targets
+first-time creation of large trees on the root ext4 filesystem. A lookup-only
+hit or miss never starts the helper. It is independent of
+`FAST_CACHE_NOATIME`.
 
 The extractor reports newly created literal cache roots and immediate
 subdirectories. The unprivileged process checks the device and sends

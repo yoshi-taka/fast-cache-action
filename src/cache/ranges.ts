@@ -106,7 +106,7 @@ export function parseDownloadConcurrency(raw: string | undefined): number {
 }
 
 /**
- * Bun only. An explicit FAST_CACHE_DOWNLOAD_CONCURRENCY value wins.
+ * An explicit FAST_CACHE_DOWNLOAD_CONCURRENCY value wins.
  * GitHub-hosted Linux runners use sixteen requests, because the body wait
  * dominated a real 641 MiB restore there. On GitHub-hosted macOS runners
  * eight ranges halved a 705 MiB download (8.8 s to 4.5 s). On GitHub-hosted
@@ -116,11 +116,7 @@ export function parseDownloadConcurrency(raw: string | undefined): number {
 export function downloadConcurrency(
   env: Record<string, string | undefined> = process.env,
   platform: NodeJS.Platform = process.platform,
-  bun = typeof Bun !== "undefined",
 ): number {
-  if (!bun) {
-    return 1;
-  }
   const raw = env["FAST_CACHE_DOWNLOAD_CONCURRENCY"];
   if (raw !== undefined) {
     return parseDownloadConcurrency(raw);

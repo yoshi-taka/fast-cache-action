@@ -486,11 +486,9 @@ export async function restoreCache(
   const workspace = workspacePath();
   const allowedRoots = allowedRootsForPatterns(paths, workspace);
   const noatimeRoots = noatimeRootsFromEnv(paths, workspace);
-  // startInodePrefetch applies the hosted-runner gate itself and honors an
-  // explicit FAST_CACHE_INODE_PREFETCH=0. Start it only for larger archives
-  // once the content length is known: the helper teardown can outlast a
-  // tiny restore by hundreds of milliseconds.
-  const InodePrefetchMinBytes = 16 * 1024 * 1024;
+  // startInodePrefetch applies the hosted-runner gate itself and only runs
+  // when FAST_CACHE_INODE_PREFETCH=1. The inode helper runs under sudo, so it
+  // stays opt-in.
   let prefetch: ReturnType<typeof startInodePrefetch>;
   const extractor = new TarExtractor({
     destination: workspace,
@@ -547,11 +545,7 @@ export async function restoreCache(
       throw new Error("Downloaded cache archive is empty");
     }
     const prefetchSetting = process.env["FAST_CACHE_INODE_PREFETCH"];
-    if (
-      prefetchSetting === "1" ||
-      stream.contentLength === undefined ||
-      stream.contentLength >= InodePrefetchMinBytes
-    ) {
+    if (prefetchSetting === "1") {
       prefetch = startInodePrefetch(noatimeRootsForPaths(paths, workspace));
     }
     const format = detectArchiveFormat(stream.first);
