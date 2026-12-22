@@ -256,9 +256,15 @@ export async function* compressSaveIterable(
       finished = true;
       const raw = Buffer.concat(buffered);
       buffered.length = 0;
-      const compressed = zstdCompressSync(raw, {
-        params: { [zlibConstants.ZSTD_c_compressionLevel]: saveZstdLevel() },
-      });
+      const level = saveZstdLevel();
+      // Bun's native one-shot zstd avoids the node:zlib stream machinery for
+      // archives that fit in the small-save buffer.
+      const compressed =
+        typeof Bun !== "undefined" && typeof Bun.zstdCompressSync === "function"
+          ? Bun.zstdCompressSync(raw, { level })
+          : zstdCompressSync(raw, {
+              params: { [zlibConstants.ZSTD_c_compressionLevel]: level },
+            });
       onUncompressed?.(raw.byteLength);
       if (compressed.byteLength > 0) {
         yield compressed;

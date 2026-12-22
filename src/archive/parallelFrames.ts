@@ -22,6 +22,11 @@ function encodeSkippableJson(value: object): Buffer {
 }
 
 function compressSegment(data: Buffer, level: number): Promise<Buffer> {
+  // Bun's native one-shot zstd is faster than driving a node:zlib stream
+  // per segment, and the segments are already whole buffers.
+  if (typeof Bun !== "undefined" && typeof Bun.zstdCompress === "function") {
+    return Bun.zstdCompress(data, { level });
+  }
   return new Promise((resolve, reject) => {
     const compressor = createZstdCompress({
       params: { [zlibConstants.ZSTD_c_compressionLevel]: level },
