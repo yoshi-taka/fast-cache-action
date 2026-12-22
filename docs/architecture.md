@@ -163,7 +163,11 @@ bytes to the streaming compressor. The external zstd child defaults to one
 fewer than the available CPU count when at least three CPUs are present
 (`-T0` auto remains available through `FAST_CACHE_ZSTD_THREADS=0`) so the
 producer keeps a core; higher levels on tiny archives did not improve real
-service saves. Where Bun provides `fetch.preconnect`, the cache-service URL is
+service saves. The `zstd` CLI is optional at runtime: when it is on `PATH`,
+streaming saves use it for multi-threaded compression, and archives up to
+3 MiB still use Bun's in-process zstd. Without it, saves use gzip, matching
+upstream's cache-version decision, and restores decode zstd in-process.
+Where Bun provides `fetch.preconnect`, the cache-service URL is
 warmed as the bundle evaluates and the signed upload URL is warmed when the
 upload sink is constructed; `FAST_CACHE_PRECONNECT=0` disables connection
 warm-up. A tiny archive whose whole body fits in one blob block is sent as
