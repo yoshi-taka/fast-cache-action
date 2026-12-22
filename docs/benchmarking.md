@@ -232,6 +232,6 @@ At minimum record:
   TLS session resumption failure, keep-alive reuse, and 48-key shard probe.
 - `bench/v0.3-transfer-structure.md` — range timing structure and why
   per-range/stall measurements need the same external boundary.
-- `bench/release-eval/run.ts`, `run.sh`/`eval.sh`, `stats.ts`,
+- `bench/release-eval/run.ts`, `eval.sh`, `stats.ts`,
   `internal.ts`, `loss-report.ts` — working reference implementation of the
   paired, alternating, metadata-checked benchmark harness used here.
