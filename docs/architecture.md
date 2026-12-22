@@ -28,7 +28,9 @@ other settings and hosts use one GET. Blocks are 8 MiB for windows of 8 or
 more and 4 MiB for smaller windows; for archives with fewer full blocks than
 the window allows, the remaining bytes are split into smaller ranges so the
 window can still fill. The window byte budget is capped at 256 MiB of archive
-payload, not a limit on process RSS. The first block streams immediately.
+payload, not a limit on process RSS. The window adapts between 2 and the
+configured size unless `FAST_CACHE_ADAPTIVE_DOWNLOAD=0`. The first block
+streams immediately.
 The first `Content-Range` supplies the size without a separate HEAD.
 Later ranges use `If-Match` and are consumed in order. Each must have the
 same ETag and total size and match its requested interval and byte count.
@@ -86,8 +88,9 @@ the bundle, runs from `/` via non-interactive sudo and isolated system
 Python, and uses system `dumpe2fs` to locate the inode tables. It does
 not run workspace scripts or receive the cache URL, paths or tokens.
 It opens the root device read-only, issuing `POSIX_FADV_WILLNEED`
-for bounded, deduplicated inode table ranges. It does not change mounts
-or kernel settings. The restore closes the pipe on success or failure.
+for up to 112 MiB of deduplicated inode table ranges, which can increase disk
+traffic and page-cache use. It does not change mounts or kernel settings.
+The restore closes the pipe on success or failure.
 If prerequisites are missing, extraction continues without the hint.
 
 `meta.inodePrefetchBytes` counts bytes advised, not physical device
@@ -173,12 +176,11 @@ Large and multi-block saves therefore open no probe or speculative sockets. A
 TCP probe to the cache-service URL measures link latency after that estimate. When the probe exceeds
 `FAST_CACHE_PRECONNECT_THRESHOLD_MS` (default 50 ms) or has not completed by
 then, TLS connections are opened to the configured set of known result-storage
-shard hosts (`FAST_CACHE_PRECONNECT_COUNT` (opt-in, default `0`; `4`–`23` of the observed
-`productionresultssa0`–`19`, `30`–`32` hosts, ordered by observed frequency)
-while `CreateCacheEntry` is in flight. With the default `0` no probe or
-speculative connections are opened for any save. When enabled, candidates
-launch in staggered batches
-(4 hosts every 10 ms) and unlaunched candidates are dropped if the reservation
+shard hosts while `CreateCacheEntry` is in flight. `FAST_CACHE_PRECONNECT_COUNT`
+selects 0–23 hosts in order of observed frequency. With the default `0`, no
+probe or speculative connections are opened, and `fetch.preconnect` warm-up
+still runs. When enabled, candidates launch in staggered batches (4 hosts
+every 10 ms by default) and unlaunched candidates are dropped if the reservation
 resolves first. Each connection verifies the server certificate and hostname
 and negotiates HTTP/1.1 ALPN. Once the signed URL resolves it names one shard
 host: that socket is kept, all others are closed immediately, and a
@@ -190,8 +192,10 @@ never send concurrent PUTs. Unknown hosts always fall back to the normal path.
 Multi-block uploads drop the speculative sockets on the first block flush.
 The probe runs only on Bun, outside Windows and explicit proxies; a tiny
 archive whose whole body fits in one blob block is sent as one contiguous Put
-Blob body. v2 uploads blocks while frames are still being generated; v1 uses
-ranged PATCH requests. The archive size is not needed until finalize/commit.
+Blob body. v2 uploads 4 MiB blocks by default while frames are still being
+generated, with up to eight blocks in flight by default. v1 uses ranged PATCH
+requests with 32 MiB chunks by default. The archive size is not needed until
+finalize/commit.
 
 ## Compatibility
 
@@ -373,10 +377,15 @@ are low-risk to skip, but their saving is small compared with open/write/close.
   `FAST_CACHE_ADAPTIVE_COMPRESSION=0`. The zstd CLI is used when available
   (level 3; macOS uses automatic threads `-T0` and Linux leaves one core for
   the producer; large-file-dominated samples may use all cores), with Bun's
-  `node:zlib` zstd stream as fallback. Restore uses Bun's libzstd streaming
-  decoder. Hardlinks are resolved after the data stream in concurrent
-  independent batches while preserving duplicate target order and path
-  boundary checks.
+  `node:zlib` zstd stream as fallback. At levels 1–3 the CLI uses 1 MiB
+  compression jobs to reduce per-worker buffers. `FAST_CACHE_ZSTD_JOB_SIZE`
+  overrides the job size in bytes; `0` lets zstd choose automatically.
+  Higher levels keep zstd's automatic job size by default.
+  Restore uses Bun's libzstd streaming
+  decoder. Hardlinks are resolved after the data stream in independent batches,
+  with a default concurrency of 32 (`FAST_CACHE_HARDLINK_CONCURRENCY=1`
+  disables parallel resolution). Duplicate targets and dependent links stay
+  ordered, and path boundary checks still apply.
 - A full GC every 10,000 extracted files keeps RSS bounded on million-file
   trees; set `FAST_CACHE_GC_EVERY=0` to disable.
 - Optional sync paths:
@@ -391,13 +400,52 @@ are low-risk to skip, but their saving is small compared with open/write/close.
   - `FAST_CACHE_NATIVE_WRITE=1` opts the macOS write workers into their native
     batch writer; other values keep the JS worker path.
 - Multi-GB archives are never materialised. Peak RSS is driven by the
-  concurrency budgets, not archive size.
+  concurrency budgets and the 8 MiB compressed-backlog cap per pipeline,
+  not archive size.
+
+## Runtime settings
+
+Set overrides via `env` on the cache step. The links below describe the
+defaults and when each setting applies.
+
+| Setting | Effect |
+| --- | --- |
+| `FAST_CACHE_DOWNLOAD_CONCURRENCY`, `FAST_CACHE_ADAPTIVE_DOWNLOAD` | Control the [HTTP range window](#restore). |
+| `FAST_CACHE_NOATIME` | Control [access-time updates](#concurrency-and-memory) for newly created literal cache directories on Linux. |
+| `FAST_CACHE_INODE_PREFETCH` | Control [inode table prefetch](#inode-table-prefetch) on GitHub-hosted Linux x64 runners with Bun. |
+| `FAST_CACHE_METRICS_FILE` | Write [phase metrics](#reading-restore-metrics) to a file. `FAST_CACHE_METRICS=1` or `RUNNER_DEBUG=1` also enables metrics output. |
+| `FAST_CACHE_PRECONNECT` | Set to `0` to disable [connection warm-up](#save), including speculative upload preconnect. |
+| `FAST_CACHE_PRECONNECT_COUNT`, `FAST_CACHE_PRECONNECT_THRESHOLD_MS`, `FAST_CACHE_PRECONNECT_WAIT_MS` | Control the [speculative upload sockets](#save), when to open them, and how long to wait for one. |
+| `FAST_CACHE_PRECONNECT_BATCH`, `FAST_CACHE_PRECONNECT_STAGGER_MS` | Set the speculative launch batch size and delay between batches (defaults: `4` hosts and `10` ms). |
+
+Lower-level tuning:
+
+- **Restore:** `FAST_CACHE_WRITE_WORKERS`, `FAST_CACHE_GC_EVERY`,
+  `FAST_CACHE_NATIVE_WRITE`, `FAST_CACHE_SYNC_EXTRACT_LIMIT`,
+  `FAST_CACHE_FAST_TAR`, `FAST_CACHE_EXTRACT_CONCURRENCY`,
+  `FAST_CACHE_MAX_BUFFERED_BYTES`, `FAST_CACHE_HARDLINK_CONCURRENCY`,
+  `FAST_CACHE_RANGE_BLOCK_BYTES`, `FAST_CACHE_RANGE_WINDOW_BYTES`.
+- **Save:** `FAST_CACHE_PARALLEL_SAVE`, `FAST_CACHE_PARALLEL_MIN_CHILDREN`,
+  `FAST_CACHE_SYNC_READ`, `FAST_CACHE_NATIVE_WALK`, `FAST_CACHE_NATIVE_ENCODE`,
+  `FAST_CACHE_ZSTD_WORKERS`, `FAST_CACHE_ZSTD_LEVEL`, `FAST_CACHE_ZSTD_JOB_SIZE`,
+  `FAST_CACHE_ZSTD_THREADS`, `FAST_CACHE_ADAPTIVE_COMPRESSION`,
+  `FAST_CACHE_ADAPTIVE_SCAN_LIMIT`, `FAST_CACHE_ADAPTIVE_SAMPLE_FILES`,
+  `FAST_CACHE_ADAPTIVE_SAMPLE_BYTES`, `FAST_CACHE_ADAPTIVE_UPLOAD_MBPS`,
+  `FAST_CACHE_UPLOAD_BLOCK_SIZE`, `CACHE_UPLOAD_CHUNK_SIZE`,
+  `CACHE_UPLOAD_CONCURRENCY`.
+- **Network:** `FAST_CACHE_SOCKET_TIMEOUT_MS`.
+
+Internal and benchmark-only switches include `FAST_CACHE_STARTUP_TRACE`,
+`FAST_CACHE_WRITE_DIAG`, `FAST_CACHE_COMPRESSION`, `FAST_CACHE_FRAGMENT_*`,
+`FAST_CACHE_DEFERRED_HARDLINKS`, `FAST_CACHE_ZSTD_PROCESS`, `FAST_CACHE_PREFETCH`,
+`FAST_CACHE_SAVE_GC`, `FAST_CACHE_PARALLEL_WORKERS`,
+`FAST_CACHE_FIRST_FRAME_FRACTION` and `FAST_CACHE_PARALLEL_BALANCE`.
 
 ## Distribution
 
 `action.yml` uses a tiny CommonJS Node bootstrap (`dist/<mode>/index.js`, with
 a tracked local `package.json` marking that wrapper directory as CommonJS).
-It prefers, in order:
+It selects an available runtime without installing one, in this order:
 
 1. `bin/<platform>-<arch>/fast-cache` — standalone `bun build --compile` binary
 2. `dist/bun/{save,restore}.js` — per-mode Bun bundle
@@ -453,9 +501,21 @@ mode, E1C spool scheduling and benchmark sweep workflows) are kept on
 `experiment/unadopted-pre-beta` and `e1c-spool-scheduling`, not in the release
 path.
 
+The release no longer reads `FAST_CACHE_NATIVE_READERS`,
+`FAST_CACHE_NATIVE_COMPRESS`, `FAST_CACHE_NATIVE_STREAM*`,
+`FAST_CACHE_HTTP_CLIENT`, `FAST_CACHE_DOWNLOAD_ONLY`,
+`FAST_CACHE_DOWNLOAD_ONLY_HASH`, `FAST_CACHE_FRAME_STREAM` or
+`FAST_CACHE_BUN_READ`.
+
 ## Known limitations
 
 - Sparse-file tar entries are not reconstructed.
+- In a [pre-release benchmark on three Linux Go module caches](../bench/README.md#real-service-final-comparison),
+  peak save RSS was 349.5 MiB for the PAX-D1 baseline and 154.7 MiB for
+  `actions/cache`. The final v0.3.0 performance evaluation did not report
+  RSS. [Smaller zstd jobs and an 8 MiB compressed-backlog cap](../bench/README.md#save-memory-with-smaller-zstd-jobs)
+  lowered peak memory in local tests; they have not been compared against
+  `actions/cache` on hosted Linux.
 - Linux, macOS and Windows are validated against the real cache service in
   both directions (upstream save → this restore, this save → upstream restore).
 - On Linux x64 and arm64 Bun hosts, save's directory walk and plain/PAX tar

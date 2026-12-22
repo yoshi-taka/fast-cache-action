@@ -19,6 +19,40 @@ The benchmark compares this implementation with the archive pipeline used by
 `bench/race` additionally compares the save and restore entry points against
 upstream `actions/cache` through the real cache service on one VM.
 
+The [v0.3.0 release evaluation](history/v0.3.0-release-eval.md) has paired results
+and per-condition tables for the 36-condition matrix. Median save and restore
+times fell by 41.5% and 30.8% respectively, leaving gaps of 8.5 and 19.2
+percentage points to the 50% reduction targets. Compare pairs from the same
+run; storage and cache service performance vary between runners.
+
+### Save memory with smaller zstd jobs
+
+On macOS arm64 with Bun 1.5.0, zstd 1.6.0 and a local mock v2 cache service,
+we compared zstd's automatic job size (`FAST_CACHE_ZSTD_JOB_SIZE=0`) with
+the new 1 MiB default at the normal compression levels. These are medians
+of six alternating saves per variant after warm-up. Peak RSS is sampled
+across the action process and its children.
+
+| Input | Peak RSS, auto → 1 MiB | Save time, auto → 1 MiB | Archive size change |
+| --- | ---: | ---: | ---: |
+| 32,768-file fixture | 273 → 189 MiB | 659 → 660 ms | +0.01% |
+| Same fixture, 120 ms added to upload responses | 360 → 283 MiB | 1,068 → 1,054 ms | +0.01% |
+| Prometheus and etcd modules in a fresh Go module cache | 137 → 119 MiB | 162 → 158 ms | +1.90% |
+
+The compressed backlog between the compressor and the sink is capped at
+8 MiB (it was 64 MiB). On a 165 MiB mixed tree with four fragment workers,
+the process-tree peak fell from 553–560 to 475–482 MiB, one large
+incompressible fragment child from 229 to 119–127 MiB, and the fast-sink
+case from 562 to 461–488 MiB, with no CPU-time increase. The zstd job-size
+change does not reach fragment children (they compress in-process); the
+backlog cap does. Full tables and caveats:
+[history/v0.3-save-backlog-cap.md](history/v0.3-save-backlog-cap.md).
+
+These measurements compare two settings of this action on one machine.
+They do not establish memory parity with `actions/cache` on hosted Linux.
+
+### Running the benchmarks
+
 ```sh
 bun run bench:fixture --files 300000 --out /tmp/fast-cache-bench/fixture
 bun run bench -- --workdir /tmp/fast-cache-bench --files 300000 --runs 3 --strict

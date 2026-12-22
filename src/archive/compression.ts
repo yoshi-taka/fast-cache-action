@@ -222,7 +222,14 @@ export function createSaveCompressor(method: CompressionMethod): Transform {
         const threads =
             process.env["FAST_CACHE_ZSTD_THREADS"] ??
             (adaptivePolicy?.threads === "all" ? "0" : defaultZstdThreads());
-        return new ZstdProcessCompressor(["-q", `-${level}`, `-T${threads}`]);
+        const args = ["-q", `-${level}`, `-T${threads}`];
+        const defaultJobSize = level <= 3 ? "1048576" : "0";
+        const jobSize = parseInt(process.env["FAST_CACHE_ZSTD_JOB_SIZE"] ?? defaultJobSize, 10);
+        // Keep the per-worker input buffers smaller at the normal save levels.
+        if (Number.isSafeInteger(jobSize) && jobSize > 0) {
+            args.push(`-B${jobSize}`);
+        }
+        return new ZstdProcessCompressor(args);
     }
     return createCompressor(
         method,
@@ -365,7 +372,12 @@ export async function* compressIterable(
     // zstd can outrun the uploader. Cap the compressed backlog by holding the
     // writer, never by pausing the compressor: a paused child process would
     // stop draining stdin and the writer would wait for drain forever.
-    const MAX_BUFFERED_BYTES = 64 * 1024 * 1024;
+    // 8 MiB absorbs a compressor burst without letting a slow sink retain
+    // tens of MiB per save worker. On a 165 MiB mixed tree the process-tree
+    // peak fell from 553-560 MiB at 64 MiB to 482 MiB at 4 fragment workers,
+    // with no save-time change; one large incompressible fragment child fell
+    // from ~229 to ~127 MiB. The archive bytes are identical.
+    const MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
     const chunks: Uint8Array[] = [];
     let bufferedBytes = 0;
     let blocked = false;
