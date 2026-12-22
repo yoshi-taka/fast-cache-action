@@ -62,7 +62,10 @@ jobs:
       - name: Run tests in the official Bun 1.5.0 image
         run: |
           docker run --rm -v "$PWD:/work" -w /work oven/bun:1.5.0 bun --version
-          docker run --rm -v "$PWD:/work" -w /work oven/bun:1.5.0 bun test
+          # The image has no zstd; without it the save path falls back to gzip
+          # and the zstd/streaming expectations fail.
+          docker run --rm -v "$PWD:/work" -w /work oven/bun:1.5.0 \
+            sh -c 'apt-get update && apt-get install -y --no-install-recommends zstd && bun test'
       - name: Verify checked-in dist is reproducible
         run: bun run verify:dist
       - run: bun run build:native

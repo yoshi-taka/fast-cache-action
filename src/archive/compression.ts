@@ -202,9 +202,11 @@ export function zstdProcessAvailable(): boolean {
     return false;
   }
   // Bun can resolve PATH in-process; spawning `zstd --version` adds a
-  // measurable fixed cost to small saves.
+  // measurable fixed cost to small saves. Pass PATH explicitly: Bun.which
+  // caches by command name, so a later PATH change (a test stub, a runner
+  // adding a tool) would otherwise keep the first answer.
   if (typeof Bun !== "undefined" && typeof Bun.which === "function") {
-    return Bun.which("zstd") !== null;
+    return Bun.which("zstd", { PATH: process.env["PATH"] ?? "" }) !== null;
   }
   try {
     return (
