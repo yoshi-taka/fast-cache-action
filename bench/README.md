@@ -43,9 +43,11 @@ The compressed backlog between the compressor and the sink is capped at
 8 MiB (it was 64 MiB). On a 165 MiB mixed tree with four fragment workers,
 the process-tree peak fell from 553–560 to 475–482 MiB, one large
 incompressible fragment child from 229 to 119–127 MiB, and the fast-sink
-case from 562 to 461–488 MiB, with no CPU-time increase. The zstd job-size
-change does not reach fragment children (they compress in-process); the
-backlog cap does. Full tables and caveats:
+case from 562 to 461–488 MiB, with no CPU-time increase. On `ubuntu-latest`
+with a 300k-file fixture and 128 MiB of random blobs, the process-tree peak
+fell from 356 to 274 MiB (median of three) at the same save time. The zstd
+job-size change does not reach fragment children (they compress in-process);
+the backlog cap does. Full tables and caveats:
 [history/v0.3-save-backlog-cap.md](history/v0.3-save-backlog-cap.md).
 
 These measurements compare two settings of this action on one machine.
