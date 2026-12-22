@@ -27,6 +27,10 @@ on:
       mac_runner_os:
         required: false
         default: "macos-15"
+      skip_build:
+        description: "Skip install/build and test (cache-operation only A/A runs)"
+        required: false
+        default: "0"
 
 permissions:
   contents: read
@@ -121,6 +125,7 @@ jobs:
       EVAL_UPSTREAM_REF: ${{ matrix.upstreamRef }}
       EVAL_DETAILED: "1"
       EVAL_SKIP_TEST: "1"
+      EVAL_SKIP_BUILD: ${{ inputs.skip_build }}
       EVAL_REPEAT_BUILD: "2"
       EVAL_PROBE: "1"
       EVAL_POST_RESTORE_SYNC: ${{ matrix.mode == 'ab-settled' && '1' || '0' }}

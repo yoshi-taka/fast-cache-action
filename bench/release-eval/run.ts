@@ -50,6 +50,7 @@ const platform = process.env.PLATFORM!;
 const evalId = process.env.EVAL_ID || `${ecosystem}-${platform}`;
 const rounds = Math.max(1, Math.min(5, Number(process.env.EVAL_ROUNDS || "2")));
 const skipTest = process.env.EVAL_SKIP_TEST === "1";
+const skipBuild = process.env.EVAL_SKIP_BUILD === "1";
 const repeatBuild = Math.max(1, Math.min(5, Number(process.env.EVAL_REPEAT_BUILD || "1")));
 const postSync = process.env.EVAL_POST_RESTORE_SYNC === "1";
 const settleMs = Math.max(0, Number(process.env.EVAL_POST_RESTORE_SETTLE_MS || "0"));
@@ -471,6 +472,7 @@ try {
             if (probeEnabled) probes.push(probeSystem("after-restore"));
             if (postSync) spawnSync("sync", [], { stdio: "ignore" });
             if (settleMs > 0) await Bun.sleep(settleMs);
+            if (skipBuild) continue;
             if (probeEnabled) probes.push(probeSystem("before-build"));
 
             const beforeBuilds = readJsonl(buildsFile).length;
