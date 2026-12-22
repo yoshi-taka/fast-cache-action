@@ -14,7 +14,7 @@ on:
         default: "2"
       settled_conditions:
         required: false
-        default: "go-macos,c-linux-arm64"
+        default: "-"
       settle_replicas:
         required: false
         default: "1"
@@ -57,7 +57,7 @@ jobs:
           const conditions = (process.env.CONDITIONS || "").split(",").map(v => v.trim()).filter(Boolean);
           const modes = (process.env.MODES || "").split(",").map(v => v.trim()).filter(Boolean);
           const replicas = Math.max(1, Number(process.env.REPLICAS || "2"));
-          const settled = (process.env.SETTLED || "").split(",").map(v => v.trim()).filter(Boolean);
+          const settled = (process.env.SETTLED || "").split(",").map(v => v.trim()).filter(v => v && v !== "-");
           const settleReplicas = Math.max(1, Number(process.env.SETTLE_REPLICAS || "1"));
           const ecosystems = new Set(["go", "npm", "pnpm", "rust", "python", "java", "ruby", "c", "playwright"]);
           const osByPlatform = {
@@ -174,6 +174,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - if: matrix.ecosystem == 'pnpm'
+        name: Install pnpm
+        run: npm install -g pnpm@12.29.0
       - if: matrix.ecosystem == 'c'
         name: Install ccache and ninja
         run: |
