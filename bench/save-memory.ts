@@ -80,48 +80,61 @@ interface Row {
 }
 
 const rows: Row[] = [];
+type Variant = (typeof variants)[number];
+
+async function measure(variant: Variant, round: number, record: boolean): Promise<void> {
+    const out = path.join(outDir, `${variant.label}-r${round}.json`);
+    const started = performance.now();
+    const proc = Bun.spawn(
+        ["bun", "bench/rss-tree.ts", "--out", out, "--", variant.runtime, variant.entry, "save-only"],
+        {
+            cwd: process.cwd(),
+            env: {
+                ...env,
+                FAST_CACHE_COMPRESS_BUFFER_MIB: variant.cap,
+                INPUT_KEY: `save-memory-${variant.label}-${round}-${Date.now()}`
+            },
+            stdout: "ignore",
+            stderr: "pipe"
+        }
+    );
+    const stderr = await new Response(proc.stderr).text();
+    const code = await proc.exited;
+    const wallMs = performance.now() - started;
+    if (code !== 0) {
+        throw new Error(
+            `${variant.label} round ${round} failed (${code}):\n` + stderr.slice(-4000)
+        );
+    }
+    const report = JSON.parse(readFileSync(out, "utf8")) as {
+        totalPeakMiB: number;
+        totalCpuSeconds: number;
+    };
+    if (!record) {
+        console.log(`warm-up ${variant.label}: tree=${report.totalPeakMiB.toFixed(1)} MiB wall=${wallMs.toFixed(0)}ms`);
+        return;
+    }
+    rows.push({
+        label: variant.label,
+        round,
+        treeMiB: report.totalPeakMiB,
+        cpuSeconds: report.totalCpuSeconds,
+        wallMs
+    });
+    console.log(
+        `${variant.label} r${round}: tree=${report.totalPeakMiB.toFixed(1)} MiB ` +
+            `cpu=${report.totalCpuSeconds.toFixed(2)}s wall=${wallMs.toFixed(0)}ms`
+    );
+}
+
 try {
+    // Warm the fixture into the page cache; otherwise the first recorded
+    // variant pays the cold-read cost for the whole tree.
+    await measure(variants[0], 0, false);
     for (let round = 1; round <= rounds; round++) {
         const ordered = round % 2 === 1 ? variants : [...variants].reverse();
         for (const variant of ordered) {
-            const out = path.join(outDir, `${variant.label}-r${round}.json`);
-            const started = performance.now();
-            const proc = Bun.spawn(
-                ["bun", "bench/rss-tree.ts", "--out", out, "--", variant.runtime, variant.entry, "save-only"],
-                {
-                    cwd: process.cwd(),
-                    env: {
-                        ...env,
-                        FAST_CACHE_COMPRESS_BUFFER_MIB: variant.cap,
-                        INPUT_KEY: `save-memory-${variant.label}-${round}-${Date.now()}`
-                    },
-                    stdout: "ignore",
-                    stderr: "pipe"
-                }
-            );
-            const stderr = await new Response(proc.stderr).text();
-            const code = await proc.exited;
-            const wallMs = performance.now() - started;
-            if (code !== 0) {
-                throw new Error(
-                    `${variant.label} round ${round} failed (${code}):\n` + stderr.slice(-4000)
-                );
-            }
-            const report = JSON.parse(readFileSync(out, "utf8")) as {
-                totalPeakMiB: number;
-                totalCpuSeconds: number;
-            };
-            rows.push({
-                label: variant.label,
-                round,
-                treeMiB: report.totalPeakMiB,
-                cpuSeconds: report.totalCpuSeconds,
-                wallMs
-            });
-            console.log(
-                `${variant.label} r${round}: tree=${report.totalPeakMiB.toFixed(1)} MiB ` +
-                    `cpu=${report.totalCpuSeconds.toFixed(2)}s wall=${wallMs.toFixed(0)}ms`
-            );
+            await measure(variant, round, true);
         }
     }
 } finally {
