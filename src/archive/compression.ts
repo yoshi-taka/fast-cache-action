@@ -379,9 +379,9 @@ export async function* compressIterable(
     // from ~229 to ~127 MiB. The archive bytes are identical.
     // FAST_CACHE_COMPRESS_BUFFER_MIB overrides the cap for benchmarks and
     // unusual sinks.
-    const requestedMiB = Number(process.env["FAST_CACHE_COMPRESS_BUFFER_MIB"] ?? 8);
+    const requestedMiB = Number(process.env["FAST_CACHE_COMPRESS_BUFFER_MIB"] ?? 64);
     const MAX_BUFFERED_BYTES =
-        Math.max(1, Number.isFinite(requestedMiB) ? requestedMiB : 8) * 1024 * 1024;
+        Math.max(1, Number.isFinite(requestedMiB) ? requestedMiB : 64) * 1024 * 1024;
     const chunks: Uint8Array[] = [];
     let bufferedBytes = 0;
     let blocked = false;
