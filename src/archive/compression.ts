@@ -88,7 +88,9 @@ function createCompressor(
   // can end the readable side before the writable side finishes on a very
   // large stream; the next write then fails with ERR_STREAM_PUSH_AFTER_EOF
   // and the cache is not saved (seen in CI with Node at ~250 MB and with Bun
-  // at 2.4-2.8 GB). Compression is not the bottleneck of the save path
+  // at 2.4-2.8 GB). Upstream tracks this as nodejs/node#59899 (see also
+  // #66078), and Bun's node:zlib compatibility layer follows the same
+  // behavior. Compression is not the bottleneck of the save path
   // (measured ~8.9 s with and without workers), so default to one thread.
   // FAST_CACHE_ZSTD_WORKERS still opts in; fragment workers set it to 0 so N
   // children do not each spawn N threads.
