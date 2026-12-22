@@ -1,7 +1,7 @@
 # Release process
 
 `fast-cache-action` releases are git tags `v<package.json version>` (for
-example `v0.3.0`). The tag must match `package.json`; `release.yml` rejects a
+example `v0.3.1`). The tag must match `package.json`; `release.yml` rejects a
 mismatch before building or publishing.
 
 ## Pre-release gates
@@ -41,8 +41,8 @@ All of these must pass on the release commit before a tag is pushed:
 ## Tag and publish
 
 ```sh
-git tag -a v0.3.0 -m "fast-cache-action v0.3.0"
-git push origin v0.3.0
+git tag -a v0.3.1 -m "fast-cache-action v0.3.1"
+git push origin v0.3.1
 ```
 
 Pushing the tag triggers `.github/workflows/release.yml`:

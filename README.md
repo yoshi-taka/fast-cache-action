@@ -40,7 +40,7 @@ than mixing hosts.
 Cache dependencies and reuse them in later steps:
 
 ```yaml
-- uses: yoshi-taka/fast-cache-action@v0.3.0
+- uses: yoshi-taka/fast-cache-action@v0.3.1
   with:
     path: ~/.npm
     key: ${{ runner.os }}-npm-${{ hashFiles('**/package-lock.json') }}
@@ -52,7 +52,7 @@ To restore and save at explicit points, use the `restore` and `save`
 sub-actions:
 
 ```yaml
-- uses: yoshi-taka/fast-cache-action/restore@v0.3.0
+- uses: yoshi-taka/fast-cache-action/restore@v0.3.1
   id: cache
   with:
     path: path/to/dependencies
@@ -60,7 +60,7 @@ sub-actions:
 
 # ... install or build ...
 
-- uses: yoshi-taka/fast-cache-action/save@v0.3.0
+- uses: yoshi-taka/fast-cache-action/save@v0.3.1
   if: steps.cache.outputs.cache-hit != 'true'
   with:
     path: path/to/dependencies
