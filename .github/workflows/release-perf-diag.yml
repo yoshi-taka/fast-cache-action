@@ -2672,7 +2672,42 @@ jobs:
           if-no-files-found: ignore
 
   cleanup:
-    needs: [floor, restore-stages, save-local, save-restore-matrix, restore-coldstart, restore-netprobe, archive-level-save, archive-level-restore, blob-host-probe, rustfs-diff, native-smallfile, upload-matrix, frames, pdecompress, restore-parallel, frame-ldm, pnpm-structure, ordered, order-action, ldm-memory, pnpm-targets, restore-tuning, save-tuning, placement, compression, longstudy, playwright-macos, pnpm-linux-arm64, python-macos-restore, hardlink-macos, cios-pnpm, cios-rust, cios-python]
+    needs:
+      [
+        floor,
+        restore-stages,
+        save-local,
+        save-restore-matrix,
+        restore-coldstart,
+        restore-netprobe,
+        archive-level-save,
+        archive-level-restore,
+        blob-host-probe,
+        rustfs-diff,
+        native-smallfile,
+        upload-matrix,
+        frames,
+        pdecompress,
+        restore-parallel,
+        frame-ldm,
+        pnpm-structure,
+        ordered,
+        order-action,
+        ldm-memory,
+        pnpm-targets,
+        restore-tuning,
+        save-tuning,
+        placement,
+        compression,
+        longstudy,
+        playwright-macos,
+        pnpm-linux-arm64,
+        python-macos-restore,
+        hardlink-macos,
+        cios-pnpm,
+        cios-rust,
+        cios-python,
+      ]
     if: always()
     runs-on: ubuntu-latest
     permissions:

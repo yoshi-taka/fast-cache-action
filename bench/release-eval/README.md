@@ -33,17 +33,17 @@ ratios are derived from the same content that both actions saved.
 
 ## Targets
 
-| Ecosystem | Repository | Cached target |
-| --- | --- | --- |
-| `go` | `grpc/grpc-go` | `GOMODCACHE` |
-| `npm` | `axios/axios` | npm cache (`NPM_CONFIG_CACHE`) |
-| `pnpm` | `vitejs/vite` | pnpm content-addressable store |
-| `rust` | `BurntSushi/ripgrep` | `CARGO_HOME` registry + `CARGO_TARGET_DIR` |
-| `python` | `psf/requests` | uv cache (wheels/metadata) |
-| `java` | `spring-projects/spring-petclinic` | `GRADLE_USER_HOME` |
-| `ruby` | `fastlane/fastlane` | Bundler install path |
-| `c` | `facebook/zstd` | `CCACHE_DIR` |
-| `playwright` | generated Playwright 1.66.1 Chromium smoke project | `PLAYWRIGHT_BROWSERS_PATH` |
+| Ecosystem    | Repository                                         | Cached target                              |
+| ------------ | -------------------------------------------------- | ------------------------------------------ |
+| `go`         | `grpc/grpc-go`                                     | `GOMODCACHE`                               |
+| `npm`        | `axios/axios`                                      | npm cache (`NPM_CONFIG_CACHE`)             |
+| `pnpm`       | `vitejs/vite`                                      | pnpm content-addressable store             |
+| `rust`       | `BurntSushi/ripgrep`                               | `CARGO_HOME` registry + `CARGO_TARGET_DIR` |
+| `python`     | `psf/requests`                                     | uv cache (wheels/metadata)                 |
+| `java`       | `spring-projects/spring-petclinic`                 | `GRADLE_USER_HOME`                         |
+| `ruby`       | `fastlane/fastlane`                                | Bundler install path                       |
+| `c`          | `facebook/zstd`                                    | `CCACHE_DIR`                               |
+| `playwright` | generated Playwright 1.66.1 Chromium smoke project | `PLAYWRIGHT_BROWSERS_PATH`                 |
 
 Repository commits are pinned in `eval.sh`. The Playwright condition uses a
 minimal generated project because the measured target is the browser cache

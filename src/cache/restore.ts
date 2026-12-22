@@ -9,30 +9,30 @@ import * as path from "node:path";
 
 import * as core from "../runtime/core";
 import { CacheReadDeniedMessagePrefix, CompressionMethod } from "../constants";
-import { CacheReadDeniedError, HttpError, ValidationError } from "../errors";
+import { CacheReadDeniedError, ValidationError } from "../errors";
 import * as metrics from "../metrics";
 import {
-    createDecompressor,
-    detectArchiveFormat,
-    waitForDrain,
-    type ArchiveFormat
+  createDecompressor,
+  detectArchiveFormat,
+  waitForDrain,
+  type ArchiveFormat,
 } from "../archive/compression";
 import { TarExtractor } from "../archive/reader";
 import { allowedRootsForPatterns, workspacePath } from "../archive/paths";
 import {
-    isFramedArchiveMagic,
-    isOwnArchiveMagic,
-    SINGLE_STREAM_MARKER
+  isFramedArchiveMagic,
+  isOwnArchiveMagic,
+  SINGLE_STREAM_MARKER,
 } from "../archive/framed";
 import { feedFramedStream } from "../archive/framedRestore";
 import { detectCompressionMethod } from "./version";
 import {
-    getCacheMode,
-    getCacheServiceVersion,
-    hostedLinuxRunner,
-    isCacheReadable,
-    type CacheOptions,
-    type RestoreResult
+  getCacheMode,
+  getCacheServiceVersion,
+  hostedLinuxRunner,
+  isCacheReadable,
+  type CacheOptions,
+  type RestoreResult,
 } from "./config";
 import { v1Client } from "./v1";
 import { v2Client } from "./v2";
@@ -44,22 +44,28 @@ import { startInodePrefetch } from "./inodePrefetch";
 type Releasable = Uint8Array & { release?: () => void };
 
 function releaseChunk(chunk: Uint8Array): void {
-    (chunk as Releasable).release?.();
+  (chunk as Releasable).release?.();
 }
 
 function checkPaths(paths: string[]): void {
-    if (!paths || paths.length === 0) {
-        throw new ValidationError("Path Validation Error: At least one directory or file path is required");
-    }
+  if (!paths || paths.length === 0) {
+    throw new ValidationError(
+      "Path Validation Error: At least one directory or file path is required",
+    );
+  }
 }
 
 function checkKey(key: string): void {
-    if (key.length > 512) {
-        throw new ValidationError(`Key Validation Error: ${key} cannot be larger than 512 characters.`);
-    }
-    if (!/^[^,]*$/.test(key)) {
-        throw new ValidationError(`Key Validation Error: ${key} cannot contain commas.`);
-    }
+  if (key.length > 512) {
+    throw new ValidationError(
+      `Key Validation Error: ${key} cannot be larger than 512 characters.`,
+    );
+  }
+  if (!/^[^,]*$/.test(key)) {
+    throw new ValidationError(
+      `Key Validation Error: ${key} cannot contain commas.`,
+    );
+  }
 }
 
 /**
@@ -67,13 +73,16 @@ function checkKey(key: string): void {
  * filesystem root and the workspace itself are excluded, and no parent
  * directory is added. `~` uses the same expansion as the path matcher.
  */
-export function noatimeRootsForPaths(paths: string[], workspace: string): string[] {
-    const resolvedWorkspace = path.resolve(workspace);
-    // Reject globs before resolving: their literal prefixes are not cache roots.
-    const literals = paths.filter(value => !/[*?[]/.test(value));
-    return allowedRootsForPatterns(literals, resolvedWorkspace).filter(
-        root => root !== resolvedWorkspace && root !== path.parse(root).root
-    );
+export function noatimeRootsForPaths(
+  paths: string[],
+  workspace: string,
+): string[] {
+  const resolvedWorkspace = path.resolve(workspace);
+  // Reject globs before resolving: their literal prefixes are not cache roots.
+  const literals = paths.filter((value) => !/[*?[]/.test(value));
+  return allowedRootsForPatterns(literals, resolvedWorkspace).filter(
+    (root) => root !== resolvedWorkspace && root !== path.parse(root).root,
+  );
 }
 
 /**
@@ -81,38 +90,40 @@ export function noatimeRootsForPaths(paths: string[], workspace: string): string
  * and unset means "on for a GitHub-hosted Linux runner".
  */
 export function noatimeRootsFromEnv(
-    paths: string[],
-    workspace: string,
-    env: Record<string, string | undefined> = process.env,
-    platform: NodeJS.Platform = process.platform
+  paths: string[],
+  workspace: string,
+  env: Record<string, string | undefined> = process.env,
+  platform: NodeJS.Platform = process.platform,
 ): string[] {
-    if (platform !== "linux") {
-        return [];
-    }
-    const setting = env["FAST_CACHE_NOATIME"];
-    const enabled = setting === "1" || (setting === undefined && hostedLinuxRunner(env, platform));
-    if (!enabled) {
-        return [];
-    }
-    return noatimeRootsForPaths(paths, workspace);
+  if (platform !== "linux") {
+    return [];
+  }
+  const setting = env["FAST_CACHE_NOATIME"];
+  const enabled =
+    setting === "1" ||
+    (setting === undefined && hostedLinuxRunner(env, platform));
+  if (!enabled) {
+    return [];
+  }
+  return noatimeRootsForPaths(paths, workspace);
 }
 
 interface BodyTiming {
-    connectStart: number;
-    waitMs: number;
-    lastByteAt?: number;
-    eofAt?: number;
+  connectStart: number;
+  waitMs: number;
+  lastByteAt?: number;
+  eofAt?: number;
 }
 
 export interface PipelinedZstdGate {
-    bun: boolean;
-    platform: string;
-    arch: string;
-    concurrency: number | undefined;
-    contentLength: number | undefined;
-    format: ArchiveFormat;
-    framed: boolean;
-    connectMs: number;
+  bun: boolean;
+  platform: string;
+  arch: string;
+  concurrency: number | undefined;
+  contentLength: number | undefined;
+  format: ArchiveFormat;
+  framed: boolean;
+  connectMs: number;
 }
 
 const PipelinedZstdMinBytes = 16 * 1024 * 1024;
@@ -125,18 +136,18 @@ const PipelinedZstdMaxConnectMs = 100;
  * within 100 ms of restore.connect qualify. Everything else keeps the default.
  */
 export function shouldPipelineZstd(gate: PipelinedZstdGate): boolean {
-    return (
-        gate.bun &&
-        gate.platform === "linux" &&
-        gate.arch === "x64" &&
-        gate.concurrency === 8 &&
-        gate.contentLength !== undefined &&
-        gate.contentLength >= PipelinedZstdMinBytes &&
-        gate.contentLength <= PipelinedZstdMaxBytes &&
-        gate.format === "zstd" &&
-        gate.framed &&
-        gate.connectMs <= PipelinedZstdMaxConnectMs
-    );
+  return (
+    gate.bun &&
+    gate.platform === "linux" &&
+    gate.arch === "x64" &&
+    gate.concurrency === 8 &&
+    gate.contentLength !== undefined &&
+    gate.contentLength >= PipelinedZstdMinBytes &&
+    gate.contentLength <= PipelinedZstdMaxBytes &&
+    gate.format === "zstd" &&
+    gate.framed &&
+    gate.connectMs <= PipelinedZstdMaxConnectMs
+  );
 }
 
 /**
@@ -152,46 +163,50 @@ export function shouldPipelineZstd(gate: PipelinedZstdGate): boolean {
  * is reported separately by reportBodyTiming.
  */
 function instrumentBody(
-    rest: AsyncIterable<Uint8Array>,
-    connectStart: number
+  rest: AsyncIterable<Uint8Array>,
+  connectStart: number,
 ): { rest: AsyncIterable<Uint8Array>; timing: BodyTiming } {
-    // The first chunk can contain the entire archive.
-    const timing: BodyTiming = { connectStart, waitMs: 0, lastByteAt: performance.now() };
-    const instrumented: AsyncIterable<Uint8Array> = {
-        [Symbol.asyncIterator]() {
-            const iterator = rest[Symbol.asyncIterator]();
-            return {
-                async next(): Promise<IteratorResult<Uint8Array>> {
-                    const waitStart = performance.now();
-                    try {
-                        const next = await iterator.next();
-                        if (next.done) {
-                            timing.eofAt = performance.now();
-                            metrics.mark("downloadEof");
-                        } else {
-                            timing.lastByteAt = performance.now();
-                        }
-                        return next;
-                    } finally {
-                        timing.waitMs += performance.now() - waitStart;
-                    }
-                },
-                async return(value?: unknown): Promise<IteratorResult<Uint8Array>> {
-                    if (iterator.return) {
-                        return iterator.return(value);
-                    }
-                    return { value: undefined, done: true };
-                },
-                async throw(error?: unknown): Promise<IteratorResult<Uint8Array>> {
-                    if (iterator.throw) {
-                        return iterator.throw(error);
-                    }
-                    throw error;
-                }
-            };
-        }
-    };
-    return { rest: instrumented, timing };
+  // The first chunk can contain the entire archive.
+  const timing: BodyTiming = {
+    connectStart,
+    waitMs: 0,
+    lastByteAt: performance.now(),
+  };
+  const instrumented: AsyncIterable<Uint8Array> = {
+    [Symbol.asyncIterator]() {
+      const iterator = rest[Symbol.asyncIterator]();
+      return {
+        async next(): Promise<IteratorResult<Uint8Array>> {
+          const waitStart = performance.now();
+          try {
+            const next = await iterator.next();
+            if (next.done) {
+              timing.eofAt = performance.now();
+              metrics.mark("downloadEof");
+            } else {
+              timing.lastByteAt = performance.now();
+            }
+            return next;
+          } finally {
+            timing.waitMs += performance.now() - waitStart;
+          }
+        },
+        async return(value?: unknown): Promise<IteratorResult<Uint8Array>> {
+          if (iterator.return) {
+            return iterator.return(value);
+          }
+          return { value: undefined, done: true };
+        },
+        async throw(error?: unknown): Promise<IteratorResult<Uint8Array>> {
+          if (iterator.throw) {
+            return iterator.throw(error);
+          }
+          throw error;
+        },
+      };
+    },
+  };
+  return { rest: instrumented, timing };
 }
 
 /**
@@ -201,382 +216,435 @@ function instrumentBody(
  * and Node on the same single-frame input. The marker is usually in `first`.
  */
 function stripSingleStreamMarker(stream: DownloadStream): DownloadStream {
-    const markerLength = SINGLE_STREAM_MARKER.byteLength;
-    const contentLength =
-        stream.contentLength === undefined ? undefined : stream.contentLength - markerLength;
-    if (stream.first.byteLength >= markerLength) {
-        return { ...stream, first: stream.first.subarray(markerLength), contentLength };
-    }
-    let remaining = markerLength - stream.first.byteLength;
-    const rest: AsyncIterable<Uint8Array> = {
-        [Symbol.asyncIterator]() {
-            return (async function* () {
-                for await (const chunk of stream.rest) {
-                    if (remaining > 0) {
-                        if (chunk.byteLength <= remaining) {
-                            remaining -= chunk.byteLength;
-                            releaseChunk(chunk);
-                            continue;
-                        }
-                        const release = (chunk as Releasable).release;
-                        const view = chunk.subarray(remaining);
-                        if (release) (view as Releasable).release = release;
-                        remaining = 0;
-                        yield view;
-                        continue;
-                    }
-                    yield chunk;
-                }
-            })();
-        }
+  const markerLength = SINGLE_STREAM_MARKER.byteLength;
+  const contentLength =
+    stream.contentLength === undefined
+      ? undefined
+      : stream.contentLength - markerLength;
+  if (stream.first.byteLength >= markerLength) {
+    return {
+      ...stream,
+      first: stream.first.subarray(markerLength),
+      contentLength,
     };
-    return { ...stream, first: new Uint8Array(0), rest, contentLength };
+  }
+  let remaining = markerLength - stream.first.byteLength;
+  const rest: AsyncIterable<Uint8Array> = {
+    [Symbol.asyncIterator]() {
+      return (async function* () {
+        for await (const chunk of stream.rest) {
+          if (remaining > 0) {
+            if (chunk.byteLength <= remaining) {
+              remaining -= chunk.byteLength;
+              releaseChunk(chunk);
+              continue;
+            }
+            const release = (chunk as Releasable).release;
+            const view = chunk.subarray(remaining);
+            if (release) (view as Releasable).release = release;
+            remaining = 0;
+            yield view;
+            continue;
+          }
+          yield chunk;
+        }
+      })();
+    },
+  };
+  return { ...stream, first: new Uint8Array(0), rest, contentLength };
 }
 
 function reportBodyTiming(timing: BodyTiming): void {
-    metrics.setMeta("bodyWaitMs", timing.waitMs);
-    if (timing.lastByteAt !== undefined) {
-        metrics.setMeta("bodyLastMs", timing.lastByteAt - timing.connectStart);
-    }
-    if (timing.eofAt !== undefined) {
-        metrics.setMeta("finishAfterBodyMs", performance.now() - timing.eofAt);
-    }
+  metrics.setMeta("bodyWaitMs", timing.waitMs);
+  if (timing.lastByteAt !== undefined) {
+    metrics.setMeta("bodyLastMs", timing.lastByteAt - timing.connectStart);
+  }
+  if (timing.eofAt !== undefined) {
+    metrics.setMeta("finishAfterBodyMs", performance.now() - timing.eofAt);
+  }
 }
 
 async function feedPlain(
-    stream: DownloadStream,
-    extractor: TarExtractor
+  stream: DownloadStream,
+  extractor: TarExtractor,
 ): Promise<{ downloadMs: number; extractMs: number }> {
-    // Compatibility metric: wall time of the whole feed pipeline after
-    // openDownload (body wait + extraction, including backpressure), not pure
-    // network time. bodyWaitMs/bodyLastMs describe the HTTP body itself.
-    const downloadStart = performance.now();
-    let extractMs = 0;
-    let downloaded = stream.first.byteLength;
-    const firstBytes = stream.first.byteLength;
-    if (firstBytes > 0) {
-        const t = performance.now();
-        await extractor.write(stream.first);
-        extractMs += performance.now() - t;
-        releaseChunk(stream.first);
-    }
-    for await (const chunk of stream.rest) {
-        downloaded += chunk.byteLength;
-        const t = performance.now();
-        await extractor.write(chunk);
-        extractMs += performance.now() - t;
-        releaseChunk(chunk);
-    }
-    if (stream.contentLength !== undefined && downloaded !== stream.contentLength) {
-        throw new Error(
-            `Incomplete download. Expected ${stream.contentLength} bytes, got ${downloaded}`
-        );
-    }
-    const downloadMs = performance.now() - downloadStart;
-    metrics.addBytes("decompressed", downloaded);
-    return { downloadMs, extractMs };
+  // Compatibility metric: wall time of the whole feed pipeline after
+  // openDownload (body wait + extraction, including backpressure), not pure
+  // network time. bodyWaitMs/bodyLastMs describe the HTTP body itself.
+  const downloadStart = performance.now();
+  let extractMs = 0;
+  let downloaded = stream.first.byteLength;
+  const firstBytes = stream.first.byteLength;
+  if (firstBytes > 0) {
+    const t = performance.now();
+    await extractor.write(stream.first);
+    extractMs += performance.now() - t;
+    releaseChunk(stream.first);
+  }
+  for await (const chunk of stream.rest) {
+    downloaded += chunk.byteLength;
+    const t = performance.now();
+    await extractor.write(chunk);
+    extractMs += performance.now() - t;
+    releaseChunk(chunk);
+  }
+  if (
+    stream.contentLength !== undefined &&
+    downloaded !== stream.contentLength
+  ) {
+    throw new Error(
+      `Incomplete download. Expected ${stream.contentLength} bytes, got ${downloaded}`,
+    );
+  }
+  const downloadMs = performance.now() - downloadStart;
+  metrics.addBytes("decompressed", downloaded);
+  return { downloadMs, extractMs };
 }
 
 async function feedCompressed(
-    stream: DownloadStream,
-    format: ArchiveFormat,
-    extractor: TarExtractor,
-    signal?: AbortSignal,
-    pipelinedZstd = false
+  stream: DownloadStream,
+  format: ArchiveFormat,
+  extractor: TarExtractor,
+  signal?: AbortSignal,
+  pipelinedZstd = false,
 ): Promise<{ downloadMs: number; extractMs: number; decompressMs: number }> {
-    const decompressor = createDecompressor(format, pipelinedZstd);
-    if (!decompressor) {
-        const plain = await feedPlain(stream, extractor);
-        return { ...plain, decompressMs: 0 };
-    }
-    // Compatibility metric: wall time of the whole feed pipeline after
-    // openDownload (body wait + decompression + extraction, including
-    // backpressure), not pure network time. bodyWaitMs/bodyLastMs describe the
-    // HTTP body itself.
-    const downloadStart = performance.now();
-    let decompressMs = 0;
-    let extractMs = 0;
-    let decompressedBytes = 0;
-    let downloaded = stream.first.byteLength;
+  const decompressor = createDecompressor(format, pipelinedZstd);
+  if (!decompressor) {
+    const plain = await feedPlain(stream, extractor);
+    return { ...plain, decompressMs: 0 };
+  }
+  // Compatibility metric: wall time of the whole feed pipeline after
+  // openDownload (body wait + decompression + extraction, including
+  // backpressure), not pure network time. bodyWaitMs/bodyLastMs describe the
+  // HTTP body itself.
+  const downloadStart = performance.now();
+  let decompressMs = 0;
+  let extractMs = 0;
+  let decompressedBytes = 0;
+  let downloaded = stream.first.byteLength;
 
-    const consumer = (async () => {
-        for await (const chunk of decompressor) {
-            decompressedBytes += chunk.byteLength;
-            metrics.addBytes("decompressed", chunk.byteLength);
-            const t = performance.now();
-            await extractor.write(chunk as Uint8Array);
-            extractMs += performance.now() - t;
-        }
-    })();
-    consumer.catch(err => decompressor.destroy(err as Error));
-
-    try {
-        const first = stream.first;
-        if (first.byteLength > 0) {
-            const t = performance.now();
-            const release = (first as Releasable).release;
-            if (!(release ? decompressor.write(first, release) : decompressor.write(first))) {
-                await waitForDrain(decompressor);
-            }
-            decompressMs += performance.now() - t;
-        }
-        for await (const chunk of stream.rest) {
-            signal?.throwIfAborted();
-            downloaded += chunk.byteLength;
-            const t = performance.now();
-            const release = (chunk as Releasable).release;
-            if (!(release ? decompressor.write(chunk, release) : decompressor.write(chunk))) {
-                await waitForDrain(decompressor);
-            }
-            decompressMs += performance.now() - t;
-        }
-        decompressor.end();
-        await consumer;
-        if (stream.contentLength !== undefined && downloaded !== stream.contentLength) {
-            throw new Error(
-                `Incomplete download. Expected ${stream.contentLength} bytes, got ${downloaded}`
-            );
-        }
-    } catch (err) {
-        decompressor.destroy(err as Error);
-        await consumer.catch(() => undefined);
-        throw err;
+  const consumer = (async () => {
+    for await (const chunk of decompressor) {
+      decompressedBytes += chunk.byteLength;
+      metrics.addBytes("decompressed", chunk.byteLength);
+      const t = performance.now();
+      await extractor.write(chunk as Uint8Array);
+      extractMs += performance.now() - t;
     }
-    const downloadMs = performance.now() - downloadStart;
-    metrics.setMeta("decompressedBytes", decompressedBytes);
-    return { downloadMs, extractMs, decompressMs };
+  })();
+  consumer.catch((err) => decompressor.destroy(err as Error));
+
+  try {
+    const first = stream.first;
+    if (first.byteLength > 0) {
+      const t = performance.now();
+      const release = (first as Releasable).release;
+      if (
+        !(release
+          ? decompressor.write(first, release)
+          : decompressor.write(first))
+      ) {
+        await waitForDrain(decompressor);
+      }
+      decompressMs += performance.now() - t;
+    }
+    for await (const chunk of stream.rest) {
+      signal?.throwIfAborted();
+      downloaded += chunk.byteLength;
+      const t = performance.now();
+      const release = (chunk as Releasable).release;
+      if (
+        !(release
+          ? decompressor.write(chunk, release)
+          : decompressor.write(chunk))
+      ) {
+        await waitForDrain(decompressor);
+      }
+      decompressMs += performance.now() - t;
+    }
+    decompressor.end();
+    await consumer;
+    if (
+      stream.contentLength !== undefined &&
+      downloaded !== stream.contentLength
+    ) {
+      throw new Error(
+        `Incomplete download. Expected ${stream.contentLength} bytes, got ${downloaded}`,
+      );
+    }
+  } catch (err) {
+    decompressor.destroy(err as Error);
+    await consumer.catch(() => undefined);
+    throw err;
+  }
+  const downloadMs = performance.now() - downloadStart;
+  metrics.setMeta("decompressedBytes", decompressedBytes);
+  return { downloadMs, extractMs, decompressMs };
 }
 
 function logRestoreFailure(error: unknown): void {
-    const typed = error as { name?: string; message?: string; statusCode?: number };
-    if (
-        typed.name === "HttpError" &&
-        typeof typed.statusCode === "number" &&
-        typed.statusCode >= 500
-    ) {
-        core.error(`Failed to restore: ${typed.message}`);
-    } else {
-        core.warning(`Failed to restore: ${typed.message ?? String(error)}`);
-    }
+  const typed = error as {
+    name?: string;
+    message?: string;
+    statusCode?: number;
+  };
+  if (
+    typed.name === "HttpError" &&
+    typeof typed.statusCode === "number" &&
+    typed.statusCode >= 500
+  ) {
+    core.error(`Failed to restore: ${typed.message}`);
+  } else {
+    core.warning(`Failed to restore: ${typed.message ?? String(error)}`);
+  }
 }
-
 
 /**
  * Restore the first matching cache entry.
  */
 export async function restoreCache(
-    paths: string[],
-    primaryKey: string,
-    restoreKeys: string[] = [],
-    options: CacheOptions = {},
-    enableCrossOsArchive = false
+  paths: string[],
+  primaryKey: string,
+  restoreKeys: string[] = [],
+  options: CacheOptions = {},
+  enableCrossOsArchive = false,
 ): Promise<string | undefined> {
-    metrics.mark("restoreCacheStart");
-    checkPaths(paths);
-    const cacheMode = getCacheMode();
-    if (!isCacheReadable(cacheMode)) {
-        core.info(`Cache restore skipped: the effective cache-mode '${cacheMode}' does not permit reads.`);
-        core.debug(`Skipped restore for paths [${paths.join(", ")}] with primary key '${primaryKey}'.`);
-        return undefined;
+  metrics.mark("restoreCacheStart");
+  checkPaths(paths);
+  const cacheMode = getCacheMode();
+  if (!isCacheReadable(cacheMode)) {
+    core.info(
+      `Cache restore skipped: the effective cache-mode '${cacheMode}' does not permit reads.`,
+    );
+    core.debug(
+      `Skipped restore for paths [${paths.join(", ")}] with primary key '${primaryKey}'.`,
+    );
+    return undefined;
+  }
+  const keys = [primaryKey, ...restoreKeys];
+  if (keys.length > 10) {
+    throw new ValidationError(
+      "Key Validation Error: Keys are limited to a maximum of 10.",
+    );
+  }
+  for (const key of keys) {
+    checkKey(key);
+  }
+
+  const serviceVersion = getCacheServiceVersion();
+  core.debug(`Cache service version: ${serviceVersion}`);
+  const compressionMethod: CompressionMethod = detectCompressionMethod();
+  const client = serviceVersion === "v2" ? v2Client : v1Client;
+
+  let entry: RestoreResult | null;
+  metrics.mark("lookupStart");
+  metrics.start("restore.lookup");
+  try {
+    entry = await client.getCacheEntry(
+      primaryKey,
+      restoreKeys,
+      paths,
+      compressionMethod,
+      enableCrossOsArchive,
+    );
+  } catch (err) {
+    const message = (err as Error).message ?? "";
+    if (message.includes(CacheReadDeniedMessagePrefix)) {
+      logRestoreFailure(new CacheReadDeniedError(message));
+      return undefined;
     }
-    const keys = [primaryKey, ...restoreKeys];
-    if (keys.length > 10) {
-        throw new ValidationError("Key Validation Error: Keys are limited to a maximum of 10.");
+    logRestoreFailure(err);
+    return undefined;
+  } finally {
+    metrics.end("restore.lookup");
+    metrics.mark("lookupEnd");
+  }
+
+  if (!entry) {
+    core.debug(`Cache not found for version of keys: ${keys.join(", ")}`);
+    return undefined;
+  }
+  try {
+    metrics.setMeta("downloadHost", new URL(entry.archiveLocation).hostname);
+  } catch {
+    // Diagnostic host only; invalid URLs are reported by the download.
+  }
+
+  if (serviceVersion === "v2") {
+    if (entry.cacheKey !== primaryKey) {
+      core.info(`Cache hit for restore-key: ${entry.cacheKey}`);
+    } else {
+      core.info(`Cache hit for: ${entry.cacheKey}`);
     }
-    for (const key of keys) {
-        checkKey(key);
+  }
+
+  if (options.lookupOnly) {
+    core.info("Lookup only - skipping download");
+    return entry.cacheKey;
+  }
+
+  const workspace = workspacePath();
+  const allowedRoots = allowedRootsForPatterns(paths, workspace);
+  const noatimeRoots = noatimeRootsFromEnv(paths, workspace);
+  // startInodePrefetch applies the hosted-runner gate itself and honors an
+  // explicit FAST_CACHE_INODE_PREFETCH=0. Start it only for larger archives
+  // once the content length is known: the helper teardown can outlast a
+  // tiny restore by hundreds of milliseconds.
+  const InodePrefetchMinBytes = 16 * 1024 * 1024;
+  let prefetch: ReturnType<typeof startInodePrefetch>;
+  const extractor = new TarExtractor({
+    destination: workspace,
+    allowedRoots,
+    noatimeRoots,
+    onDirectoryCreated: (createdPath) => prefetch?.created(createdPath),
+    onFirstFileStart: () => metrics.markOnce("firstFileStart"),
+    onFirstFileOpen: () => metrics.markOnce("firstFileOpen"),
+    concurrency: parseInt(
+      process.env["FAST_CACHE_EXTRACT_CONCURRENCY"] ?? "64",
+      10,
+    ),
+    maxBufferedBytes: parseInt(
+      process.env["FAST_CACHE_MAX_BUFFERED_BYTES"] ?? String(128 * 1024 * 1024),
+      10,
+    ),
+    onWarning: (message) => core.debug(message),
+  });
+
+  let stream: DownloadStream | undefined;
+  try {
+    const connectStart = performance.now();
+    metrics.mark("connectStart");
+    metrics.start("restore.connect");
+    const idleTimeoutMs = parseInt(
+      process.env["FAST_CACHE_SOCKET_TIMEOUT_MS"] ?? "30000",
+      10,
+    );
+    const concurrency = downloadConcurrency();
+    // Decide once, before any request: signed URLs can use non-Azure hosts.
+    const parallel = concurrency > 1 && isAzureBlobUrl(entry.archiveLocation);
+    stream = parallel
+      ? await openRanges(entry.archiveLocation, { concurrency, idleTimeoutMs })
+      : await openDownload(entry.archiveLocation, { idleTimeoutMs });
+    metrics.end("restore.connect");
+    metrics.mark("connectEnd");
+    const connectMs = performance.now() - connectStart;
+    metrics.setMeta(
+      "downloadMode",
+      stream.concurrency !== undefined ? "ranges" : "single",
+    );
+    metrics.setMeta("downloadConcurrency", stream.concurrency ?? 1);
+    const body = metrics.metricsEnabled()
+      ? instrumentBody(stream.rest, connectStart)
+      : undefined;
+    const download = body ? { ...stream, rest: body.rest } : stream;
+    metrics.setMeta("downloadBytes", stream.contentLength ?? 0);
+    if (stream.contentLength !== undefined) {
+      core.info(
+        `Cache Size: ~${Math.round(stream.contentLength / (1024 * 1024))} MB (${stream.contentLength} B)`,
+      );
+    }
+    if (stream.first.byteLength === 0) {
+      throw new Error("Downloaded cache archive is empty");
+    }
+    const prefetchSetting = process.env["FAST_CACHE_INODE_PREFETCH"];
+    if (
+      prefetchSetting === "1" ||
+      stream.contentLength === undefined ||
+      stream.contentLength >= InodePrefetchMinBytes
+    ) {
+      prefetch = startInodePrefetch(noatimeRootsForPaths(paths, workspace));
+    }
+    const format = detectArchiveFormat(stream.first);
+    const framed = isFramedArchiveMagic(stream.first);
+    const ownArchive = isOwnArchiveMagic(stream.first);
+    const payload =
+      ownArchive && !framed ? stripSingleStreamMarker(download) : download;
+    if (ownArchive && process.env["FAST_CACHE_FAST_TAR"] !== "0") {
+      extractor.setFastTar(true);
+    }
+    // The HTTP content length is free; no extra filesystem stats.
+    extractor.setArchiveBytes(stream.contentLength);
+    // Node needs frame-aware decoding because its zstd decoder stops after
+    // the first frame. Bun can decode the concatenated stream, which is
+    // faster on macOS too in the measured samples.
+    const frameStream = framed && typeof Bun === "undefined";
+    const pipelinedZstd =
+      !frameStream &&
+      shouldPipelineZstd({
+        bun: typeof Bun !== "undefined",
+        platform: process.platform,
+        arch: process.arch,
+        concurrency: stream.concurrency,
+        contentLength: stream.contentLength,
+        format,
+        framed,
+        connectMs,
+      });
+    metrics.setMeta("pipelinedZstd", pipelinedZstd);
+    if (frameStream) {
+      metrics.mark("extractStart");
+      metrics.start("restore.extract");
+      await feedFramedStream(download.first, download.rest, extractor);
+      const stats = await extractor.finish();
+      if (body) reportBodyTiming(body.timing);
+      metrics.end("restore.extract", { meta: { format, framed: true } });
+      metrics.setMeta("entries", stats.entries);
+      metrics.setMeta("files", stats.files);
+      metrics.setMeta("directories", stats.directories);
+      metrics.setMeta("symlinks", stats.symlinks);
+      metrics.setMeta("hardlinks", stats.hardlinks);
+      metrics.setMeta("peakExtractBuffer", stats.maxBufferedBytes);
+      metrics.setMeta("inlineNativeFiles", stats.inlineNativeFiles);
+      metrics.setMeta("noatimeRoots", stats.noatimeRoots);
+      core.info("Cache restored successfully");
+      return entry.cacheKey;
     }
 
-    const serviceVersion = getCacheServiceVersion();
-    core.debug(`Cache service version: ${serviceVersion}`);
-    const compressionMethod: CompressionMethod = detectCompressionMethod();
-    const client = serviceVersion === "v2" ? v2Client : v1Client;
-
-    let entry: RestoreResult | null;
-    metrics.mark("lookupStart");
-    metrics.start("restore.lookup");
-    try {
-        entry = await client.getCacheEntry(
-            primaryKey,
-            restoreKeys,
-            paths,
-            compressionMethod,
-            enableCrossOsArchive
-        );
-    } catch (err) {
-        const message = (err as Error).message ?? "";
-        if (message.includes(CacheReadDeniedMessagePrefix)) {
-            logRestoreFailure(new CacheReadDeniedError(message));
-            return undefined;
-        }
-        logRestoreFailure(err);
-        return undefined;
-    } finally {
-        metrics.end("restore.lookup");
-        metrics.mark("lookupEnd");
-    }
-
-    if (!entry) {
-        core.debug(`Cache not found for version of keys: ${keys.join(", ")}`);
-        return undefined;
-    }
-    try {
-        metrics.setMeta("downloadHost", new URL(entry.archiveLocation).hostname);
-    } catch {
-        // Diagnostic host only; invalid URLs are reported by the download.
-    }
-
-    if (serviceVersion === "v2") {
-        if (entry.cacheKey !== primaryKey) {
-            core.info(`Cache hit for restore-key: ${entry.cacheKey}`);
-        } else {
-            core.info(`Cache hit for: ${entry.cacheKey}`);
-        }
-    }
-
-    if (options.lookupOnly) {
-        core.info("Lookup only - skipping download");
-        return entry.cacheKey;
-    }
-
-    const workspace = workspacePath();
-    const allowedRoots = allowedRootsForPatterns(paths, workspace);
-    const noatimeRoots = noatimeRootsFromEnv(paths, workspace);
-    // startInodePrefetch applies the hosted-runner gate itself and honors an
-    // explicit FAST_CACHE_INODE_PREFETCH=0. Start it only for larger archives
-    // once the content length is known: the helper teardown can outlast a
-    // tiny restore by hundreds of milliseconds.
-    const InodePrefetchMinBytes = 16 * 1024 * 1024;
-    let prefetch: ReturnType<typeof startInodePrefetch>;
-    const extractor = new TarExtractor({
-        destination: workspace,
-        allowedRoots,
-        noatimeRoots,
-        onDirectoryCreated: createdPath => prefetch?.created(createdPath),
-        onFirstFileStart: () => metrics.markOnce("firstFileStart"),
-        onFirstFileOpen: () => metrics.markOnce("firstFileOpen"),
-        concurrency: parseInt(process.env["FAST_CACHE_EXTRACT_CONCURRENCY"] ?? "64", 10),
-        maxBufferedBytes: parseInt(process.env["FAST_CACHE_MAX_BUFFERED_BYTES"] ?? String(128 * 1024 * 1024), 10),
-        onWarning: message => core.debug(message)
+    metrics.mark("extractStart");
+    metrics.start("restore.extract");
+    const result = await feedCompressed(
+      payload,
+      format,
+      extractor,
+      undefined,
+      pipelinedZstd,
+    );
+    const stats = await extractor.finish();
+    if (body) reportBodyTiming(body.timing);
+    metrics.end("restore.extract", {
+      meta: {
+        format,
+        downloadMs: result.downloadMs,
+        decompressMs: result.decompressMs,
+        extractorMs: result.extractMs,
+      },
     });
-
-    let stream: DownloadStream | undefined;
-    try {
-        const connectStart = performance.now();
-        metrics.mark("connectStart");
-        metrics.start("restore.connect");
-        const idleTimeoutMs = parseInt(process.env["FAST_CACHE_SOCKET_TIMEOUT_MS"] ?? "30000", 10);
-        const concurrency = downloadConcurrency();
-        // Decide once, before any request: signed URLs can use non-Azure hosts.
-        const parallel = concurrency > 1 && isAzureBlobUrl(entry.archiveLocation);
-        stream = parallel
-            ? await openRanges(entry.archiveLocation, { concurrency, idleTimeoutMs })
-            : await openDownload(entry.archiveLocation, { idleTimeoutMs });
-        metrics.end("restore.connect");
-        metrics.mark("connectEnd");
-        const connectMs = performance.now() - connectStart;
-        metrics.setMeta("downloadMode", stream.concurrency !== undefined ? "ranges" : "single");
-        metrics.setMeta("downloadConcurrency", stream.concurrency ?? 1);
-        const body = metrics.metricsEnabled() ? instrumentBody(stream.rest, connectStart) : undefined;
-        const download = body ? { ...stream, rest: body.rest } : stream;
-        metrics.setMeta("downloadBytes", stream.contentLength ?? 0);
-        if (stream.contentLength !== undefined) {
-            core.info(`Cache Size: ~${Math.round(stream.contentLength / (1024 * 1024))} MB (${stream.contentLength} B)`);
-        }
-        if (stream.first.byteLength === 0) {
-            throw new Error("Downloaded cache archive is empty");
-        }
-        const prefetchSetting = process.env["FAST_CACHE_INODE_PREFETCH"];
-        if (
-            prefetchSetting === "1" ||
-            stream.contentLength === undefined ||
-            stream.contentLength >= InodePrefetchMinBytes
-        ) {
-            prefetch = startInodePrefetch(noatimeRootsForPaths(paths, workspace));
-        }
-        const format = detectArchiveFormat(stream.first);
-        const framed = isFramedArchiveMagic(stream.first);
-        const ownArchive = isOwnArchiveMagic(stream.first);
-        const payload =
-            ownArchive && !framed ? stripSingleStreamMarker(download) : download;
-        if (ownArchive && process.env["FAST_CACHE_FAST_TAR"] !== "0") {
-            extractor.setFastTar(true);
-        }
-        // The HTTP content length is free; no extra filesystem stats.
-        extractor.setArchiveBytes(stream.contentLength);
-        // Node needs frame-aware decoding because its zstd decoder stops after
-        // the first frame. Bun can decode the concatenated stream, which is
-        // faster on macOS too in the measured samples.
-        const frameStream = framed && typeof Bun === "undefined";
-        const pipelinedZstd =
-            !frameStream &&
-            shouldPipelineZstd({
-                bun: typeof Bun !== "undefined",
-                platform: process.platform,
-                arch: process.arch,
-                concurrency: stream.concurrency,
-                contentLength: stream.contentLength,
-                format,
-                framed,
-                connectMs
-            });
-        metrics.setMeta("pipelinedZstd", pipelinedZstd);
-        if (frameStream) {
-            metrics.mark("extractStart");
-            metrics.start("restore.extract");
-            await feedFramedStream(download.first, download.rest, extractor);
-            const stats = await extractor.finish();
-            if (body) reportBodyTiming(body.timing);
-            metrics.end("restore.extract", { meta: { format, framed: true } });
-            metrics.setMeta("entries", stats.entries);
-            metrics.setMeta("files", stats.files);
-            metrics.setMeta("directories", stats.directories);
-            metrics.setMeta("symlinks", stats.symlinks);
-            metrics.setMeta("hardlinks", stats.hardlinks);
-            metrics.setMeta("peakExtractBuffer", stats.maxBufferedBytes);
-            metrics.setMeta("inlineNativeFiles", stats.inlineNativeFiles);
-            metrics.setMeta("noatimeRoots", stats.noatimeRoots);
-            core.info("Cache restored successfully");
-            return entry.cacheKey;
-        }
-
-        metrics.mark("extractStart");
-        metrics.start("restore.extract");
-        const result = await feedCompressed(payload, format, extractor, undefined, pipelinedZstd);
-        const stats = await extractor.finish();
-        if (body) reportBodyTiming(body.timing);
-        metrics.end("restore.extract", {
-            meta: {
-                format,
-                downloadMs: result.downloadMs,
-                decompressMs: result.decompressMs,
-                extractorMs: result.extractMs
-            }
-        });
-        metrics.setMeta("entries", stats.entries);
-        metrics.setMeta("files", stats.files);
-        metrics.setMeta("directories", stats.directories);
-        metrics.setMeta("symlinks", stats.symlinks);
-        metrics.setMeta("hardlinks", stats.hardlinks);
-        metrics.setMeta("peakExtractBuffer", stats.maxBufferedBytes);
-        if (framed) metrics.setMeta("inlineNativeFiles", stats.inlineNativeFiles);
-        metrics.setMeta("noatimeRoots", stats.noatimeRoots);
-        metrics.setMeta("openFileHandles", extractor.openFileHandles);
-        if (extractor.openFileHandles > 0) {
-            core.warning(`${extractor.openFileHandles} file handle(s) were left open`);
-        }
-        core.info("Cache restored successfully");
-        return entry.cacheKey;
-    } catch (err) {
-        // Best effort: close any file handles opened before the failure.
-        await extractor.finish().catch(() => undefined);
-        logRestoreFailure(err);
-        return undefined;
-    } finally {
-        if (prefetch) {
-            const advised = await prefetch.stop().catch(() => 0);
-            metrics.setMeta("inodePrefetchBytes", advised);
-            if (!advised) core.debug("No inode table prefetch advice was issued");
-        }
+    metrics.setMeta("entries", stats.entries);
+    metrics.setMeta("files", stats.files);
+    metrics.setMeta("directories", stats.directories);
+    metrics.setMeta("symlinks", stats.symlinks);
+    metrics.setMeta("hardlinks", stats.hardlinks);
+    metrics.setMeta("peakExtractBuffer", stats.maxBufferedBytes);
+    if (framed) metrics.setMeta("inlineNativeFiles", stats.inlineNativeFiles);
+    metrics.setMeta("noatimeRoots", stats.noatimeRoots);
+    metrics.setMeta("openFileHandles", extractor.openFileHandles);
+    if (extractor.openFileHandles > 0) {
+      core.warning(
+        `${extractor.openFileHandles} file handle(s) were left open`,
+      );
     }
+    core.info("Cache restored successfully");
+    return entry.cacheKey;
+  } catch (err) {
+    // Best effort: close any file handles opened before the failure.
+    await extractor.finish().catch(() => undefined);
+    logRestoreFailure(err);
+    return undefined;
+  } finally {
+    if (prefetch) {
+      const advised = await prefetch.stop().catch(() => 0);
+      metrics.setMeta("inodePrefetchBytes", advised);
+      if (!advised) core.debug("No inode table prefetch advice was issued");
+    }
+  }
 }

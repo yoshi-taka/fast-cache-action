@@ -1,8 +1,7 @@
 // These wire values also participate in cache version hashing.
 export enum CompressionMethod {
-    Gzip = "gzip",
-    ZstdWithoutLong = "zstd-without-long",
-    Zstd = "zstd"
+  Gzip = "gzip",
+  ZstdWithoutLong = "zstd-without-long",
 }
 
 export const versionSalt = "1.0";

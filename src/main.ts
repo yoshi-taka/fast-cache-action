@@ -1,6 +1,11 @@
 import * as core from "./runtime/core";
 import * as metrics from "./metrics";
-import { restoreImpl, saveImpl, NullStateProvider, StateProvider } from "./runtime/lifecycle";
+import {
+  restoreImpl,
+  saveImpl,
+  NullStateProvider,
+  StateProvider,
+} from "./runtime/lifecycle";
 
 export type RunMode = "restore" | "save" | "restore-only" | "save-only";
 
@@ -10,34 +15,39 @@ export type RunMode = "restore" | "save" | "restore-only" | "save-only";
  * the caller can flush metrics first.
  */
 export async function runMain(mode: RunMode): Promise<number> {
-    metrics.begin();
-    try {
-        switch (mode) {
-            case "restore":
-                await restoreImpl(new StateProvider(), false);
-                break;
-            case "restore-only":
-                await restoreImpl(new NullStateProvider(), false);
-                break;
-            case "save":
-                await saveImpl(new StateProvider());
-                break;
-            case "save-only":
-                await saveImpl(new NullStateProvider());
-                break;
-            default:
-                core.setFailed(`Unknown cache action mode: ${mode}`);
-        }
-    } finally {
-        metrics.finish();
+  metrics.begin();
+  try {
+    switch (mode) {
+      case "restore":
+        await restoreImpl(new StateProvider(), false);
+        break;
+      case "restore-only":
+        await restoreImpl(new NullStateProvider(), false);
+        break;
+      case "save":
+        await saveImpl(new StateProvider());
+        break;
+      case "save-only":
+        await saveImpl(new NullStateProvider());
+        break;
+      default:
+        core.setFailed(`Unknown cache action mode: ${mode}`);
     }
-    return core.hasFailed() ? 1 : 0;
+  } finally {
+    metrics.finish();
+  }
+  return core.hasFailed() ? 1 : 0;
 }
 
 export function modeFromArgv(argv: string[] = process.argv): RunMode {
-    const value = argv[2] ?? process.env["FAST_CACHE_MODE"] ?? "restore";
-    if (value === "restore" || value === "save" || value === "restore-only" || value === "save-only") {
-        return value;
-    }
-    throw new Error(`Unknown cache action mode: ${value}`);
+  const value = argv[2] ?? process.env["FAST_CACHE_MODE"] ?? "restore";
+  if (
+    value === "restore" ||
+    value === "save" ||
+    value === "restore-only" ||
+    value === "save-only"
+  ) {
+    return value;
+  }
+  throw new Error(`Unknown cache action mode: ${value}`);
 }

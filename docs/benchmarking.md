@@ -185,12 +185,12 @@ Cache savings grow in absolute terms with task duration, but noise does too.
 In the v0.3.0 36-condition final run, official-time buckets showed median
 paired reductions of:
 
-| Official time | Save delta / saved | Restore delta / saved |
-|---|---:|---:|
-| <1 s | -27.8% / 143 ms (n=2) | -21.6% / 169 ms (n=4) |
-| 1-3 s | -39.6% / 724 ms (n=15) | -28.2% / 620 ms (n=16) |
-| 3-5 s | -38.0% / 1217 ms (n=10) | -40.5% / 1385 ms (n=9) |
-| >=5 s | -57.4% / 5214 ms (n=9) | -38.6% / 3062 ms (n=7) |
+| Official time |      Save delta / saved |  Restore delta / saved |
+| ------------- | ----------------------: | ---------------------: |
+| <1 s          |   -27.8% / 143 ms (n=2) |  -21.6% / 169 ms (n=4) |
+| 1-3 s         |  -39.6% / 724 ms (n=15) | -28.2% / 620 ms (n=16) |
+| 3-5 s         | -38.0% / 1217 ms (n=10) | -40.5% / 1385 ms (n=9) |
+| >=5 s         |  -57.4% / 5214 ms (n=9) | -38.6% / 3062 ms (n=7) |
 
 The trend survives independent classification by cache input size quartiles
 (Save -27.8%/-41.5%/-42.9%/-46.8%; Restore -23.7%/-24.8%/-34.2%/-39.7%) and
@@ -204,15 +204,15 @@ A/A official-vs-official measurement across duration buckets (10 conditions x
 variance) gave:
 
 | Operation | Duration bucket | median duration | abs paired diff median / p90 | 95% single-pair band | median abs relative |
-|---|---:|---:|---:|---:|---:|
-| Save | <1s | 0.9 s | 100 / 245 ms | +/-325 ms | 11.6% |
-| Save | 1-3s | 2.0 s | 159 / 542 ms | +/-646 ms | 7.3% |
-| Save | 3-5s | 3.6 s | 241 / 673 ms | +/-753 ms | 6.6% |
-| Save | >=5s | 22.9 s | 2671 / 11911 ms | +/-12105 ms | 10.8% |
-| Restore | <1s | 0.9 s | 34 / 167 ms | +/-165 ms | 3.7% |
-| Restore | 1-3s | 1.4 s | 99 / 232 ms | +/-297 ms | 6.0% |
-| Restore | 3-5s | 3.7 s | 241 / 577 ms | +/-747 ms | 6.7% |
-| Restore | >=5s | 9.8 s | 1163 / 5502 ms | +/-5985 ms | 9.4% |
+| --------- | --------------: | --------------: | ---------------------------: | -------------------: | ------------------: |
+| Save      |             <1s |           0.9 s |                 100 / 245 ms |            +/-325 ms |               11.6% |
+| Save      |            1-3s |           2.0 s |                 159 / 542 ms |            +/-646 ms |                7.3% |
+| Save      |            3-5s |           3.6 s |                 241 / 673 ms |            +/-753 ms |                6.6% |
+| Save      |            >=5s |          22.9 s |              2671 / 11911 ms |          +/-12105 ms |               10.8% |
+| Restore   |             <1s |           0.9 s |                  34 / 167 ms |            +/-165 ms |                3.7% |
+| Restore   |            1-3s |           1.4 s |                  99 / 232 ms |            +/-297 ms |                6.0% |
+| Restore   |            3-5s |           3.7 s |                 241 / 577 ms |            +/-747 ms |                6.7% |
+| Restore   |            >=5s |           9.8 s |               1163 / 5502 ms |           +/-5985 ms |                9.4% |
 
 Noise is heteroskedastic and heavy-tailed: occasional cache-service shard
 outliers create multi-second differences even between identical official
@@ -295,18 +295,18 @@ entry point declared in `action.yml` for both implementations.
 
 At minimum record:
 
-| Field | Example / notes |
-|---|---|
-| Action refs and commits | `fast-cache-action@v0.3.0` (`<sha>`), `actions/cache@v6.1.0` (`<sha>`) |
-| Effective env | release default `{}`; explicitly list any overrides |
-| Runner image / CPU / memory / cloud | from `host.json`, CPU model, vCPU count; Linux may be Azure or AWS |
-| Cache host/shard | per key/round (`productionresultssaN...`) |
-| Input | tree path, file count, bytes, cache bytes compressed |
-| Cache conditions | v2 vs v1, fresh vs overwrite, cold vs warm, round count, VM count |
-| Order | ABBA/BAAB/rotated; Save and Restore orders |
-| Timing boundary | child process exit-to-exit; install/build split if measured |
-| Results | paired median / P95 / absolute ms saved / 95% CI / A/A band / win-loss (secondary) for Save, Restore, Restore+install/build, full cycle |
-| Validity | metadata/hardlink digest match, internal work counts, A/A noise band |
+| Field                               | Example / notes                                                                                                                         |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Action refs and commits             | `fast-cache-action@v0.3.0` (`<sha>`), `actions/cache@v6.1.0` (`<sha>`)                                                                  |
+| Effective env                       | release default `{}`; explicitly list any overrides                                                                                     |
+| Runner image / CPU / memory / cloud | from `host.json`, CPU model, vCPU count; Linux may be Azure or AWS                                                                      |
+| Cache host/shard                    | per key/round (`productionresultssaN...`)                                                                                               |
+| Input                               | tree path, file count, bytes, cache bytes compressed                                                                                    |
+| Cache conditions                    | v2 vs v1, fresh vs overwrite, cold vs warm, round count, VM count                                                                       |
+| Order                               | ABBA/BAAB/rotated; Save and Restore orders                                                                                              |
+| Timing boundary                     | child process exit-to-exit; install/build split if measured                                                                             |
+| Results                             | paired median / P95 / absolute ms saved / 95% CI / A/A band / win-loss (secondary) for Save, Restore, Restore+install/build, full cycle |
+| Validity                            | metadata/hardlink digest match, internal work counts, A/A noise band                                                                    |
 
 ## Evidence from this repository
 

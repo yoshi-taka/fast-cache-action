@@ -11,18 +11,18 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import {
-    closeSync,
-    constants as fsConstants,
-    existsSync,
-    futimesSync,
-    mkdirSync,
-    openSync,
-    readdirSync,
-    readSync,
-    rmSync,
-    statSync,
-    writeFileSync,
-    writeSync
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  futimesSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  writeSync,
 } from "node:fs";
 import * as path from "node:path";
 
@@ -34,11 +34,11 @@ const work = process.env.RUNNER_TEMP || process.env.TMPDIR || "/tmp";
 const root = path.join(work, "native-smallfile");
 const diagDir = path.join(work, "diag-results");
 const platform =
-    process.platform === "darwin"
-        ? "macos"
-        : process.platform === "win32"
-          ? "windows"
-          : process.platform;
+  process.platform === "darwin"
+    ? "macos"
+    : process.platform === "win32"
+      ? "windows"
+      : process.platform;
 mkdirSync(diagDir, { recursive: true });
 rmSync(root, { recursive: true, force: true });
 mkdirSync(root, { recursive: true });
@@ -51,182 +51,197 @@ const MODE = 0o644;
 const SHARDS = 4;
 
 interface JobSpec {
-    rel: string;
-    size: number;
-    mtime: number;
-    mode: number;
+  rel: string;
+  size: number;
+  mtime: number;
+  mode: number;
 }
 
 const specs: JobSpec[] = [];
 for (let d = 0; d < DIRS; d++) {
-    for (let i = 0; i < PER_DIR; i++) {
-        const size = (d * 997 + i * 131) % 3072;
-        specs.push({
-            rel: `d${String(d).padStart(3, "0")}/f${String(i).padStart(3, "0")}.bin`,
-            size,
-            mtime: MTIME,
-            mode: MODE
-        });
-    }
+  for (let i = 0; i < PER_DIR; i++) {
+    const size = (d * 997 + i * 131) % 3072;
+    specs.push({
+      rel: `d${String(d).padStart(3, "0")}/f${String(i).padStart(3, "0")}.bin`,
+      size,
+      mtime: MTIME,
+      mode: MODE,
+    });
+  }
 }
 
 function prepareTree(destination: string): void {
-    rmSync(destination, { recursive: true, force: true });
-    for (let d = 0; d < DIRS; d++) {
-        mkdirSync(path.join(destination, `d${String(d).padStart(3, "0")}`), { recursive: true });
-    }
+  rmSync(destination, { recursive: true, force: true });
+  for (let d = 0; d < DIRS; d++) {
+    mkdirSync(path.join(destination, `d${String(d).padStart(3, "0")}`), {
+      recursive: true,
+    });
+  }
 }
 
 function payloadFor(spec: JobSpec): Buffer {
-    return Buffer.alloc(spec.size, (spec.size + spec.rel.length) % 251);
+  return Buffer.alloc(spec.size, (spec.size + spec.rel.length) % 251);
 }
 
 function runJsSync(destination: string): number {
-    const flags =
-        fsConstants.O_WRONLY |
-        fsConstants.O_CREAT |
-        fsConstants.O_EXCL |
-        (fsConstants.O_NOFOLLOW ?? 0);
-    const started = performance.now();
-    for (const spec of specs) {
-        const target = path.join(destination, spec.rel);
-        const payload = payloadFor(spec);
-        const fd = openSync(target, flags, spec.mode);
-        try {
-            if (payload.length > 0) writeSync(fd, payload);
-            futimesSync(fd, spec.mtime, spec.mtime);
-        } finally {
-            closeSync(fd);
-        }
+  const flags =
+    fsConstants.O_WRONLY |
+    fsConstants.O_CREAT |
+    fsConstants.O_EXCL |
+    (fsConstants.O_NOFOLLOW ?? 0);
+  const started = performance.now();
+  for (const spec of specs) {
+    const target = path.join(destination, spec.rel);
+    const payload = payloadFor(spec);
+    const fd = openSync(target, flags, spec.mode);
+    try {
+      if (payload.length > 0) writeSync(fd, payload);
+      futimesSync(fd, spec.mtime, spec.mtime);
+    } finally {
+      closeSync(fd);
     }
-    return Math.round(performance.now() - started);
+  }
+  return Math.round(performance.now() - started);
 }
 
 function withNativeWriteEnv<T>(enabled: boolean, fn: () => T): T {
-    const previous = process.env["FAST_CACHE_NATIVE_WRITE"];
-    if (enabled) process.env["FAST_CACHE_NATIVE_WRITE"] = "1";
-    else delete process.env["FAST_CACHE_NATIVE_WRITE"];
-    try {
-        return fn();
-    } finally {
-        if (previous === undefined) delete process.env["FAST_CACHE_NATIVE_WRITE"];
-        else process.env["FAST_CACHE_NATIVE_WRITE"] = previous;
-    }
+  const previous = process.env["FAST_CACHE_NATIVE_WRITE"];
+  if (enabled) process.env["FAST_CACHE_NATIVE_WRITE"] = "1";
+  else delete process.env["FAST_CACHE_NATIVE_WRITE"];
+  try {
+    return fn();
+  } finally {
+    if (previous === undefined) delete process.env["FAST_CACHE_NATIVE_WRITE"];
+    else process.env["FAST_CACHE_NATIVE_WRITE"] = previous;
+  }
 }
 
 function makePool(native: boolean): WritePool {
-    return withNativeWriteEnv(native, () => new WritePool(4));
+  return withNativeWriteEnv(native, () => new WritePool(4));
 }
 
 function jobsFor(destination: string, slice: readonly JobSpec[]): WriteJob[] {
-    return slice.map(spec => ({
-        path: path.join(destination, spec.rel),
-        chunks: [payloadFor(spec)],
-        size: spec.size,
-        mode: spec.mode,
-        mtime: spec.mtime
-    }));
+  return slice.map((spec) => ({
+    path: path.join(destination, spec.rel),
+    chunks: [payloadFor(spec)],
+    size: spec.size,
+    mode: spec.mode,
+    mtime: spec.mtime,
+  }));
 }
 
 async function runPoolJobs(pool: WritePool, jobs: WriteJob[]): Promise<void> {
-    let remaining = jobs.length;
-    await new Promise<void>((resolve, reject) => {
-        for (const job of jobs) {
-            const pending = pool.enqueue(job, error => {
-                if (error) reject(error);
-                else if (--remaining === 0) resolve();
-            });
-            if (pending) pending.catch(reject);
-        }
-    });
+  let remaining = jobs.length;
+  await new Promise<void>((resolve, reject) => {
+    for (const job of jobs) {
+      const pending = pool.enqueue(job, (error) => {
+        if (error) reject(error);
+        else if (--remaining === 0) resolve();
+      });
+      if (pending) pending.catch(reject);
+    }
+  });
 }
 
-async function runWritePoolFresh(destination: string, native: boolean): Promise<number> {
-    const pool = makePool(native);
-    try {
-        const jobs = jobsFor(destination, specs);
-        const started = performance.now();
-        await runPoolJobs(pool, jobs);
-        return Math.round(performance.now() - started);
-    } finally {
-        await pool.close();
-    }
+async function runWritePoolFresh(
+  destination: string,
+  native: boolean,
+): Promise<number> {
+  const pool = makePool(native);
+  try {
+    const jobs = jobsFor(destination, specs);
+    const started = performance.now();
+    await runPoolJobs(pool, jobs);
+    return Math.round(performance.now() - started);
+  } finally {
+    await pool.close();
+  }
 }
 
 const warmPools = new Map<string, WritePool>();
 
 async function getWarmPool(label: string, native: boolean): Promise<WritePool> {
-    let pool = warmPools.get(label);
-    if (pool) return pool;
-    pool = makePool(native);
-    warmPools.set(label, pool);
-    // Wait for all four workers to load/compile with one tiny job.
-    const primeDir = path.join(root, `prime-${label}`);
-    mkdirSync(primeDir, { recursive: true });
-    await runPoolJobs(pool, [
-        {
-            path: path.join(primeDir, "prime.bin"),
-            chunks: [Buffer.from("x")],
-            size: 1,
-            mode: MODE,
-            mtime: MTIME
-        }
-    ]);
-    return pool;
+  let pool = warmPools.get(label);
+  if (pool) return pool;
+  pool = makePool(native);
+  warmPools.set(label, pool);
+  // Wait for all four workers to load/compile with one tiny job.
+  const primeDir = path.join(root, `prime-${label}`);
+  mkdirSync(primeDir, { recursive: true });
+  await runPoolJobs(pool, [
+    {
+      path: path.join(primeDir, "prime.bin"),
+      chunks: [Buffer.from("x")],
+      size: 1,
+      mode: MODE,
+      mtime: MTIME,
+    },
+  ]);
+  return pool;
 }
 
-async function runWritePoolWarm(destination: string, label: string, native: boolean): Promise<number> {
-    const pool = await getWarmPool(label, native);
-    const jobs = jobsFor(destination, specs);
-    const started = performance.now();
-    await runPoolJobs(pool, jobs);
-    return Math.round(performance.now() - started);
+async function runWritePoolWarm(
+  destination: string,
+  label: string,
+  native: boolean,
+): Promise<number> {
+  const pool = await getWarmPool(label, native);
+  const jobs = jobsFor(destination, specs);
+  const started = performance.now();
+  await runPoolJobs(pool, jobs);
+  return Math.round(performance.now() - started);
 }
 
 async function timePoolInit(native: boolean): Promise<number> {
-    const started = performance.now();
-    const pool = makePool(native);
-    try {
-        const primeDir = path.join(root, `init-${native ? "native" : "js"}-${Math.random().toString(36).slice(2)}`);
-        mkdirSync(primeDir, { recursive: true });
-        await runPoolJobs(pool, [
-            {
-                path: path.join(primeDir, "prime.bin"),
-                chunks: [Buffer.from("x")],
-                size: 1,
-                mode: MODE,
-                mtime: MTIME
-            }
-        ]);
-        return Math.round(performance.now() - started);
-    } finally {
-        await pool.close();
-    }
+  const started = performance.now();
+  const pool = makePool(native);
+  try {
+    const primeDir = path.join(
+      root,
+      `init-${native ? "native" : "js"}-${Math.random().toString(36).slice(2)}`,
+    );
+    mkdirSync(primeDir, { recursive: true });
+    await runPoolJobs(pool, [
+      {
+        path: path.join(primeDir, "prime.bin"),
+        chunks: [Buffer.from("x")],
+        size: 1,
+        mode: MODE,
+        mtime: MTIME,
+      },
+    ]);
+    return Math.round(performance.now() - started);
+  } finally {
+    await pool.close();
+  }
 }
 
-async function runTarExtractor(destination: string, tarFile: string): Promise<number> {
-    const extractor = new TarExtractor({
-        destination,
-        allowedRoots: [destination],
-        concurrency: 64,
-        maxBufferedBytes: 128 * 1024 * 1024,
-        fastTar: true
-    });
-    extractor.setArchiveBytes(statSync(tarFile).size);
-    const started = performance.now();
-    const fd = openSync(tarFile, "r");
-    const buffer = Buffer.allocUnsafe(512 * 1024);
-    try {
-        for (;;) {
-            const count = readSync(fd, buffer, 0, buffer.length, null);
-            if (count <= 0) break;
-            await extractor.write(buffer.subarray(0, count));
-        }
-    } finally {
-        closeSync(fd);
+async function runTarExtractor(
+  destination: string,
+  tarFile: string,
+): Promise<number> {
+  const extractor = new TarExtractor({
+    destination,
+    allowedRoots: [destination],
+    concurrency: 64,
+    maxBufferedBytes: 128 * 1024 * 1024,
+    fastTar: true,
+  });
+  extractor.setArchiveBytes(statSync(tarFile).size);
+  const started = performance.now();
+  const fd = openSync(tarFile, "r");
+  const buffer = Buffer.allocUnsafe(512 * 1024);
+  try {
+    for (;;) {
+      const count = readSync(fd, buffer, 0, buffer.length, null);
+      if (count <= 0) break;
+      await extractor.write(buffer.subarray(0, count));
     }
-    await extractor.finish();
-    return Math.round(performance.now() - started);
+  } finally {
+    closeSync(fd);
+  }
+  await extractor.finish();
+  return Math.round(performance.now() - started);
 }
 
 const C_SOURCE = String.raw`
@@ -414,253 +429,279 @@ int main(int argc, char **argv) {
 `;
 
 function compileC(): { binary?: string; compiler?: string; error?: string } {
-    const source = path.join(root, "writer.c");
-    writeFileSync(source, C_SOURCE);
-    const candidates =
-        process.platform === "win32"
-            ? [
-                  "clang",
-                  "gcc",
-                  "C:\\Program Files\\LLVM\\bin\\clang.exe",
-                  "C:\\msys64\\ucrt64\\bin\\gcc.exe",
-                  "C:\\msys64\\mingw64\\bin\\gcc.exe"
-              ]
-            : ["clang", "cc", "gcc"];
-    for (const compiler of candidates) {
-        const binary = path.join(root, `writer${process.platform === "win32" ? ".exe" : ""}`);
-        rmSync(binary, { force: true });
-        const result = spawnSync(compiler, ["-O2", "-o", binary, source], {
-            encoding: "utf8",
-            timeout: 120000
-        });
-        if (result.status === 0 && existsSync(binary)) {
-            return { binary, compiler };
-        }
+  const source = path.join(root, "writer.c");
+  writeFileSync(source, C_SOURCE);
+  const candidates =
+    process.platform === "win32"
+      ? [
+          "clang",
+          "gcc",
+          "C:\\Program Files\\LLVM\\bin\\clang.exe",
+          "C:\\msys64\\ucrt64\\bin\\gcc.exe",
+          "C:\\msys64\\mingw64\\bin\\gcc.exe",
+        ]
+      : ["clang", "cc", "gcc"];
+  for (const compiler of candidates) {
+    const binary = path.join(
+      root,
+      `writer${process.platform === "win32" ? ".exe" : ""}`,
+    );
+    rmSync(binary, { force: true });
+    const result = spawnSync(compiler, ["-O2", "-o", binary, source], {
+      encoding: "utf8",
+      timeout: 120000,
+    });
+    if (result.status === 0 && existsSync(binary)) {
+      return { binary, compiler };
     }
-    return { error: "no C compiler available" };
+  }
+  return { error: "no C compiler available" };
 }
 
-function runCProcess(binary: string, manifest: string, dest: string, mode: string): Promise<number> {
-    return new Promise((resolve, reject) => {
-        const child = spawn(binary, [manifest, dest, mode, String(MTIME)], {
-            stdio: ["ignore", "pipe", "pipe"]
-        });
-        let stdout = "";
-        let stderr = "";
-        child.stdout.on("data", chunk => (stdout += String(chunk)));
-        child.stderr.on("data", chunk => (stderr += String(chunk)));
-        child.on("error", reject);
-        child.on("close", code => {
-            if (code !== 0) {
-                reject(new Error(`C writer mode ${mode} failed (${code}): ${stderr.slice(-500)}`));
-                return;
-            }
-            const [, errors] = stdout.trim().split(/\s+/).map(Number);
-            if (errors !== 0) {
-                reject(new Error(`C writer mode ${mode} errors=${errors}`));
-                return;
-            }
-            resolve(0);
-        });
+function runCProcess(
+  binary: string,
+  manifest: string,
+  dest: string,
+  mode: string,
+): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, [manifest, dest, mode, String(MTIME)], {
+      stdio: ["ignore", "pipe", "pipe"],
     });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => (stdout += String(chunk)));
+    child.stderr.on("data", (chunk) => (stderr += String(chunk)));
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code !== 0) {
+        reject(
+          new Error(
+            `C writer mode ${mode} failed (${code}): ${stderr.slice(-500)}`,
+          ),
+        );
+        return;
+      }
+      const [, errors] = stdout.trim().split(/\s+/).map(Number);
+      if (errors !== 0) {
+        reject(new Error(`C writer mode ${mode} errors=${errors}`));
+        return;
+      }
+      resolve(0);
+    });
+  });
 }
 
 async function runC(
-    binary: string,
-    manifests: string[],
-    destination: string,
-    mode: string
+  binary: string,
+  manifests: string[],
+  destination: string,
+  mode: string,
 ): Promise<number> {
-    const started = performance.now();
-    await Promise.all(manifests.map(manifest => runCProcess(binary, manifest, destination, mode)));
-    return Math.round(performance.now() - started);
+  const started = performance.now();
+  await Promise.all(
+    manifests.map((manifest) =>
+      runCProcess(binary, manifest, destination, mode),
+    ),
+  );
+  return Math.round(performance.now() - started);
 }
 
 async function main(): Promise<void> {
-    const sourceRoot = path.join(root, "source");
-    prepareTree(sourceRoot);
-    for (const spec of specs) {
-        writeFileSync(path.join(sourceRoot, spec.rel), payloadFor(spec));
+  const sourceRoot = path.join(root, "source");
+  prepareTree(sourceRoot);
+  for (const spec of specs) {
+    writeFileSync(path.join(sourceRoot, spec.rel), payloadFor(spec));
+  }
+  // Build a raw tar with relative names for full TarExtractor comparison.
+  const tarFile = path.join(root, "small.tar");
+  const tarFd = openSync(tarFile, "w");
+  try {
+    for await (const chunk of createArchiveStream(
+      { workspace: root, roots: [sourceRoot] },
+      null,
+    )) {
+      writeSync(tarFd, chunk);
     }
-    // Build a raw tar with relative names for full TarExtractor comparison.
-    const tarFile = path.join(root, "small.tar");
-    const tarFd = openSync(tarFile, "w");
-    try {
-        for await (const chunk of createArchiveStream(
-            { workspace: root, roots: [sourceRoot] },
-            null
-        )) {
-            writeSync(tarFd, chunk);
-        }
-    } finally {
-        closeSync(tarFd);
-    }
-    const c = compileC();
-    const manifest = path.join(root, "manifest.txt");
-    const lineFor = (spec: JobSpec) => `${spec.rel} ${spec.size} ${spec.mtime} ${spec.mode}`;
-    writeFileSync(manifest, specs.map(lineFor).join("\n") + "\n");
-    const shardManifests: string[] = [];
-    const shardSize = Math.ceil(specs.length / SHARDS);
-    for (let shard = 0; shard < SHARDS; shard++) {
-        const shardFile = path.join(root, `manifest-${shard}.txt`);
-        writeFileSync(
-            shardFile,
-            specs
-                .slice(shard * shardSize, (shard + 1) * shardSize)
-                .map(lineFor)
-                .join("\n") + "\n"
-        );
-        shardManifests.push(shardFile);
-    }
+  } finally {
+    closeSync(tarFd);
+  }
+  const c = compileC();
+  const manifest = path.join(root, "manifest.txt");
+  const lineFor = (spec: JobSpec) =>
+    `${spec.rel} ${spec.size} ${spec.mtime} ${spec.mode}`;
+  writeFileSync(manifest, specs.map(lineFor).join("\n") + "\n");
+  const shardManifests: string[] = [];
+  const shardSize = Math.ceil(specs.length / SHARDS);
+  for (let shard = 0; shard < SHARDS; shard++) {
+    const shardFile = path.join(root, `manifest-${shard}.txt`);
+    writeFileSync(
+      shardFile,
+      specs
+        .slice(shard * shardSize, (shard + 1) * shardSize)
+        .map(lineFor)
+        .join("\n") + "\n",
+    );
+    shardManifests.push(shardFile);
+  }
 
-    const results: any[] = [];
-    const variants: Array<{
-        label: string;
-        group: string;
-        run: (round: number) => Promise<number> | number;
-    }> = [
-        {
-            label: "js-sync",
-            group: "js",
-            run: () => {
-                const dest = path.join(root, "dst-js-sync");
-                prepareTree(dest);
-                return runJsSync(dest);
-            }
+  const results: any[] = [];
+  const variants: Array<{
+    label: string;
+    group: string;
+    run: (round: number) => Promise<number> | number;
+  }> = [
+    {
+      label: "js-sync",
+      group: "js",
+      run: () => {
+        const dest = path.join(root, "dst-js-sync");
+        prepareTree(dest);
+        return runJsSync(dest);
+      },
+    },
+    {
+      label: "js-write-pool-fresh",
+      group: "js",
+      run: async () => {
+        const dest = path.join(root, "dst-write-pool");
+        prepareTree(dest);
+        return runWritePoolFresh(dest, false);
+      },
+    },
+    {
+      label: "js-write-pool-warm",
+      group: "js",
+      run: async () => {
+        const dest = path.join(root, "dst-write-pool-warm");
+        prepareTree(dest);
+        return runWritePoolWarm(dest, "js", false);
+      },
+    },
+    {
+      label: "tar-extractor",
+      group: "js",
+      run: async () => {
+        const dest = path.join(root, "dst-tar");
+        prepareTree(path.join(dest, "source"));
+        return runTarExtractor(dest, tarFile);
+      },
+    },
+  ];
+  if (c.binary) {
+    for (const mode of ["direct", "dirfd", "split-meta", "no-meta"]) {
+      variants.push({
+        label: `c-${mode}`,
+        group: "c",
+        run: async () => {
+          const dest = path.join(root, `dst-c-${mode}`);
+          prepareTree(dest);
+          return runC(c.binary!, [manifest], dest, mode);
         },
-        {
-            label: "js-write-pool-fresh",
-            group: "js",
-            run: async () => {
-                const dest = path.join(root, "dst-write-pool");
-                prepareTree(dest);
-                return runWritePoolFresh(dest, false);
-            }
+      });
+      variants.push({
+        label: `c-${mode}-par4`,
+        group: "c",
+        run: async () => {
+          const dest = path.join(root, `dst-c-${mode}-par4`);
+          prepareTree(dest);
+          return runC(c.binary!, shardManifests, dest, mode);
         },
-        {
-            label: "js-write-pool-warm",
-            group: "js",
-            run: async () => {
-                const dest = path.join(root, "dst-write-pool-warm");
-                prepareTree(dest);
-                return runWritePoolWarm(dest, "js", false);
-            }
-        },
-        {
-            label: "tar-extractor",
-            group: "js",
-            run: async () => {
-                const dest = path.join(root, "dst-tar");
-                prepareTree(path.join(dest, "source"));
-                return runTarExtractor(dest, tarFile);
-            }
-        }
-    ];
-    if (c.binary) {
-        for (const mode of ["direct", "dirfd", "split-meta", "no-meta"]) {
-            variants.push({
-                label: `c-${mode}`,
-                group: "c",
-                run: async () => {
-                    const dest = path.join(root, `dst-c-${mode}`);
-                    prepareTree(dest);
-                    return runC(c.binary!, [manifest], dest, mode);
-                }
-            });
-            variants.push({
-                label: `c-${mode}-par4`,
-                group: "c",
-                run: async () => {
-                    const dest = path.join(root, `dst-c-${mode}-par4`);
-                    prepareTree(dest);
-                    return runC(c.binary!, shardManifests, dest, mode);
-                }
-            });
-        }
+      });
     }
-    if (process.platform === "darwin") {
-        variants.push({
-            label: "write-pool-mac-native-fresh",
-            group: "native",
-            run: async () => {
-                const dest = path.join(root, "dst-write-pool-native");
-                prepareTree(dest);
-                return runWritePoolFresh(dest, true);
-            }
+  }
+  if (process.platform === "darwin") {
+    variants.push({
+      label: "write-pool-mac-native-fresh",
+      group: "native",
+      run: async () => {
+        const dest = path.join(root, "dst-write-pool-native");
+        prepareTree(dest);
+        return runWritePoolFresh(dest, true);
+      },
+    });
+    variants.push({
+      label: "write-pool-mac-native-warm",
+      group: "native",
+      run: async () => {
+        const dest = path.join(root, "dst-write-pool-native-warm");
+        prepareTree(dest);
+        return runWritePoolWarm(dest, "native", true);
+      },
+    });
+    variants.push({
+      label: "pool-init-js",
+      group: "init",
+      run: async () => timePoolInit(false),
+    });
+    variants.push({
+      label: "pool-init-mac-native",
+      group: "init",
+      run: async () => timePoolInit(true),
+    });
+  }
+  try {
+    for (let round = 1; round <= 2; round++) {
+      const ordered = round === 1 ? variants : [...variants].reverse();
+      for (const variant of ordered) {
+        const ms = await variant.run(round);
+        results.push({
+          variant: variant.label,
+          group: variant.group,
+          round,
+          ms,
         });
-        variants.push({
-            label: "write-pool-mac-native-warm",
-            group: "native",
-            run: async () => {
-                const dest = path.join(root, "dst-write-pool-native-warm");
-                prepareTree(dest);
-                return runWritePoolWarm(dest, "native", true);
-            }
-        });
-        variants.push({
-            label: "pool-init-js",
-            group: "init",
-            run: async () => timePoolInit(false)
-        });
-        variants.push({
-            label: "pool-init-mac-native",
-            group: "init",
-            run: async () => timePoolInit(true)
-        });
-    }
-    try {
-        for (let round = 1; round <= 2; round++) {
-            const ordered = round === 1 ? variants : [...variants].reverse();
-            for (const variant of ordered) {
-                const ms = await variant.run(round);
-                results.push({ variant: variant.label, group: variant.group, round, ms });
-                console.log(`native-smallfile ${variant.label} r${round}: ${ms}ms`);
-                // Keep disk bounded: remove destinations after each run.
-                for (const dir of readdirSync(root)) {
-                    if (dir.startsWith("dst-") || dir.startsWith("init-")) {
-                        rmSync(path.join(root, dir), { recursive: true, force: true });
-                    }
-                }
-            }
+        console.log(`native-smallfile ${variant.label} r${round}: ${ms}ms`);
+        // Keep disk bounded: remove destinations after each run.
+        for (const dir of readdirSync(root)) {
+          if (dir.startsWith("dst-") || dir.startsWith("init-")) {
+            rmSync(path.join(root, dir), { recursive: true, force: true });
+          }
         }
-    } finally {
-        for (const pool of warmPools.values()) await pool.close().catch(() => undefined);
+      }
     }
-    const out = {
+  } finally {
+    for (const pool of warmPools.values())
+      await pool.close().catch(() => undefined);
+  }
+  const out = {
+    schema: 1,
+    suite: "native-smallfile",
+    ecosystem: "synthetic",
+    platform,
+    runId: process.env.GITHUB_RUN_ID || "local",
+    runAttempt: process.env.GITHUB_RUN_ATTEMPT || "1",
+    tools: {
+      platform: process.platform,
+      arch: process.arch,
+      cCompiler: c.compiler ?? null,
+      cError: c.error ?? null,
+      bun: typeof Bun !== "undefined" ? Bun.version : null,
+    },
+    dataset: { files: COUNT, dirs: DIRS, mtime: MTIME, mode: MODE },
+    results,
+  };
+  writeFileSync(
+    path.join(diagDir, "result.json"),
+    JSON.stringify(out, null, 2) + "\n",
+  );
+  rmSync(root, { recursive: true, force: true });
+}
+await main().catch((error) => {
+  writeFileSync(
+    path.join(diagDir, "result.json"),
+    JSON.stringify(
+      {
         schema: 1,
         suite: "native-smallfile",
         ecosystem: "synthetic",
         platform,
-        runId: process.env.GITHUB_RUN_ID || "local",
-        runAttempt: process.env.GITHUB_RUN_ATTEMPT || "1",
-        tools: {
-            platform: process.platform,
-            arch: process.arch,
-            cCompiler: c.compiler ?? null,
-            cError: c.error ?? null,
-            bun: typeof Bun !== "undefined" ? Bun.version : null
-        },
-        dataset: { files: COUNT, dirs: DIRS, mtime: MTIME, mode: MODE },
-        results
-    };
-    writeFileSync(path.join(diagDir, "result.json"), JSON.stringify(out, null, 2) + "\n");
-    rmSync(root, { recursive: true, force: true });
-}
-await main().catch(error => {
-    writeFileSync(
-        path.join(diagDir, "result.json"),
-        JSON.stringify(
-            {
-                schema: 1,
-                suite: "native-smallfile",
-                ecosystem: "synthetic",
-                platform,
-                failure: String(error?.stack || error)
-            },
-            null,
-            2
-        ) + "\n"
-    );
-    console.error(error);
-    process.exitCode = 1;
+        failure: String(error?.stack || error),
+      },
+      null,
+      2,
+    ) + "\n",
+  );
+  console.error(error);
+  process.exitCode = 1;
 });

@@ -1,46 +1,46 @@
-name: 'Fast Cache'
-description: 'Cache dependencies and build outputs to shorten workflow runs'
-author: 'fast-cache-action contributors'
+name: "Fast Cache"
+description: "Cache dependencies and build outputs to shorten workflow runs"
+author: "fast-cache-action contributors"
 inputs:
   path:
-    description: 'Files, directories, or wildcard patterns to cache and restore'
+    description: "Files, directories, or wildcard patterns to cache and restore"
     required: true
   key:
-    description: 'Explicit key used to restore and save the cache entry'
+    description: "Explicit key used to restore and save the cache entry"
     required: true
   restore-keys:
-    description: 'Ordered multiline list of prefix keys to try when no entry matches `key`. A partial match sets `cache-hit` to false.'
+    description: "Ordered multiline list of prefix keys to try when no entry matches `key`. A partial match sets `cache-hit` to false."
     required: false
   upload-chunk-size:
-    description: 'Chunk size in bytes used to split large files during upload'
+    description: "Chunk size in bytes used to split large files during upload"
     required: false
   enableCrossOsArchive:
-    description: 'When true, allow an archive written on one operating system to be restored on another'
-    default: 'false'
+    description: "When true, allow an archive written on one operating system to be restored on another"
+    default: "false"
     required: false
   fail-on-cache-miss:
-    description: 'Fail the workflow when no cache entry is found'
-    default: 'false'
+    description: "Fail the workflow when no cache entry is found"
+    default: "false"
     required: false
   lookup-only:
-    description: 'Check whether an entry exists for the given key inputs without downloading it'
-    default: 'false'
+    description: "Check whether an entry exists for the given key inputs without downloading it"
+    default: "false"
     required: false
   save-always:
-    description: 'Deprecated compatibility input; the post step still runs only after a successful job'
-    default: 'false'
+    description: "Deprecated compatibility input; the post step still runs only after a successful job"
+    default: "false"
     required: false
     deprecationMessage: |
       save-always does not behave as intended and will be removed in a future release.
       Use a separate restore step followed by a save step instead.
 outputs:
   cache-hit:
-    description: 'Boolean string that reports whether the primary key matched exactly'
+    description: "Boolean string that reports whether the primary key matched exactly"
 runs:
-  using: 'node24'
-  main: 'dist/restore/index.js'
-  post: 'dist/save/index.js'
+  using: "node24"
+  main: "dist/restore/index.js"
+  post: "dist/save/index.js"
   post-if: "success()"
 branding:
-  icon: 'archive'
-  color: 'gray-dark'
+  icon: "archive"
+  color: "gray-dark"

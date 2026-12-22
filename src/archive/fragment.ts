@@ -7,72 +7,80 @@
  */
 import { createWriteStream, writeFileSync } from "node:fs";
 
-import { createSingleTarStream, type TarCreateOptions, type TarCreateStats } from "./writer";
+import {
+  createSingleTarStream,
+  type TarCreateOptions,
+  type TarCreateStats,
+} from "./writer";
 import { compressIterable } from "./compression";
 import { CompressionMethod } from "../constants";
 
 export async function writeFragment(
-    output: string,
-    workspace: string,
-    roots: string[]
+  output: string,
+  workspace: string,
+  roots: string[],
 ): Promise<void> {
-    const started = performance.now();
-    const cpuStart = process.cpuUsage();
-    const stream = createWriteStream(output, { highWaterMark: 1024 * 1024 });
-    const sidecar = process.env["FAST_CACHE_DEFERRED_HARDLINKS"];
-    const linkedPaths: string[] = [];
-    let stats: TarCreateStats | undefined;
-    const options: TarCreateOptions = {
-        workspace,
-        roots,
-        disjointRoots: true,
-        deferLinkedPath: sidecar ? file => linkedPaths.push(file) : undefined,
-        emitEnd: false,
-        onStats: value => { stats = value; }
-    };
-    const compression = process.env["FAST_CACHE_FRAGMENT_COMPRESSION"];
-    const source = createSingleTarStream(options);
-    const outputChunks =
-        compression === "zstd" || compression === "gzip"
-            ? compressIterable(
-                  source,
-                  compression === "gzip" ? CompressionMethod.Gzip : CompressionMethod.ZstdWithoutLong
-              )
-            : source;
-    try {
-        for await (const chunk of outputChunks) {
-            // Every source yields an exclusive chunk here; the file stream can
-            // retain it until its write completes.
-            if (!stream.write(chunk)) {
-                await new Promise<void>((resolve, reject) => {
-                    stream.once("drain", resolve);
-                    stream.once("error", reject);
-                });
-            }
-        }
-    } finally {
-        await new Promise<void>((resolve, reject) =>
-            stream.end(error => (error ? reject(error) : resolve()))
-        );
+  const started = performance.now();
+  const cpuStart = process.cpuUsage();
+  const stream = createWriteStream(output, { highWaterMark: 1024 * 1024 });
+  const sidecar = process.env["FAST_CACHE_DEFERRED_HARDLINKS"];
+  const linkedPaths: string[] = [];
+  let stats: TarCreateStats | undefined;
+  const options: TarCreateOptions = {
+    workspace,
+    roots,
+    disjointRoots: true,
+    deferLinkedPath: sidecar ? (file) => linkedPaths.push(file) : undefined,
+    emitEnd: false,
+    onStats: (value) => {
+      stats = value;
+    },
+  };
+  const compression = process.env["FAST_CACHE_FRAGMENT_COMPRESSION"];
+  const source = createSingleTarStream(options);
+  const outputChunks =
+    compression === "zstd" || compression === "gzip"
+      ? compressIterable(
+          source,
+          compression === "gzip"
+            ? CompressionMethod.Gzip
+            : CompressionMethod.ZstdWithoutLong,
+        )
+      : source;
+  try {
+    for await (const chunk of outputChunks) {
+      // Every source yields an exclusive chunk here; the file stream can
+      // retain it until its write completes.
+      if (!stream.write(chunk)) {
+        await new Promise<void>((resolve, reject) => {
+          stream.once("drain", resolve);
+          stream.once("error", reject);
+        });
+      }
     }
-    if (sidecar) {
-        const cpu = process.cpuUsage(cpuStart);
-        writeFileSync(
-            sidecar,
-            JSON.stringify({
-                linkedPaths,
-                cpuUserMs: cpu.user / 1000,
-                cpuSystemMs: cpu.system / 1000,
-                wallMs: performance.now() - started,
-                stats: stats ?? {
-                    entries: 0,
-                    files: 0,
-                    directories: 0,
-                    symlinks: 0,
-                    hardlinks: 0,
-                    uncompressedBytes: 0
-                }
-            })
-        );
-    }
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      stream.end((error) => (error ? reject(error) : resolve())),
+    );
+  }
+  if (sidecar) {
+    const cpu = process.cpuUsage(cpuStart);
+    writeFileSync(
+      sidecar,
+      JSON.stringify({
+        linkedPaths,
+        cpuUserMs: cpu.user / 1000,
+        cpuSystemMs: cpu.system / 1000,
+        wallMs: performance.now() - started,
+        stats: stats ?? {
+          entries: 0,
+          files: 0,
+          directories: 0,
+          symlinks: 0,
+          hardlinks: 0,
+          uncompressedBytes: 0,
+        },
+      }),
+    );
+  }
 }

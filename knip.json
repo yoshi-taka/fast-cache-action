@@ -1,0 +1,19 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "src/cli.ts",
+    "src/cli-save.ts",
+    "src/cli-restore.ts",
+    "scripts/**/*.ts",
+    "bench/**/*.ts",
+    "bench/**/*.cjs"
+  ],
+  "project": [
+    "src/**/*.ts",
+    "scripts/**/*.ts",
+    "bench/**/*.ts",
+    "bench/**/*.cjs",
+    "test/**/*.ts"
+  ],
+  "ignoreBinaries": ["go", "vm_stat"]
+}

@@ -33,11 +33,11 @@ the new 1 MiB default at the normal compression levels. These are medians
 of six alternating saves per variant after warm-up. Peak RSS is sampled
 across the action process and its children.
 
-| Input | Peak RSS, auto → 1 MiB | Save time, auto → 1 MiB | Archive size change |
-| --- | ---: | ---: | ---: |
-| 32,768-file fixture | 273 → 189 MiB | 659 → 660 ms | +0.01% |
-| Same fixture, 120 ms added to upload responses | 360 → 283 MiB | 1,068 → 1,054 ms | +0.01% |
-| Prometheus and etcd modules in a fresh Go module cache | 137 → 119 MiB | 162 → 158 ms | +1.90% |
+| Input                                                  | Peak RSS, auto → 1 MiB | Save time, auto → 1 MiB | Archive size change |
+| ------------------------------------------------------ | ---------------------: | ----------------------: | ------------------: |
+| 32,768-file fixture                                    |          273 → 189 MiB |            659 → 660 ms |              +0.01% |
+| Same fixture, 120 ms added to upload responses         |          360 → 283 MiB |        1,068 → 1,054 ms |              +0.01% |
+| Prometheus and etcd modules in a fresh Go module cache |          137 → 119 MiB |            162 → 158 ms |              +1.90% |
 
 The compressed backlog between the compressor and the sink is capped at
 8 MiB (it was 64 MiB). On a 165 MiB mixed tree with four fragment workers,
@@ -91,14 +91,14 @@ Go module caches. The arm runner cannot use the native walker (x64 only), so
 it is the JS baseline. Fallback is the share of walked entries that still go
 through the JS encoder (PAX long names, hardlinks).
 
-| repo | cache MiB | save fast / upstream ms | restore fast / upstream ms | JS fallback |
-|---|---:|---:|---:|---:|
-| etcd (x64) | 2,203 | 12,945 / 7,436 | 5,491 / 9,512 | 47.7% |
-| cobra | 3 | 659 / 772 | 619 / 713 | 16.3% |
-| grpc-go | 199 | 2,374 / 3,189 | 2,021 / 2,632 | 44.4% |
-| terraform | 2,406 | 11,023 / 10,777 | 6,363 / 9,310 | 88.2% |
-| prometheus | 2,827 | 7,472 / 8,619 | 5,331 / 10,689 | 65.0% |
-| etcd (arm64, JS) | 2,203 | 6,001 / 6,831 | 5,460 / 8,626 | – |
+| repo             | cache MiB | save fast / upstream ms | restore fast / upstream ms | JS fallback |
+| ---------------- | --------: | ----------------------: | -------------------------: | ----------: |
+| etcd (x64)       |     2,203 |          12,945 / 7,436 |              5,491 / 9,512 |       47.7% |
+| cobra            |         3 |               659 / 772 |                  619 / 713 |       16.3% |
+| grpc-go          |       199 |           2,374 / 3,189 |              2,021 / 2,632 |       44.4% |
+| terraform        |     2,406 |         11,023 / 10,777 |              6,363 / 9,310 |       88.2% |
+| prometheus       |     2,827 |           7,472 / 8,619 |             5,331 / 10,689 |       65.0% |
+| etcd (arm64, JS) |     2,203 |           6,001 / 6,831 |              5,460 / 8,626 |           – |
 
 Save won four, tied one and lost one; restore won all six. The save result
 tracks the native share: terraform, with 88% fallback, only ties, while the
@@ -113,13 +113,13 @@ and the writer reports count, bytes and wall time per reason. Encoding PAX
 path/linkpath records in C removed the remaining x64 fallbacks on Go module
 caches:
 
-| repo | fallback before | after | PAX headers |
-|---|---:|---:|---:|
-| etcd (x64) | 47.7% | 0% | 42,375 |
-| cobra | 16.3% | 0% | 50 |
-| grpc-go | 44.4% | 0% | 5,168 |
-| terraform | 88.2% | 0% | 213,862 |
-| prometheus | 65.0% | 0% | 100,714 |
+| repo       | fallback before | after | PAX headers |
+| ---------- | --------------: | ----: | ----------: |
+| etcd (x64) |           47.7% |    0% |      42,375 |
+| cobra      |           16.3% |    0% |          50 |
+| grpc-go    |           44.4% |    0% |       5,168 |
+| terraform  |           88.2% |    0% |     213,862 |
+| prometheus |           65.0% |    0% |     100,714 |
 
 [Run 50319751363](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50319751363)
 repeated the real-service inventory with PAX: save won on all six repositories
@@ -142,14 +142,14 @@ runs, tree RSS from `bench/rss-tree.ts`. In-flight is the logical
 `block x concurrency`; the sink also holds the block being assembled.
 
 | block x concurrency | in-flight | wall ms | upload ms | producer wait ms | tree RSS MiB |
-|---|---:|---:|---:|---:|---:|
-| 32 x 6 (current) | 192 MiB | 12,471 | 12,455 | 11,774 | 723 |
-| 16 x 4 | 64 MiB | 11,283 | 11,278 | 10,588 | 517 |
-| 8 x 8 | 64 MiB | 10,571 | 10,565 | 9,860 | 441 |
-| 8 x 4 | 32 MiB | 10,428 | 10,423 | 9,759 | 405 |
-| 4 x 8 | 32 MiB | 4,312 | 4,306 | 3,643 | 366 |
-| 4 x 4 | 16 MiB | 4,281 | 4,276 | 3,585 | 344 |
-| 2 x 8 | 16 MiB | 4,263 | 4,257 | 3,571 | 337 |
+| ------------------- | --------: | ------: | --------: | ---------------: | -----------: |
+| 32 x 6 (current)    |   192 MiB |  12,471 |    12,455 |           11,774 |          723 |
+| 16 x 4              |    64 MiB |  11,283 |    11,278 |           10,588 |          517 |
+| 8 x 8               |    64 MiB |  10,571 |    10,565 |            9,860 |          441 |
+| 8 x 4               |    32 MiB |  10,428 |    10,423 |            9,759 |          405 |
+| 4 x 8               |    32 MiB |   4,312 |     4,306 |            3,643 |          366 |
+| 4 x 4               |    16 MiB |   4,281 |     4,276 |            3,585 |          344 |
+| 2 x 8               |    16 MiB |   4,263 |     4,257 |            3,571 |          337 |
 
 The local server buffers each whole request body, so this ranks the
 configurations on one host rather than predicting Azure Blob throughput. The
@@ -191,10 +191,10 @@ Direct `AzureBlockSink` measurement on one host: 256 MiB of fresh 64 KiB
 chunks uploaded as 4 MiB blocks x 8 in flight to a local Node HTTP server that
 discards the body. Five alternating rounds, medians:
 
-| sink | wall ms | user+sys ms | max RSS MiB |
-|---|---:|---:|---:|
-| copy into block + Uint8Array body | 92 | 132 | 214 |
-| owned parts + ReadableStream body | 60 | 100 | 173 |
+| sink                              | wall ms | user+sys ms | max RSS MiB |
+| --------------------------------- | ------: | ----------: | ----------: |
+| copy into block + Uint8Array body |      92 |         132 |         214 |
+| owned parts + ReadableStream body |      60 |         100 |         173 |
 
 The wall reduction is localhost-specific, but it isolates the two removed
 copies (producer to block buffer, and block buffer to fetch body); the peer
@@ -213,12 +213,12 @@ Real-service comparison against old PAX-D1 (`cfe15b0`) used
 (2 rounds), with `go mod verify` after every restore (all 36 checks passed).
 The 4-round means:
 
-| repo | old save ms | new save ms | old save RSS MiB | new save RSS MiB |
-|---|---:|---:|---:|---:|
-| etcd | 7683 | 6740 | 361.1 | 301.6 |
-| terraform | 5231 | 5413 | 377.3 | 325.3 |
-| prometheus | 5804 | 5879 | 389.4 | 327.4 |
-| all repos | 6239 | 6011 | 375.9 | 318.1 |
+| repo       | old save ms | new save ms | old save RSS MiB | new save RSS MiB |
+| ---------- | ----------: | ----------: | ---------------: | ---------------: |
+| etcd       |        7683 |        6740 |            361.1 |            301.6 |
+| terraform  |        5231 |        5413 |            377.3 |            325.3 |
+| prometheus |        5804 |        5879 |            389.4 |            327.4 |
+| all repos  |        6239 |        6011 |            375.9 |            318.1 |
 
 Combining both runs (18 samples per variant), mean save time moved 6007 →
 5790 ms (-3.6%) and save RSS 354.6 → 301.7 MiB (-14.9%). The save-time win is
@@ -233,16 +233,16 @@ swept eight settings per VM through the real cache service, in a fixed
 shuffled order with the 32 x 6 default repeated at the end. Every restore hit
 and its digest matched. Save wall ms and peak Bun RSS MiB:
 
-| block x conc | requests | save x64 / arm | RSS x64 / arm |
-|---|---:|---:|---:|
-| 32 x 6 (default) | 23 | 5,730 / 6,168 | 774 / 769 |
-| 16 x 4 | 44 | 5,940 / 6,333 | 571 / 470 |
-| 8 x 8 | 86 | 5,401 / 6,018 | 589 / 589 |
-| 8 x 4 | 86 | 5,959 / 7,368 | 354 / 392 |
-| 4 x 8 | 170 | 5,702 / 6,756 | 333 / 461 |
-| 4 x 4 | 170 | 8,646 / 9,562 | 313 / 308 |
-| 2 x 8 | 170 | 5,789 / 6,915 | 415 / 383 |
-| 32 x 6 (repeat) | 23 | 6,168 / 5,925 | 763 / 844 |
+| block x conc     | requests | save x64 / arm | RSS x64 / arm |
+| ---------------- | -------: | -------------: | ------------: |
+| 32 x 6 (default) |       23 |  5,730 / 6,168 |     774 / 769 |
+| 16 x 4           |       44 |  5,940 / 6,333 |     571 / 470 |
+| 8 x 8            |       86 |  5,401 / 6,018 |     589 / 589 |
+| 8 x 4            |       86 |  5,959 / 7,368 |     354 / 392 |
+| 4 x 8            |      170 |  5,702 / 6,756 |     333 / 461 |
+| 4 x 4            |      170 |  8,646 / 9,562 |     313 / 308 |
+| 2 x 8            |      170 |  5,789 / 6,915 |     415 / 383 |
+| 32 x 6 (repeat)  |       23 |  6,168 / 5,925 |     763 / 844 |
 
 No 429 or 503 responses and no retries appeared at up to 170 requests. The
 default has no save-time advantage but roughly twice the RSS of 4 x 8 or
@@ -250,19 +250,20 @@ default has no save-time advantage but roughly twice the RSS of 4 x 8 or
 carry over. Restore numbers are not comparable per setting here because the
 eight restores run back to back into the same path and writeback pressure
 accumulates. A repeat before changing defaults is still needed.
+
 ### Multi-platform real-service check
 
 PAX-D1 against actions/cache on the same Go module cache, using the real cache
 service and checking every restore with `go mod verify`. Two completed rounds
 per platform unless noted; times in seconds, fast/upstream.
 
-| Platform | save | restore |
-|---|---|---|
-| Linux x64 | 5.1–6.2 / 7.8–8.8 | 6.6–7.2 / 10.8–13.6 |
-| Linux arm64 (JS walk) | 3.6–7.1 / 5.4–6.5 | 3.3–5.7 / 6.3–8.5 |
-| Windows | 7.7–15.0 / 15.5–23.3 | 26.7 / 30.2 |
-| macOS (old commits) | 30.5–52.2 / 35.3–50.7 | 53.1–53.2 / 33.5–40.3 |
-| macOS (current) | 21.3–38.6 / 27.8–41.3 | 12.7–19.5 / 20.3–37.0 |
+| Platform              | save                  | restore               |
+| --------------------- | --------------------- | --------------------- |
+| Linux x64             | 5.1–6.2 / 7.8–8.8     | 6.6–7.2 / 10.8–13.6   |
+| Linux arm64 (JS walk) | 3.6–7.1 / 5.4–6.5     | 3.3–5.7 / 6.3–8.5     |
+| Windows               | 7.7–15.0 / 15.5–23.3  | 26.7 / 30.2           |
+| macOS (old commits)   | 30.5–52.2 / 35.3–50.7 | 53.1–53.2 / 33.5–40.3 |
+| macOS (current)       | 21.3–38.6 / 27.8–41.3 | 12.7–19.5 / 20.3–37.0 |
 
 Save won 15 of 16 samples, restore 13 of 16 (plus a Windows restore that won
 three times and lost once). The two macOS restore losses predate the
@@ -287,28 +288,28 @@ with reversed order (round 1 fast save first / upstream restore first; round 2
 reversed); every restore checked `cache-hit` and `go mod verify`. Mean of the
 two rounds, delta = (fast − upstream) / upstream; negative is faster.
 
-| platform | repo | cache MiB | save fast / upstream | delta | restore fast / upstream | delta |
-|---|---|---:|---:|---:|---:|---:|
-| Linux x64 | cobra | 2 | 911 / 1061 | -14.1% | 738 / 1131 | -34.7% |
-| Linux x64 | grpc-go | 168 | 714 / 1588 | -55.1% | 627 / 984 | -36.2% |
-| Linux x64 | terraform | 1757 | 6680 / 11495 | -41.9% | 7151 / 12151 | -41.2% |
-| Linux x64 | prometheus | 2405 | 7368 / 9471 | -22.2% | 7871 / 15550 | -49.4% |
-| Linux x64 | etcd | 1949 | 5947 / 7284 | -18.4% | 5781 / 10963 | -47.3% |
-| Linux arm64 | cobra | 2 | 533 / 629 | -15.3% | 388 / 594 | -34.6% |
-| Linux arm64 | grpc-go | 168 | 885 / 1768 | -49.9% | 970 / 1227 | -21.0% |
-| Linux arm64 | terraform | 1757 | 6762 / 11236 | -39.8% | 6499 / 9752 | -33.4% |
-| Linux arm64 | prometheus | 2405 | 6394 / 7659 | -16.5% | 5781 / 10367 | -44.2% |
-| Linux arm64 | etcd | 1949 | 5365 / 11836 | -54.7% | 4638 / 8508 | -45.5% |
-| Windows | cobra | 2 | 475 / 813 | -41.5% | 400 / 724 | -44.8% |
-| Windows | grpc-go | 168 | 1660 / 4344 | -61.8% | 3149 / 4693 | -32.9% |
-| Windows | terraform | 1757 | 22713 / 51137 | -55.6% | 56054 / 75037 | -25.3% |
-| Windows | prometheus | 2405 | 13967 / 41784 | -66.6% | 36877 / 45690 | -19.3% |
-| Windows | etcd | 1949 | 12906 / 23799 | -45.8% | 31893 / 31788 | 0.3% |
-| macOS | cobra | 2 | 1297 / 1633 | -20.6% | 1220 / 1709 | -28.6% |
-| macOS | grpc-go | 168 | 2538 / 3145 | -19.3% | 3971 / 3889 | 2.1% |
-| macOS | terraform | 1757 | 56063 / 68755 | -18.5% | 28022 / 40110 | -30.1% |
-| macOS | prometheus | 2405 | 42036 / 56169 | -25.2% | 31276 / 38492 | -18.7% |
-| macOS | etcd | 1949 | 33079 / 41901 | -21.1% | 23304 / 35801 | -34.9% |
+| platform    | repo       | cache MiB | save fast / upstream |  delta | restore fast / upstream |  delta |
+| ----------- | ---------- | --------: | -------------------: | -----: | ----------------------: | -----: |
+| Linux x64   | cobra      |         2 |           911 / 1061 | -14.1% |              738 / 1131 | -34.7% |
+| Linux x64   | grpc-go    |       168 |           714 / 1588 | -55.1% |               627 / 984 | -36.2% |
+| Linux x64   | terraform  |      1757 |         6680 / 11495 | -41.9% |            7151 / 12151 | -41.2% |
+| Linux x64   | prometheus |      2405 |          7368 / 9471 | -22.2% |            7871 / 15550 | -49.4% |
+| Linux x64   | etcd       |      1949 |          5947 / 7284 | -18.4% |            5781 / 10963 | -47.3% |
+| Linux arm64 | cobra      |         2 |            533 / 629 | -15.3% |               388 / 594 | -34.6% |
+| Linux arm64 | grpc-go    |       168 |           885 / 1768 | -49.9% |              970 / 1227 | -21.0% |
+| Linux arm64 | terraform  |      1757 |         6762 / 11236 | -39.8% |             6499 / 9752 | -33.4% |
+| Linux arm64 | prometheus |      2405 |          6394 / 7659 | -16.5% |            5781 / 10367 | -44.2% |
+| Linux arm64 | etcd       |      1949 |         5365 / 11836 | -54.7% |             4638 / 8508 | -45.5% |
+| Windows     | cobra      |         2 |            475 / 813 | -41.5% |               400 / 724 | -44.8% |
+| Windows     | grpc-go    |       168 |          1660 / 4344 | -61.8% |             3149 / 4693 | -32.9% |
+| Windows     | terraform  |      1757 |        22713 / 51137 | -55.6% |           56054 / 75037 | -25.3% |
+| Windows     | prometheus |      2405 |        13967 / 41784 | -66.6% |           36877 / 45690 | -19.3% |
+| Windows     | etcd       |      1949 |        12906 / 23799 | -45.8% |           31893 / 31788 |   0.3% |
+| macOS       | cobra      |         2 |          1297 / 1633 | -20.6% |             1220 / 1709 | -28.6% |
+| macOS       | grpc-go    |       168 |          2538 / 3145 | -19.3% |             3971 / 3889 |   2.1% |
+| macOS       | terraform  |      1757 |        56063 / 68755 | -18.5% |           28022 / 40110 | -30.1% |
+| macOS       | prometheus |      2405 |        42036 / 56169 | -25.2% |           31276 / 38492 | -18.7% |
+| macOS       | etcd       |      1949 |        33079 / 41901 | -21.1% |           23304 / 35801 | -34.9% |
 
 Save won all 20 conditions and restore 18 of 20 in the two-round matrix. The
 two marginal restore losses (macOS grpc-go +2.1%, 1/2 rounds; Windows etcd
@@ -409,28 +410,28 @@ rounds per condition, `cache-hit` and `go mod verify` on every restore).
 Mean of the two rounds, delta = (fast − upstream) / upstream; negative is
 faster.
 
-| platform | repo | save fast / upstream | delta | restore fast / upstream | delta |
-|---|---|---:|---:|---:|---:|
-| Linux x64 | cobra | 588 / 753 | -21.9% | 475 / 726 | -34.6% |
-| Linux x64 | grpc-go | 944 / 1827 | -48.3% | 979 / 1304 | -24.9% |
-| Linux x64 | terraform | 6621 / 10402 | -36.3% | 7474 / 15674 | -52.3% |
-| Linux x64 | prometheus | 6890 / 9556 | -27.9% | 6546 / 13556 | -51.7% |
-| Linux x64 | etcd | 6585 / 8181 | -19.5% | 7664 / 12904 | -40.6% |
-| Linux arm64 | cobra | 963 / 1265 | -23.9% | 798 / 1207 | -33.9% |
-| Linux arm64 | grpc-go | 847 / 1973 | -57.1% | 891 / 1312 | -32.1% |
-| Linux arm64 | terraform | 5364 / 8238 | -34.9% | 6194 / 9117 | -32.1% |
-| Linux arm64 | prometheus | 5594 / 8202 | -31.8% | 6196 / 11165 | -44.5% |
-| Linux arm64 | etcd | 5806 / 6533 | -11.1% | 4829 / 8565 | -43.6% |
-| Windows | cobra | 553 / 803 | -31.2% | 424 / 655 | -35.3% |
-| Windows | grpc-go | 1553 / 4537 | -65.8% | 2794 / 3569 | -21.7% |
-| Windows | terraform | 23145 / 51125 | -54.7% | 52901 / 72623 | -27.2% |
-| Windows | prometheus | 19055 / 36908 | -48.4% | 34740 / 56449 | -38.5% |
-| Windows | etcd | 10303 / 20672 | -50.2% | 15654 / 30463 | -48.6% |
-| macOS | cobra | 823 / 914 | -10.0% | 720 / 1031 | -30.1% |
-| macOS | grpc-go | 1924 / 2823 | -31.9% | 3051 / 4372 | -30.2% |
-| macOS | terraform | 41547 / 93738 | -55.7% | 33885 / 50117 | -32.4% |
-| macOS | prometheus | 24668 / 58378 | -57.7% | 30538 / 48058 | -36.5% |
-| macOS | etcd | 17216 / 36841 | -53.3% | 12651 / 21651 | -41.6% |
+| platform    | repo       | save fast / upstream |  delta | restore fast / upstream |  delta |
+| ----------- | ---------- | -------------------: | -----: | ----------------------: | -----: |
+| Linux x64   | cobra      |            588 / 753 | -21.9% |               475 / 726 | -34.6% |
+| Linux x64   | grpc-go    |           944 / 1827 | -48.3% |              979 / 1304 | -24.9% |
+| Linux x64   | terraform  |         6621 / 10402 | -36.3% |            7474 / 15674 | -52.3% |
+| Linux x64   | prometheus |          6890 / 9556 | -27.9% |            6546 / 13556 | -51.7% |
+| Linux x64   | etcd       |          6585 / 8181 | -19.5% |            7664 / 12904 | -40.6% |
+| Linux arm64 | cobra      |           963 / 1265 | -23.9% |              798 / 1207 | -33.9% |
+| Linux arm64 | grpc-go    |           847 / 1973 | -57.1% |              891 / 1312 | -32.1% |
+| Linux arm64 | terraform  |          5364 / 8238 | -34.9% |             6194 / 9117 | -32.1% |
+| Linux arm64 | prometheus |          5594 / 8202 | -31.8% |            6196 / 11165 | -44.5% |
+| Linux arm64 | etcd       |          5806 / 6533 | -11.1% |             4829 / 8565 | -43.6% |
+| Windows     | cobra      |            553 / 803 | -31.2% |               424 / 655 | -35.3% |
+| Windows     | grpc-go    |          1553 / 4537 | -65.8% |             2794 / 3569 | -21.7% |
+| Windows     | terraform  |        23145 / 51125 | -54.7% |           52901 / 72623 | -27.2% |
+| Windows     | prometheus |        19055 / 36908 | -48.4% |           34740 / 56449 | -38.5% |
+| Windows     | etcd       |        10303 / 20672 | -50.2% |           15654 / 30463 | -48.6% |
+| macOS       | cobra      |            823 / 914 | -10.0% |              720 / 1031 | -30.1% |
+| macOS       | grpc-go    |          1924 / 2823 | -31.9% |             3051 / 4372 | -30.2% |
+| macOS       | terraform  |        41547 / 93738 | -55.7% |           33885 / 50117 | -32.4% |
+| macOS       | prometheus |        24668 / 58378 | -57.7% |           30538 / 48058 | -36.5% |
+| macOS       | etcd       |        17216 / 36841 | -53.3% |           12651 / 21651 | -41.6% |
 
 37 of 40 condition/operation pairs were at least 20% faster; every restore
 condition passed. The three below 20% were macOS cobra save (-10.0%, from the
@@ -443,28 +444,28 @@ arm64 etcd save (-11.1%, fast rounds 5.87/5.75 s versus upstream
 repeated the complete matrix on the tiny-tree fix and fresh VMs. The same
 two-round alternating method was used:
 
-| platform | repo | save fast / upstream | delta | restore fast / upstream | delta |
-|---|---|---:|---:|---:|---:|
-| Linux x64 | cobra | 267 / 419 | -36.3% | 230 / 384 | -40.2% |
-| Linux x64 | grpc-go | 1584 / 2691 | -41.1% | 1787 / 2429 | -26.4% |
-| Linux x64 | terraform | 6001 / 11423 | -47.5% | 6675 / 14537 | -54.1% |
-| Linux x64 | prometheus | 7973 / 9596 | -16.9% | 8044 / 16268 | -50.6% |
-| Linux x64 | etcd | 6739 / 9092 | -25.9% | 6192 / 13069 | -52.6% |
-| Linux arm64 | cobra | 322 / 439 | -26.8% | 218 / 349 | -37.6% |
-| Linux arm64 | grpc-go | 942 / 2079 | -54.7% | 1061 / 1422 | -25.4% |
-| Linux arm64 | terraform | 4882 / 8685 | -43.8% | 6636 / 9553 | -30.5% |
-| Linux arm64 | prometheus | 5707 / 8149 | -30.0% | 6719 / 10744 | -37.5% |
-| Linux arm64 | etcd | 4466 / 5873 | -24.0% | 4386 / 8389 | -47.7% |
-| Windows | cobra | 877 / 1097 | -20.0% | 647 / 1079 | -40.0% |
-| Windows | grpc-go | 1611 / 3427 | -53.0% | 3500 / 4611 | -24.1% |
-| Windows | terraform | 23358 / 55354 | -57.8% | 50576 / 73780 | -31.5% |
-| Windows | prometheus | 12694 / 29591 | -57.1% | 25818 / 42856 | -39.8% |
-| Windows | etcd | 10807 / 22277 | -51.5% | 16400 / 28781 | -43.0% |
-| macOS | cobra | 1168 / 1397 | -16.4% | 1130 / 1572 | -28.1% |
-| macOS | grpc-go | 1834 / 3005 | -39.0% | 2945 / 3484 | -15.5% |
-| macOS | terraform | 34944 / 76461 | -54.3% | 33055 / 52671 | -37.2% |
-| macOS | prometheus | 25764 / 49757 | -48.2% | 26198 / 38222 | -31.5% |
-| macOS | etcd | 17836 / 32484 | -45.1% | 20837 / 28277 | -26.3% |
+| platform    | repo       | save fast / upstream |  delta | restore fast / upstream |  delta |
+| ----------- | ---------- | -------------------: | -----: | ----------------------: | -----: |
+| Linux x64   | cobra      |            267 / 419 | -36.3% |               230 / 384 | -40.2% |
+| Linux x64   | grpc-go    |          1584 / 2691 | -41.1% |             1787 / 2429 | -26.4% |
+| Linux x64   | terraform  |         6001 / 11423 | -47.5% |            6675 / 14537 | -54.1% |
+| Linux x64   | prometheus |          7973 / 9596 | -16.9% |            8044 / 16268 | -50.6% |
+| Linux x64   | etcd       |          6739 / 9092 | -25.9% |            6192 / 13069 | -52.6% |
+| Linux arm64 | cobra      |            322 / 439 | -26.8% |               218 / 349 | -37.6% |
+| Linux arm64 | grpc-go    |           942 / 2079 | -54.7% |             1061 / 1422 | -25.4% |
+| Linux arm64 | terraform  |          4882 / 8685 | -43.8% |             6636 / 9553 | -30.5% |
+| Linux arm64 | prometheus |          5707 / 8149 | -30.0% |            6719 / 10744 | -37.5% |
+| Linux arm64 | etcd       |          4466 / 5873 | -24.0% |             4386 / 8389 | -47.7% |
+| Windows     | cobra      |           877 / 1097 | -20.0% |              647 / 1079 | -40.0% |
+| Windows     | grpc-go    |          1611 / 3427 | -53.0% |             3500 / 4611 | -24.1% |
+| Windows     | terraform  |        23358 / 55354 | -57.8% |           50576 / 73780 | -31.5% |
+| Windows     | prometheus |        12694 / 29591 | -57.1% |           25818 / 42856 | -39.8% |
+| Windows     | etcd       |        10807 / 22277 | -51.5% |           16400 / 28781 | -43.0% |
+| macOS       | cobra      |          1168 / 1397 | -16.4% |             1130 / 1572 | -28.1% |
+| macOS       | grpc-go    |          1834 / 3005 | -39.0% |             2945 / 3484 | -15.5% |
+| macOS       | terraform  |        34944 / 76461 | -54.3% |           33055 / 52671 | -37.2% |
+| macOS       | prometheus |        25764 / 49757 | -48.2% |           26198 / 38222 | -31.5% |
+| macOS       | etcd       |        17836 / 32484 | -45.1% |           20837 / 28277 | -26.3% |
 
 Run 2 also passed 37 of 40 condition/operation pairs; macOS grpc-go restore
 (-15.5% this time, -30.2% in run 1) and Linux x64 prometheus save (-16.9%,
@@ -481,10 +482,10 @@ A focused recheck on fresh VMs
 ([run 50599790742](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50599790742))
 repeated two alternating rounds for the two remaining conditions:
 
-| platform | repo | save fast / upstream | delta | restore fast / upstream | delta |
-|---|---|---:|---:|---:|---:|
-| macOS | cobra | 937, 731 / 1099, 932 (mean 834 / 1016) | -17.9% | 639, 733 / 990, 944 (mean 686 / 967) | -29.1% |
-| Linux arm64 | etcd | 5971, 5636 / 7376, 7544 (mean 5804 / 7460) | -22.2% | 7237, 7655 / 16886, 12881 (mean 7446 / 14884) | -50.0% |
+| platform    | repo  |                       save fast / upstream |  delta |                       restore fast / upstream |  delta |
+| ----------- | ----- | -----------------------------------------: | -----: | --------------------------------------------: | -----: |
+| macOS       | cobra |     937, 731 / 1099, 932 (mean 834 / 1016) | -17.9% |          639, 733 / 990, 944 (mean 686 / 967) | -29.1% |
+| Linux arm64 | etcd  | 5971, 5636 / 7376, 7544 (mean 5804 / 7460) | -22.2% | 7237, 7655 / 16886, 12881 (mean 7446 / 14884) | -50.0% |
 
 Pooling all three runs (six measured rounds per condition on three VMs),
 Linux arm64 etcd save was 5358 / 6622 ms (-19.1%), just below the 20%
@@ -529,7 +530,7 @@ deleted after the measurements.
     the ESM loader hop and `execve`s Bun (or Node) on POSIX, falling back to
     `spawn` where unavailable; the redirect is best-effort and keeps the
     same binary -> Bun -> Node fallback order.
-  - Single-stream archives now pull the first compressed chunk *before*
+  - Single-stream archives now pull the first compressed chunk _before_
     yielding the 8-byte skippable marker. Previously the marker was yielded
     first, so waiting for the v2 reservation serialized all archive work
     behind the `CreateCacheEntry` round trip (about 20-70 ms on slow
@@ -597,46 +598,46 @@ deleted after the measurements.
   alternating rounds per condition and `cache-hit` + `go mod verify` on every
   restore.
 
-| platform | repo | cache MiB | save fast / upstream | delta | restore fast / upstream | delta |
-|---|---|---:|---:|---:|---:|---:|
-| Linux x64 | cobra | 2 | 1022 / 1280 | -20.2% | 906 / 1305 | -30.6% |
-| Linux x64 | grpc-go | 168 | 1085 / 1829 | -40.7% | 1099 / 1534 | -28.4% |
-| Linux x64 | terraform | 1757 | 6386 / 12924 | -50.6% | 8161 / 12738 | -35.9% |
-| Linux x64 | prometheus | 2405 | 5460 / 8328 | -34.4% | 6194 / 11916 | -48.0% |
-| Linux x64 | etcd | 1949 | 4565 / 6210 | -26.5% | 4757 / 9588 | -50.4% |
-| Linux arm64 | cobra | 2 | 1010 / 1260 | -19.9% | 916 / 1266 | -27.6% |
-| Linux arm64 | grpc-go | 168 | 2008 / 2580 | -22.2% | 1840 / 1914 | -3.8% |
-| Linux arm64 | terraform | 1757 | 4395 / 8891 | -50.6% | 6332 / 8655 | -26.8% |
-| Linux arm64 | prometheus | 2405 | 5726 / 8459 | -32.3% | 6920 / 11494 | -39.8% |
-| Linux arm64 | etcd | 1949 | 3854 / 6265 | -38.5% | 4181 / 7784 | -46.3% |
-| Windows | cobra | 2 | 470 / 688 | -31.6% | 326 / 594 | -45.1% |
-| Windows | grpc-go | 168 | 1486 / 3475 | -57.3% | 3068 / 4590 | -33.2% |
-| Windows | terraform | 1757 | 12058 / 38240 | -68.5% | 31084 / 43444 | -28.5% |
-| Windows | prometheus | 2405 | 16560 / 35491 | -53.3% | 32462 / 50042 | -35.1% |
-| Windows | etcd | 1949 | 12000 / 23953 | -49.9% | 20672 / 32919 | -37.2% |
-| macOS | cobra | 2 | 1237 / 1494 | -17.2% | 1191 / 1657 | -28.1% |
-| macOS | grpc-go | 168 | 2024 / 3469 | -41.7% | 3403 / 5027 | -32.3% |
-| macOS | terraform | 1757 | 43018 / 110012 | -60.9% | 31912 / 55427 | -42.4% |
-| macOS | prometheus | 2405 | 25820 / 52374 | -50.7% | 26806 / 40782 | -34.3% |
-| macOS | etcd | 1949 | 16920 / 33225 | -49.1% | 13792 / 26416 | -47.8% |
+| platform    | repo       | cache MiB | save fast / upstream |  delta | restore fast / upstream |  delta |
+| ----------- | ---------- | --------: | -------------------: | -----: | ----------------------: | -----: |
+| Linux x64   | cobra      |         2 |          1022 / 1280 | -20.2% |              906 / 1305 | -30.6% |
+| Linux x64   | grpc-go    |       168 |          1085 / 1829 | -40.7% |             1099 / 1534 | -28.4% |
+| Linux x64   | terraform  |      1757 |         6386 / 12924 | -50.6% |            8161 / 12738 | -35.9% |
+| Linux x64   | prometheus |      2405 |          5460 / 8328 | -34.4% |            6194 / 11916 | -48.0% |
+| Linux x64   | etcd       |      1949 |          4565 / 6210 | -26.5% |             4757 / 9588 | -50.4% |
+| Linux arm64 | cobra      |         2 |          1010 / 1260 | -19.9% |              916 / 1266 | -27.6% |
+| Linux arm64 | grpc-go    |       168 |          2008 / 2580 | -22.2% |             1840 / 1914 |  -3.8% |
+| Linux arm64 | terraform  |      1757 |          4395 / 8891 | -50.6% |             6332 / 8655 | -26.8% |
+| Linux arm64 | prometheus |      2405 |          5726 / 8459 | -32.3% |            6920 / 11494 | -39.8% |
+| Linux arm64 | etcd       |      1949 |          3854 / 6265 | -38.5% |             4181 / 7784 | -46.3% |
+| Windows     | cobra      |         2 |            470 / 688 | -31.6% |               326 / 594 | -45.1% |
+| Windows     | grpc-go    |       168 |          1486 / 3475 | -57.3% |             3068 / 4590 | -33.2% |
+| Windows     | terraform  |      1757 |        12058 / 38240 | -68.5% |           31084 / 43444 | -28.5% |
+| Windows     | prometheus |      2405 |        16560 / 35491 | -53.3% |           32462 / 50042 | -35.1% |
+| Windows     | etcd       |      1949 |        12000 / 23953 | -49.9% |           20672 / 32919 | -37.2% |
+| macOS       | cobra      |         2 |          1237 / 1494 | -17.2% |             1191 / 1657 | -28.1% |
+| macOS       | grpc-go    |       168 |          2024 / 3469 | -41.7% |             3403 / 5027 | -32.3% |
+| macOS       | terraform  |      1757 |       43018 / 110012 | -60.9% |           31912 / 55427 | -42.4% |
+| macOS       | prometheus |      2405 |        25820 / 52374 | -50.7% |           26806 / 40782 | -34.3% |
+| macOS       | etcd       |      1949 |        16920 / 33225 | -49.1% |           13792 / 26416 | -47.8% |
 
-  All 40 condition/operation pairs were faster (zero losses); save median
-  -41.2% / mean -40.8%, restore median -34.7% / mean -35.1%. Save was >=20%
-  on 18 of 20 conditions and restore on 19 of 20. The exceptions were macOS
-  cobra save (-17.2%), arm64 cobra save (-19.9%) and arm64 grpc-go restore
-  (-3.8%, a slow-network host whose upstream restore also fell from its usual
-  1.2-1.6 s to 1.9-2.1 s).
+All 40 condition/operation pairs were faster (zero losses); save median
+-41.2% / mean -40.8%, restore median -34.7% / mean -35.1%. Save was >=20%
+on 18 of 20 conditions and restore on 19 of 20. The exceptions were macOS
+cobra save (-17.2%), arm64 cobra save (-19.9%) and arm64 grpc-go restore
+(-3.8%, a slow-network host whose upstream restore also fell from its usual
+1.2-1.6 s to 1.9-2.1 s).
 
-  A focused four-round alternating recheck on fresh VMs
-  ([run 50608949636](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50608949636))
-  for those three conditions passed every check with `go mod verify`:
-  macOS cobra save 391 / 537 ms (-27.1%) and restore 338 / 501 ms (-32.5%);
-  arm64 cobra save 429 / 650 ms (-33.9%) and restore 366 / 588 ms (-37.8%);
-  arm64 grpc-go save 1369 / 2291 ms (-40.3%) and restore 1307 / 1757 ms
-  (-25.6%). This confirms the two small-cache saves and the arm64 grpc-go
-  restore are above 20% on a fresh VM; on very slow macOS URL latency the
-  shared reserve/upload/finalize round trips set a floor near 20% regardless
-  of our startup/archive cost.
+A focused four-round alternating recheck on fresh VMs
+([run 50608949636](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50608949636))
+for those three conditions passed every check with `go mod verify`:
+macOS cobra save 391 / 537 ms (-27.1%) and restore 338 / 501 ms (-32.5%);
+arm64 cobra save 429 / 650 ms (-33.9%) and restore 366 / 588 ms (-37.8%);
+arm64 grpc-go save 1369 / 2291 ms (-40.3%) and restore 1307 / 1757 ms
+(-25.6%). This confirms the two small-cache saves and the arm64 grpc-go
+restore are above 20% on a fresh VM; on very slow macOS URL latency the
+shared reserve/upload/finalize round trips set a floor near 20% regardless
+of our startup/archive cost.
 
 ### Lower-bound study and independent-VM stability
 
@@ -656,22 +657,22 @@ tar/zstd/mock-save timings on the same prepared cobra cache. Production
 `./save` metrics and two alternating clean save rounds ran alongside them.
 Values are milliseconds; VMs are ordered fast/medium/slow network.
 
-| phase | fast VM | medium VM | slow VM |
-|---|---:|---:|---:|
-| `CreateCacheEntry` cold | 38.0 | 126.5 | 218.9 |
-| `CreateCacheEntry` warm (same process/host) | 19.7 | 50.2 | 82.6 |
-| Put Blob 664 KiB cold | 79.2 | 322.6 | 609.9 |
-| Put Blob warm 664 KiB (two samples mean) | 29.8 | 60.8 | 79.3 |
-| Put Blob warm 1 B (connection reuse floor) | 8.7 | 39.0 | 70.9 |
-| `FinalizeCacheEntryUpload` | 43.1 | 83.6 | 105.9 |
-| **mandatory API sum** | **160.4** | **532.8** | **934.7** |
-| production action internal wall (metrics) | 156.0 | 502.8 | 925.8 |
-| local tar (median) + zstd level 3 (median) | 8.7 + 4.7 | 7.3 + 3.4 | 7.6 + 4.4 |
-| local mock save median (Bun start + archive + local HTTP) | 57.2 | 53.9 | 67.9 |
-| Node `-e` median | 66.5 | 61.5 | 43.7 |
-| Bun `-e` median | 15.3 | 16.0 | 9.3 |
-| Node bootstrap -> Bun save bundle early exit median | 103.0 | 97.1 | 67.2 |
-| Bun save bundle early exit median | 34.1 | 34.4 | 27.1 |
+| phase                                                     |   fast VM | medium VM |   slow VM |
+| --------------------------------------------------------- | --------: | --------: | --------: |
+| `CreateCacheEntry` cold                                   |      38.0 |     126.5 |     218.9 |
+| `CreateCacheEntry` warm (same process/host)               |      19.7 |      50.2 |      82.6 |
+| Put Blob 664 KiB cold                                     |      79.2 |     322.6 |     609.9 |
+| Put Blob warm 664 KiB (two samples mean)                  |      29.8 |      60.8 |      79.3 |
+| Put Blob warm 1 B (connection reuse floor)                |       8.7 |      39.0 |      70.9 |
+| `FinalizeCacheEntryUpload`                                |      43.1 |      83.6 |     105.9 |
+| **mandatory API sum**                                     | **160.4** | **532.8** | **934.7** |
+| production action internal wall (metrics)                 |     156.0 |     502.8 |     925.8 |
+| local tar (median) + zstd level 3 (median)                | 8.7 + 4.7 | 7.3 + 3.4 | 7.6 + 4.4 |
+| local mock save median (Bun start + archive + local HTTP) |      57.2 |      53.9 |      67.9 |
+| Node `-e` median                                          |      66.5 |      61.5 |      43.7 |
+| Bun `-e` median                                           |      15.3 |      16.0 |       9.3 |
+| Node bootstrap -> Bun save bundle early exit median       |     103.0 |      97.1 |      67.2 |
+| Bun save bundle early exit median                         |      34.1 |      34.4 |      27.1 |
 
 The production internal wall is within 0-30 ms of the sum of just the three
 mandatory API calls on every VM. The 11-13 ms of tar+zstd work is fully hidden
@@ -716,16 +717,16 @@ restore checked with `cache-hit` and `go mod verify`). Paired delta is
 the 16 paired deltas (negative is faster); raw P95 is the 95th percentile
 latency of fast vs upstream.
 
-| condition | op | n | losses | mean delta | median delta | paired P95 delta | raw P95 fast / upstream (ratio) |
-|---|---|---:|---:|---:|---:|---:|---:|
-| macOS cobra | save | 16 | 1 (6.2%) | -21.3% | -20.3% | -10.2% | 1160 / 1405 (-17.4%) |
-| macOS cobra | restore | 16 | 1 (6.2%) | -27.1% | -29.0% | -12.5% | 1161 / 1566 (-25.9%) |
-| Linux x64 cobra | save | 16 | 1 (6.2%) | -22.1% | -23.2% | -12.8% | 1214 / 1407 (-13.7%) |
-| Linux x64 cobra | restore | 16 | 0 | -30.4% | -29.8% | -20.5% | 1206 / 1630 (-26.0%) |
-| Linux arm64 cobra | save | 16 | 0 | -27.7% | -24.9% | -19.8% | 1004 / 1231 (-18.4%) |
-| Linux arm64 cobra | restore | 16 | 0 | -36.1% | -35.7% | -24.8% | 930 / 1263 (-26.3%) |
-| Linux arm64 grpc-go | save | 16 | 0 | -47.6% | -48.8% | -32.6% | 1569 / 2531 (-38.0%) |
-| Linux arm64 grpc-go | restore | 16 | 0 | -27.8% | -24.3% | -19.2% | 1487 / 2505 (-40.6%) |
+| condition           | op      |   n |   losses | mean delta | median delta | paired P95 delta | raw P95 fast / upstream (ratio) |
+| ------------------- | ------- | --: | -------: | ---------: | -----------: | ---------------: | ------------------------------: |
+| macOS cobra         | save    |  16 | 1 (6.2%) |     -21.3% |       -20.3% |           -10.2% |            1160 / 1405 (-17.4%) |
+| macOS cobra         | restore |  16 | 1 (6.2%) |     -27.1% |       -29.0% |           -12.5% |            1161 / 1566 (-25.9%) |
+| Linux x64 cobra     | save    |  16 | 1 (6.2%) |     -22.1% |       -23.2% |           -12.8% |            1214 / 1407 (-13.7%) |
+| Linux x64 cobra     | restore |  16 |        0 |     -30.4% |       -29.8% |           -20.5% |            1206 / 1630 (-26.0%) |
+| Linux arm64 cobra   | save    |  16 |        0 |     -27.7% |       -24.9% |           -19.8% |            1004 / 1231 (-18.4%) |
+| Linux arm64 cobra   | restore |  16 |        0 |     -36.1% |       -35.7% |           -24.8% |             930 / 1263 (-26.3%) |
+| Linux arm64 grpc-go | save    |  16 |        0 |     -47.6% |       -48.8% |           -32.6% |            1569 / 2531 (-38.0%) |
+| Linux arm64 grpc-go | restore |  16 |        0 |     -27.8% |       -24.3% |           -19.2% |            1487 / 2505 (-40.6%) |
 
 Across all 8 condition/operations there were 3 losses in 128 paired samples
 (2.3%); every raw P95 and paired P95 was still faster, with paired P95
@@ -736,13 +737,13 @@ below parity on the median or P95.
 
 #### Arm64 grpc-go restore: initial + additional measurements integrated
 
-| measurement set | n pairs | losses | mean delta | median delta | paired P95 delta | raw P95 fast / upstream (ratio) |
-|---|---:|---:|---:|---:|---:|---:|
-| initial final matrix, run 50605740185 | 2 | 1 (50%) | -4.1% | -4.1% | +0.4% | 2002 / 1994 (+0.4%) |
-| focused recheck, run 50608949636 | 4 | 0 | -24.6% | -23.0% | -14.7% | 1406 / 2069 (-32.0%) |
-| independent VMs, run 50613556589 | 16 | 0 | -27.8% | -24.3% | -19.2% | 1487 / 2505 (-40.6%) |
-| **all integrated** | **22** | **1 (4.5%)** | **-25.0%** | **-23.9%** | **-9.2%** | **1652 / 2137 (-22.7%)** |
-| recheck + independent (excluding initial slow-VM pair) | 20 | 0 | -27.1% | -24.1% | -13.4% | 1482 / 2242 (-33.9%) |
+| measurement set                                        | n pairs |       losses | mean delta | median delta | paired P95 delta | raw P95 fast / upstream (ratio) |
+| ------------------------------------------------------ | ------: | -----------: | ---------: | -----------: | ---------------: | ------------------------------: |
+| initial final matrix, run 50605740185                  |       2 |      1 (50%) |      -4.1% |        -4.1% |            +0.4% |             2002 / 1994 (+0.4%) |
+| focused recheck, run 50608949636                       |       4 |            0 |     -24.6% |       -23.0% |           -14.7% |            1406 / 2069 (-32.0%) |
+| independent VMs, run 50613556589                       |      16 |            0 |     -27.8% |       -24.3% |           -19.2% |            1487 / 2505 (-40.6%) |
+| **all integrated**                                     |  **22** | **1 (4.5%)** | **-25.0%** |   **-23.9%** |        **-9.2%** |        **1652 / 2137 (-22.7%)** |
+| recheck + independent (excluding initial slow-VM pair) |      20 |            0 |     -27.1% |       -24.1% |           -13.4% |            1482 / 2242 (-33.9%) |
 
 The initial matrix pair came from a slow-network VM where both restores were
 1.66-2.02 s (upstream also rose from its usual 1.2-1.6 s to 1.8-2.1 s); the
@@ -769,10 +770,10 @@ overflow or overlapping roots stay on the JS encoder in archive order.
 
 300k files, medians of three runs, tar-only / save-ours in ms:
 
-| Host | JS walk | native walk | native encode |
-|---|---:|---:|---:|
+| Host         |       JS walk |   native walk | native encode |
+| ------------ | ------------: | ------------: | ------------: |
 | Xeon 6975P-C | 1,694 / 1,971 | 1,932 / 2,217 | 1,640 / 1,845 |
-| EPYC 9V74 | 2,970 / 3,115 | 2,811 / 2,945 | 2,355 / 2,491 |
+| EPYC 9V74    | 2,970 / 3,115 | 2,811 / 2,945 | 2,355 / 2,491 |
 
 Encode peak RSS was 65–81 MiB against 76–99 MiB for the JS path. A third
 host, EPYC 9V45, measured 2,276 / 2,402 for encode before the libc-copy
@@ -837,20 +838,20 @@ Apple M1, 8 CPUs, macOS 27.3, Bun 1.5.0. Mean of two warm rounds (one forward,
 one reversed), all restores verified. Configurations are frames x concurrent x
 zstd workers; D and G are the same setting and show the run-to-run spread.
 
-| cfg | frames x conc x workers | job MiB | save ms | 1st up ms | RSS MiB | CPU s | CPU % | archive MiB | ratio | zstd ctx MiB | order wait MiB | spool max MiB | spool heap MiB | compr util % | upload util % | restore ms | restore |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| E1 baseline | 1 x 1 x 0 | default | 4479 | 82 | 259.9 | 4.88 | 109 | 416.9 | 2.51 | 3.5 | 0.0 | 0.0 | 0.0 | 0 | 671 | 1595 | ok |
-| A | 1 x 1 x 4 | default | 1487 | 68 | 441.0 | 5.58 | 375 | 416.1 | 2.52 | 125.2 | 0.0 | 0.0 | 0.0 | 0 | 662 | 1614 | ok |
-| B | 1 x 1 x 8 | default | 1449 | 107 | 523.1 | 6.88 | 475 | 416.1 | 2.52 | 226.5 | 0.0 | 0.0 | 0.0 | 0 | 650 | 1772 | ok |
-| C | 2 x 2 x 0 | default | 3959 | 2001 | 239.3 | 6.32 | 160 | 417.2 | 2.51 | 7.0 | 264.8 | 317.3 | 21.4 | 132 | 10 | 1765 | ok |
-| D | 4 x 4 x 0 | default | 2401 | 1274 | 368.7 | 7.65 | 319 | 417.2 | 2.51 | 14.0 | 134.0 | 351.5 | 19.4 | 268 | 16 | 1634 | ok |
-| E | 2 x 2 x 2 | default | 2385 | 983 | 323.2 | 6.07 | 254 | 416.2 | 2.51 | 133.2 | 264.1 | 320.2 | 15.4 | 210 | 15 | 1753 | ok |
-| F | 4 x 4 x 2 | default | 1905 | 876 | 558.9 | 7.79 | 411 | 416.2 | 2.51 | 258.3 | 262.0 | 339.1 | 31.6 | 350 | 23 | 1714 | ok |
-| G | 4 x 4 x 0 | default | 2163 | 1113 | 377.7 | 7.30 | 338 | 417.2 | 2.51 | 14.0 | 134.0 | 352.2 | 29.7 | 283 | 17 | 1857 | ok |
-| H | 8 x 4 x 0 | default | 2307 | 844 | 412.6 | 8.07 | 353 | 417.2 | 2.51 | 27.9 | 273.0 | 319.5 | 13.2 | 293 | 21 | 2120 | ok |
-| I | 16 x 4 x 0 | default | 2291 | 969 | 401.5 | 8.96 | 391 | 417.2 | 2.51 | 55.9 | 219.1 | 318.8 | 36.2 | 313 | 23 | 1734 | ok |
-| J | 8 x 2 x 0 | default | 2903 | 712 | 308.9 | 6.48 | 223 | 417.2 | 2.51 | 27.9 | 102.0 | 157.9 | 11.2 | 177 | 13 | 1804 | ok |
-| K | 8 x 4 x 2 | default | 1725 | 667 | 560.6 | 8.27 | 480 | 416.2 | 2.51 | 508.6 | 274.8 | 335.7 | 41.6 | 400 | 25 | 1825 | ok |
+| cfg         | frames x conc x workers | job MiB | save ms | 1st up ms | RSS MiB | CPU s | CPU % | archive MiB | ratio | zstd ctx MiB | order wait MiB | spool max MiB | spool heap MiB | compr util % | upload util % | restore ms | restore |
+| ----------- | ----------------------: | ------: | ------: | --------: | ------: | ----: | ----: | ----------: | ----: | -----------: | -------------: | ------------: | -------------: | -----------: | ------------: | ---------: | ------- |
+| E1 baseline |               1 x 1 x 0 | default |    4479 |        82 |   259.9 |  4.88 |   109 |       416.9 |  2.51 |          3.5 |            0.0 |           0.0 |            0.0 |            0 |           671 |       1595 | ok      |
+| A           |               1 x 1 x 4 | default |    1487 |        68 |   441.0 |  5.58 |   375 |       416.1 |  2.52 |        125.2 |            0.0 |           0.0 |            0.0 |            0 |           662 |       1614 | ok      |
+| B           |               1 x 1 x 8 | default |    1449 |       107 |   523.1 |  6.88 |   475 |       416.1 |  2.52 |        226.5 |            0.0 |           0.0 |            0.0 |            0 |           650 |       1772 | ok      |
+| C           |               2 x 2 x 0 | default |    3959 |      2001 |   239.3 |  6.32 |   160 |       417.2 |  2.51 |          7.0 |          264.8 |         317.3 |           21.4 |          132 |            10 |       1765 | ok      |
+| D           |               4 x 4 x 0 | default |    2401 |      1274 |   368.7 |  7.65 |   319 |       417.2 |  2.51 |         14.0 |          134.0 |         351.5 |           19.4 |          268 |            16 |       1634 | ok      |
+| E           |               2 x 2 x 2 | default |    2385 |       983 |   323.2 |  6.07 |   254 |       416.2 |  2.51 |        133.2 |          264.1 |         320.2 |           15.4 |          210 |            15 |       1753 | ok      |
+| F           |               4 x 4 x 2 | default |    1905 |       876 |   558.9 |  7.79 |   411 |       416.2 |  2.51 |        258.3 |          262.0 |         339.1 |           31.6 |          350 |            23 |       1714 | ok      |
+| G           |               4 x 4 x 0 | default |    2163 |      1113 |   377.7 |  7.30 |   338 |       417.2 |  2.51 |         14.0 |          134.0 |         352.2 |           29.7 |          283 |            17 |       1857 | ok      |
+| H           |               8 x 4 x 0 | default |    2307 |       844 |   412.6 |  8.07 |   353 |       417.2 |  2.51 |         27.9 |          273.0 |         319.5 |           13.2 |          293 |            21 |       2120 | ok      |
+| I           |              16 x 4 x 0 | default |    2291 |       969 |   401.5 |  8.96 |   391 |       417.2 |  2.51 |         55.9 |          219.1 |         318.8 |           36.2 |          313 |            23 |       1734 | ok      |
+| J           |               8 x 2 x 0 | default |    2903 |       712 |   308.9 |  6.48 |   223 |       417.2 |  2.51 |         27.9 |          102.0 |         157.9 |           11.2 |          177 |            13 |       1804 | ok      |
+| K           |               8 x 4 x 2 | default |    1725 |       667 |   560.6 |  8.27 |   480 |       416.2 |  2.51 |        508.6 |          274.8 |         335.7 |           41.6 |          400 |            25 |       1825 | ok      |
 
 Order wait is the compressed bytes already spooled by finished fragments whose
 turn has not come. It is disk-backed, not heap-backed: each child writes its
@@ -891,18 +892,18 @@ verified. `job MiB` is `ZSTD_c_jobSize` in MiB; `default` is libzstd's automatic
 choice (about 8 MiB at level 3).
 
 | cfg | frames x conc x workers | job MiB | save ms | 1st up ms | RSS MiB | CPU s | CPU % | archive MiB | ratio | zstd ctx MiB | order wait MiB | spool max MiB | spool heap MiB | compr util % | upload util % | restore ms | restore |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| A | 1 x 1 x 4 | default | 2697 | 61 | 387.4 | 8.00 | 297 | 672.8 | 2.90 | 125.2 | 0.0 | 0.0 | 0.0 | 0 | 697 | 7057 | ok |
-| C | 2 x 2 x 0 | default | 5017 | 4327 | 173.0 | 6.50 | 129 | 671.7 | 2.90 | 7.0 | 671.7 | 671.7 | 6.6 | 113 | 10 | 6790 | ok |
-| E | 2 x 2 x 2 | default | 3703 | 3010 | 309.3 | 8.50 | 230 | 670.6 | 2.91 | 169.3 | 670.6 | 670.6 | 6.6 | 204 | 13 | 7014 | ok |
-| J | 8 x 2 x 0 | default | 4355 | 1324 | 222.0 | 5.00 | 115 | 671.7 | 2.90 | 27.9 | 366.1 | 489.2 | 19.5 | 149 | 15 | 7765 | ok |
-| L | 1 x 1 x 1 | default | 4636 | 50 | 369.9 | 6.00 | 129 | 672.8 | 2.90 | 57.3 | 0.0 | 0.0 | 0.0 | 0 | 699 | 7909 | ok |
-| M | 1 x 1 x 2 | default | 2908 | 51 | 409.1 | 7.00 | 241 | 672.8 | 2.90 | 98.7 | 0.0 | 0.0 | 0.0 | 0 | 697 | 7487 | ok |
-| N | 1 x 1 x 3 | default | 2649 | 67 | 394.4 | 8.00 | 302 | 672.8 | 2.90 | 116.0 | 0.0 | 0.0 | 0.0 | 0 | 694 | 7121 | ok |
-| O | 1 x 1 x 2 | 1 | 3231 | 36 | 264.8 | 7.00 | 217 | 696.6 | 2.80 | 11.0 | 0.0 | 0.0 | 0.0 | 0 | 700 | 7840 | ok |
-| P | 1 x 1 x 2 | 4 | 3023 | 41 | 361.6 | 7.00 | 232 | 675.9 | 2.88 | 50.6 | 0.0 | 0.0 | 0.0 | 0 | 699 | 7604 | ok |
-| Q | 1 x 1 x 4 | 1 | 2897 | 40 | 325.8 | 7.50 | 259 | 696.6 | 2.80 | 18.0 | 0.0 | 0.0 | 0.0 | 0 | 699 | 6925 | ok |
-| R | 1 x 1 x 4 | 4 | 2672 | 51 | 352.5 | 8.00 | 299 | 675.9 | 2.88 | 65.1 | 0.0 | 0.0 | 0.0 | 0 | 697 | 6701 | ok |
+| --- | ----------------------: | ------: | ------: | --------: | ------: | ----: | ----: | ----------: | ----: | -----------: | -------------: | ------------: | -------------: | -----------: | ------------: | ---------: | ------- |
+| A   |               1 x 1 x 4 | default |    2697 |        61 |   387.4 |  8.00 |   297 |       672.8 |  2.90 |        125.2 |            0.0 |           0.0 |            0.0 |            0 |           697 |       7057 | ok      |
+| C   |               2 x 2 x 0 | default |    5017 |      4327 |   173.0 |  6.50 |   129 |       671.7 |  2.90 |          7.0 |          671.7 |         671.7 |            6.6 |          113 |            10 |       6790 | ok      |
+| E   |               2 x 2 x 2 | default |    3703 |      3010 |   309.3 |  8.50 |   230 |       670.6 |  2.91 |        169.3 |          670.6 |         670.6 |            6.6 |          204 |            13 |       7014 | ok      |
+| J   |               8 x 2 x 0 | default |    4355 |      1324 |   222.0 |  5.00 |   115 |       671.7 |  2.90 |         27.9 |          366.1 |         489.2 |           19.5 |          149 |            15 |       7765 | ok      |
+| L   |               1 x 1 x 1 | default |    4636 |        50 |   369.9 |  6.00 |   129 |       672.8 |  2.90 |         57.3 |            0.0 |           0.0 |            0.0 |            0 |           699 |       7909 | ok      |
+| M   |               1 x 1 x 2 | default |    2908 |        51 |   409.1 |  7.00 |   241 |       672.8 |  2.90 |         98.7 |            0.0 |           0.0 |            0.0 |            0 |           697 |       7487 | ok      |
+| N   |               1 x 1 x 3 | default |    2649 |        67 |   394.4 |  8.00 |   302 |       672.8 |  2.90 |        116.0 |            0.0 |           0.0 |            0.0 |            0 |           694 |       7121 | ok      |
+| O   |               1 x 1 x 2 |       1 |    3231 |        36 |   264.8 |  7.00 |   217 |       696.6 |  2.80 |         11.0 |            0.0 |           0.0 |            0.0 |            0 |           700 |       7840 | ok      |
+| P   |               1 x 1 x 2 |       4 |    3023 |        41 |   361.6 |  7.00 |   232 |       675.9 |  2.88 |         50.6 |            0.0 |           0.0 |            0.0 |            0 |           699 |       7604 | ok      |
+| Q   |               1 x 1 x 4 |       1 |    2897 |        40 |   325.8 |  7.50 |   259 |       696.6 |  2.80 |         18.0 |            0.0 |           0.0 |            0.0 |            0 |           699 |       6925 | ok      |
+| R   |               1 x 1 x 4 |       4 |    2672 |        51 |   352.5 |  8.00 |   299 |       675.9 |  2.88 |         65.1 |            0.0 |           0.0 |            0.0 |            0 |           697 |       6701 | ok      |
 
 On the Linux save-wall vs peak-RSS axes the Pareto frontier is **N → R → Q
 → O → J → C** (sorted from fastest to smallest). A is dominated by R: the
@@ -940,21 +941,21 @@ prometheus Go module caches. Each repository ran on one `ubuntu-latest` VM,
 two rounds in forward/reverse variant order, with fresh keys, cache-hit checks
 and `go mod verify` after every restore; all 30 restores passed.
 
-| variant | save ms | restore ms | save RSS MiB | restore RSS MiB | archive MiB | hit / verify |
-|---|---:|---:|---:|---:|---:|---|
-| PAX-D1 (current, E1 off) | 6926 | 7460 | 349.5 | 354.5 | 649.1 | ok |
-| E1-fast (N: 1 x 1 x 3) | 7446 | 6999 | 331.6 | 348.6 | 649.1 | ok |
-| E1-balanced (R: 1 x 1 x 4, job 4 MiB) | 7366 | 7888 | 278.8 | 353.7 | 651.5 | ok |
-| E1-memory (C: 2 x 2 x 0) | 11066 | 8087 | 237.7 | 355.8 | 649.3 | ok |
-| actions/cache | 12650 | 14656 | 154.7 | 419.4 | - | ok |
+| variant                               | save ms | restore ms | save RSS MiB | restore RSS MiB | archive MiB | hit / verify |
+| ------------------------------------- | ------: | ---------: | -----------: | --------------: | ----------: | ------------ |
+| PAX-D1 (current, E1 off)              |    6926 |       7460 |        349.5 |           354.5 |       649.1 | ok           |
+| E1-fast (N: 1 x 1 x 3)                |    7446 |       6999 |        331.6 |           348.6 |       649.1 | ok           |
+| E1-balanced (R: 1 x 1 x 4, job 4 MiB) |    7366 |       7888 |        278.8 |           353.7 |       651.5 | ok           |
+| E1-memory (C: 2 x 2 x 0)              |   11066 |       8087 |        237.7 |           355.8 |       649.3 | ok           |
+| actions/cache                         |   12650 |      14656 |        154.7 |           419.4 |           - | ok           |
 
 Save wall ms by repository (mean of the two rounds):
 
-| repo | PAX-D1 | E1-fast | E1-balanced | E1-memory | actions/cache |
-|---|---:|---:|---:|---:|---:|
-| etcd | 6441 | 7527 | 7071 | 11142 | 14662 |
-| terraform | 6791 | 6351 | 6536 | 9246 | 11197 |
-| prometheus | 7547 | 8459 | 8492 | 12811 | 12091 |
+| repo       | PAX-D1 | E1-fast | E1-balanced | E1-memory | actions/cache |
+| ---------- | -----: | ------: | ----------: | --------: | ------------: |
+| etcd       |   6441 |    7527 |        7071 |     11142 |         14662 |
+| terraform  |   6791 |    6351 |        6536 |      9246 |         11197 |
+| prometheus |   7547 |    8459 |        8492 |     12811 |         12091 |
 
 E1-fast won save on terraform (-6.5%) but lost on etcd (+16.9%) and
 prometheus (+12.1%), for +7.5% overall; its restore was 6.2% faster overall
@@ -977,10 +978,10 @@ restored four times per variant per VM, alternating order and verifying each
 manifest. B used the released worker policy; C tried native batches directly
 in the parser. These are local archive reads, excluding cache service time.
 
-| VM (attempt) | Restore B → C, median [range] ms | CPU ms | Peak RSS MiB |
-|---|---|---:|---:|
-| AWS Xeon 6975P-C (1) | 425 [299–598] → 366 [362–377] | 710 → 505 | 97 → 85 |
-| Azure Xeon 6973P-C (2) | 534 [383–781] → 397 [382–443] | 760 → 535 | 98 → 85 |
+| VM (attempt)           | Restore B → C, median [range] ms |    CPU ms | Peak RSS MiB |
+| ---------------------- | -------------------------------- | --------: | -----------: |
+| AWS Xeon 6975P-C (1)   | 425 [299–598] → 366 [362–377]    | 710 → 505 |      97 → 85 |
+| Azure Xeon 6973P-C (2) | 534 [383–781] → 397 [382–443]    | 760 → 535 |      98 → 85 |
 
 System-wide full I/O stall time fell from 38–291 to 0–0.2 ms on AWS
 and 105–419 to 4–13 ms on Azure. This measures host pressure, not time
@@ -998,16 +999,16 @@ the subsequent `sync -f`. B = stock dirty thresholds (10% background, 20%
 foreground), C = 2/3 GiB, D = 64/256 MiB, E = stock with two writers
 instead of four. The temporary workflow restores the original thresholds.
 
-| Attempt / VM | Host | B | C | D | E | C program: full / openat, 4 threads |
-|---|---|---:|---:|---:|---:|---:|
-| 1 / 0 | Azure 9V74 | 7497 | 8033 | 17539 | 8584 | 2716 / 2609 |
-| 1 / 1 | Azure 7763 | 4832 | 4701 | 6313 | 5531 | 2672 / 2464 |
-| 1 / 2 | Azure 9V74 | 10376 | 8462 | 9437 | 8976 | 7343 / 2771 |
-| 1 / 3 | Azure 7763 | 4811 | 4715 | 6320 | 5469 | 2701 / 2487 |
-| 2 / 0 | AWS 6975P-C | 2532 | 2522 | 5767 | 2617 | 1046 / 999 |
-| 2 / 1 | Azure 8573C | 5505 | 5361 | 6991 | 5324 | 1932 / 1941 |
-| 2 / 2 | Azure 8573C | 6013 | 6016 | 7284 | 5896 | 6167 / 2096 |
-| 2 / 3 | Azure 9V74 | 6574 | 6840 | 7469 | 6671 | 2748 / 2615 |
+| Attempt / VM | Host        |     B |    C |     D |    E | C program: full / openat, 4 threads |
+| ------------ | ----------- | ----: | ---: | ----: | ---: | ----------------------------------: |
+| 1 / 0        | Azure 9V74  |  7497 | 8033 | 17539 | 8584 |                         2716 / 2609 |
+| 1 / 1        | Azure 7763  |  4832 | 4701 |  6313 | 5531 |                         2672 / 2464 |
+| 1 / 2        | Azure 9V74  | 10376 | 8462 |  9437 | 8976 |                         7343 / 2771 |
+| 1 / 3        | Azure 7763  |  4811 | 4715 |  6320 | 5469 |                         2701 / 2487 |
+| 2 / 0        | AWS 6975P-C |  2532 | 2522 |  5767 | 2617 |                          1046 / 999 |
+| 2 / 1        | Azure 8573C |  5505 | 5361 |  6991 | 5324 |                         1932 / 1941 |
+| 2 / 2        | Azure 8573C |  6013 | 6016 |  7284 | 5896 |                         6167 / 2096 |
+| 2 / 3        | Azure 9V74  |  6574 | 6840 |  7469 | 6671 |                         2748 / 2615 |
 
 The separate C program creates 15,000 directories under 256 existing
 packages and 300,000 files of 330 bytes each, including `futimens`. It
@@ -1033,12 +1034,12 @@ tested parent FD reuse in the actual local restore pipeline, without
 changing sysctls. Two samples per variant, median wall ms; all 32 manifests
 matched. The deeper queue keeps the 64 MiB payload cap.
 
-| Host | Stock | `openat` | 4096 queued | Both |
-|---|---:|---:|---:|---:|
-| AWS 6975P-C | 3598 | 2460 | 2522 | 2434 |
-| Azure 8573C | 4835 | 6029 | 5111 | 4937 |
-| Azure 9V45 | 5843 | 5718 | 7767 | 5693 |
-| Azure 9V74 | 8991 | 9685 | 10314 | 9781 |
+| Host        | Stock | `openat` | 4096 queued | Both |
+| ----------- | ----: | -------: | ----------: | ---: |
+| AWS 6975P-C |  3598 |     2460 |        2522 | 2434 |
+| Azure 8573C |  4835 |     6029 |        5111 | 4937 |
+| Azure 9V45  |  5843 |     5718 |        7767 | 5693 |
+| Azure 9V74  |  8991 |     9685 |       10314 | 9781 |
 
 The AWS baseline varied from 2869 to 4327 ms, and its full I/O pressure
 was higher than in every alternative. The isolated C result did not predict
@@ -1054,16 +1055,16 @@ repeated directory headers only once. E combines C and D. All times below
 are 300k medians in ms (two samples per label). The last two columns split
 out parts of baseline finalization, not time spent waiting during streaming.
 
-| Attempt / VM | Host | B | C | D | E | B directory metadata | B drain |
-|---|---|---:|---:|---:|---:|---:|---:|
-| 1 / 0 | AWS 6975P-C | 2442 | 2511 | 2380 | 2422 | 97 | 12 |
-| 1 / 1 | Azure 9V45 | 5258 | 5607 | 5421 | 5309 | 445 | 15 |
-| 1 / 2 | Azure 8573C | 5431 | 5491 | 5640 | 5736 | 626 | 16 |
-| 1 / 3 | Azure 9V74 | 6961 | 6728 | 6153 | 6841 | 1097 | 14 |
-| 2 / 0 | Azure 9V45 | 4802 | 4897 | 4629 | 4685 | 483 | 11 |
-| 2 / 1 | Azure 9V74 | 9501 | 8747 | 7461 | 7673 | 920 | 17 |
-| 2 / 2 | Azure 9V45 | 4952 | 4973 | 5254 | 5199 | 395 | 13 |
-| 2 / 3 | Azure 8370C | 3288 | 3206 | 3011 | 3448 | 221 | 15 |
+| Attempt / VM | Host        |    B |    C |    D |    E | B directory metadata | B drain |
+| ------------ | ----------- | ---: | ---: | ---: | ---: | -------------------: | ------: |
+| 1 / 0        | AWS 6975P-C | 2442 | 2511 | 2380 | 2422 |                   97 |      12 |
+| 1 / 1        | Azure 9V45  | 5258 | 5607 | 5421 | 5309 |                  445 |      15 |
+| 1 / 2        | Azure 8573C | 5431 | 5491 | 5640 | 5736 |                  626 |      16 |
+| 1 / 3        | Azure 9V74  | 6961 | 6728 | 6153 | 6841 |                 1097 |      14 |
+| 2 / 0        | Azure 9V45  | 4802 | 4897 | 4629 | 4685 |                  483 |      11 |
+| 2 / 1        | Azure 9V74  | 9501 | 8747 | 7461 | 7673 |                  920 |      17 |
+| 2 / 2        | Azure 9V45  | 4952 | 4973 | 5254 | 5199 |                  395 |      13 |
+| 2 / 3        | Azure 8370C | 3288 | 3206 | 3011 | 3448 |                  221 |      15 |
 
 All 128 manifests matched. At 300k, the median of the eight within-VM
 changes in wall time relative to B was +0.76% for C, −3.07% for D and
@@ -1092,12 +1093,12 @@ preallocated journal-free ext4 loop images mounted `noatime` (1/4 KiB
 blocks). Only C/D require explicit release. Unmount was measured after
 verification, so the kernel had additional time for writeback.
 
-| VM | CPU | A | B | C through build | C incl. release | D incl. release |
-|---|---|---:|---:|---:|---:|---:|
-| 0 | Xeon 8573C | 7438 | 6359 | 4836 | 9244 | 9874 |
-| 1 | EPYC 7763 | 11605 | 8674 | 7399 | 9852 | 11304 |
-| 2 | Xeon 8573C | 6941 | 6235 | 4220 | 8327 | 10115 |
-| 3 | EPYC 9V45 | 11183 | 7201 | 5600 | 11055 | 13253 |
+| VM  | CPU        |     A |    B | C through build | C incl. release | D incl. release |
+| --- | ---------- | ----: | ---: | --------------: | --------------: | --------------: |
+| 0   | Xeon 8573C |  7438 | 6359 |            4836 |            9244 |            9874 |
+| 1   | EPYC 7763  | 11605 | 8674 |            7399 |            9852 |           11304 |
+| 2   | Xeon 8573C |  6941 | 6235 |            4220 |            8327 |           10115 |
+| 3   | EPYC 9V45  | 11183 | 7201 |            5600 |           11055 |           13253 |
 
 The 1 KiB image reduced summed regular-file `st_blocks` from 1181 to
 296 MiB (counting hardlinked paths separately). This is not RAM usage or
@@ -1111,11 +1112,11 @@ temporary `noatime` bind mount and inherited `chattr +A` on a new restore
 root. The latter two prevented access-time changes on the sampled file.
 The table shows first read ms and total through Make (two samples).
 
-| Host | Read default / bind / inherited | Total default / inherited |
-|---|---:|---:|
-| Azure Xeon 8573C | 2592 / 1224 / 1238 | 8792 / 5407 |
-| Azure EPYC 9V45 | 2680 / 1613 / 1588 | 6424 / 5335 |
-| AWS Xeon 6975P-C | 1219 / 953 / 952 | 3230 / 4781 |
+| Host             | Read default / bind / inherited | Total default / inherited |
+| ---------------- | ------------------------------: | ------------------------: |
+| Azure Xeon 8573C |              2592 / 1224 / 1238 |               8792 / 5407 |
+| Azure EPYC 9V45  |              2680 / 1613 / 1588 |               6424 / 5335 |
+| AWS Xeon 6975P-C |                1219 / 953 / 952 |               3230 / 4781 |
 
 Three VMs completed all checks. A fourth (Azure 9V74) failed the manifest
 comparison on its first GNU tar extraction, before testing the other modes.
@@ -1134,16 +1135,16 @@ three observations in ms. Hit = restore + full read + incremental Make
 check. Paired totals use each sample's own times; verification and deletion
 of disposable trees are excluded.
 
-| Attempt / VM | Host | Read B/D | Hit A/B/D | Save + hit A/B/D |
-|---|---|---:|---:|---:|
-| 1 / 0 | AWS 6975P-C | 1210/941 | 4276/3297/3086 | 6543/4726/4512 |
-| 1 / 1 | Azure 8573C | 2448/1184 | 7514/6422/5291 | 10889/8297/7190 |
-| 1 / 2 | Azure 9V74 | 3197/1979 | 12255/8217/7562 | 17331/11089/10499 |
-| 1 / 3 | Azure 7763 | 2911/2006 | 13310/7782/6868 | 18916/10969/10136 |
-| 2 / 0 | Azure 9V45 | 2793/1701 | 10962/7195/6071 | 15117/9523/8566 |
-| 2 / 1 | AWS 6975P-C | 1248/961 | 4645/3432/3166 | 7136/4836/4648 |
-| 2 / 2 | Azure 9V74 | 3279/1984 | 12686/8084/7099 | 17778/10948/9941 |
-| 2 / 3 | Azure 9V45 | 2656/1564 | 9105/6317/5183 | 12240/7937/6847 |
+| Attempt / VM | Host        |  Read B/D |       Hit A/B/D |  Save + hit A/B/D |
+| ------------ | ----------- | --------: | --------------: | ----------------: |
+| 1 / 0        | AWS 6975P-C |  1210/941 |  4276/3297/3086 |    6543/4726/4512 |
+| 1 / 1        | Azure 8573C | 2448/1184 |  7514/6422/5291 |   10889/8297/7190 |
+| 1 / 2        | Azure 9V74  | 3197/1979 | 12255/8217/7562 | 17331/11089/10499 |
+| 1 / 3        | Azure 7763  | 2911/2006 | 13310/7782/6868 | 18916/10969/10136 |
+| 2 / 0        | Azure 9V45  | 2793/1701 | 10962/7195/6071 |   15117/9523/8566 |
+| 2 / 1        | AWS 6975P-C |  1248/961 |  4645/3432/3166 |    7136/4836/4648 |
+| 2 / 2        | Azure 9V74  | 3279/1984 | 12686/8084/7099 |  17778/10948/9941 |
+| 2 / 3        | Azure 9V45  | 2656/1564 |  9105/6317/5183 |   12240/7937/6847 |
 
 Read savings do not imply faster extraction. For example, on VM 1/1
 median restore was 3731 ms (B) vs 3861 ms (D). On VM 1/2 the three D
@@ -1165,14 +1166,14 @@ shared the same cache key. Each hit restored to a new target; previous
 outputs were renamed, not deleted. All 36 hits and Make checks passed.
 Only the first trial per VM is cold. Hit medians are over two samples.
 
-| Host | First label | First hit ms | Read B/D | Hit A/B/D ms |
-|---|---|---:|---:|---:|
-| Azure 9V45 | A | 11755 | 3163.5/1694.5 | 12066.5/10580/9359.5 |
-| Azure 9V74 | B | 20088 | 3547/2059.5 | 15028.5/17318/12242.5 |
-| Azure 6973P-C | D | 12582 | 2038/1003.5 | 8358/9107/10445 |
-| Azure 7763 | A | 13617 | 3103.5/2235.5 | 13877.5/9317.5/8668.5 |
-| Azure 7763 | B | 12683 | 3109.5/2180.5 | 12965.5/10672.5/7521.5 |
-| AWS 6975P-C | D | 10918 | 2126.5/955 | 7549.5/7527.5/8420 |
+| Host          | First label | First hit ms |      Read B/D |           Hit A/B/D ms |
+| ------------- | ----------- | -----------: | ------------: | ---------------------: |
+| Azure 9V45    | A           |        11755 | 3163.5/1694.5 |   12066.5/10580/9359.5 |
+| Azure 9V74    | B           |        20088 |   3547/2059.5 |  15028.5/17318/12242.5 |
+| Azure 6973P-C | D           |        12582 |   2038/1003.5 |        8358/9107/10445 |
+| Azure 7763    | A           |        13617 | 3103.5/2235.5 |  13877.5/9317.5/8668.5 |
+| Azure 7763    | B           |        12683 | 3109.5/2180.5 | 12965.5/10672.5/7521.5 |
+| AWS 6975P-C   | D           |        10918 |    2126.5/955 |     7549.5/7527.5/8420 |
 
 All six VMs had lower median first-read time with D. On the five Azure
 VMs, median within-VM reductions were 41.9% for reads and 11.5% for hits.
@@ -1189,14 +1190,14 @@ preserved child-before-parent order, modes and mtimes. A is still the
 official action. All 36 manifest and incremental checks passed. Values
 are medians of two samples in ms.
 
-| VM | Host | Directory S/P | Hit A/S/P |
-|---|---|---:|---:|
-| 0 | Azure 9V74 | 709/640 | 16339/11081.5/11151 |
-| 1 | AWS 6975P-C | 291/447.5 | 6143.5/6822.5/5793 |
-| 2 | Azure 8573C | 542/615.5 | 9607.5/8155/11098.5 |
-| 3 | AWS 6975P-C | 438.5/290.5 | 7214.5/6012.5/5638.5 |
-| 4 | Azure 9V74 | 992.5/1157 | 16038/15445/17280 |
-| 5 | Azure 7763 | 276.5/140.5 | 12798.5/8175.5/10338 |
+| VM  | Host        | Directory S/P |            Hit A/S/P |
+| --- | ----------- | ------------: | -------------------: |
+| 0   | Azure 9V74  |       709/640 |  16339/11081.5/11151 |
+| 1   | AWS 6975P-C |     291/447.5 |   6143.5/6822.5/5793 |
+| 2   | Azure 8573C |     542/615.5 |  9607.5/8155/11098.5 |
+| 3   | AWS 6975P-C |   438.5/290.5 | 7214.5/6012.5/5638.5 |
+| 4   | Azure 9V74  |    992.5/1157 |    16038/15445/17280 |
+| 5   | Azure 7763  |   276.5/140.5 | 12798.5/8175.5/10338 |
 
 Keep serial finalization: P reduced directory time on only three VMs and
 did not improve the median hit on any Azure VM. This does not establish
@@ -1214,14 +1215,14 @@ and resetting it afterwards. All 36 hits passed manifest and Make checks.
 Each row shows medians of two trials, in **32 (default) / 128 / 512**
 order. Each VM ran one permutation and its reverse.
 
-| VM | CPU | First setting | Device reads during restore | Hit through Make (ms) |
-|---|---|---:|---:|---:|
-| 0 | 9V74 | 32 | 6749/6615/6775 | 13521.5/10771.5/11453.5 |
-| 1 | 7763 | 128 | 7773.5/7821.5/6655 | 7457/8933/8547.5 |
-| 2 | 7763 | 512 | 7155.5/7219.5/7130.5 | 7755/8030.5/10011 |
-| 3 | 7763 | 32 | 7439.5/7025.5/7201 | 10327.5/8412.5/8280 |
-| 4 | 9V74 | 128 | 6350/6944.5/6758 | 15893.5/19736/17550.5 |
-| 5 | 7763 | 512 | 6905.5/6954.5/7720.5 | 8428.5/7951.5/10537 |
+| VM  | CPU  | First setting | Device reads during restore |   Hit through Make (ms) |
+| --- | ---- | ------------: | --------------------------: | ----------------------: |
+| 0   | 9V74 |            32 |              6749/6615/6775 | 13521.5/10771.5/11453.5 |
+| 1   | 7763 |           128 |          7773.5/7821.5/6655 |        7457/8933/8547.5 |
+| 2   | 7763 |           512 |        7155.5/7219.5/7130.5 |       7755/8030.5/10011 |
+| 3   | 7763 |            32 |          7439.5/7025.5/7201 |     10327.5/8412.5/8280 |
+| 4   | 9V74 |           128 |            6350/6944.5/6758 |   15893.5/19736/17550.5 |
+| 5   | 7763 |           512 |        6905.5/6954.5/7720.5 |     8428.5/7951.5/10537 |
 
 Median within-VM changes vs 32 were +0.66% / +0.02% in read count,
 −0.11% / +15.08% in restore time and −1.05% / +12.52% in hit time.
@@ -1242,12 +1243,12 @@ Times below include restore and consumer in ms. All 16 offline installs
 with scripts disabled installed `@actions/core`. All 16 Go builds reported
 zero recompiled packages and produced a runnable tool.
 
-| VM | CPU | npm ci B/D | go build B/D |
-|---|---|---:|---:|
-| 0 | 7763 | 6031.5/5609 | 1343.5/1375.5 |
-| 1 | 9V74 | 5062.5/5380 | 1998/1895 |
-| 2 | 8573C | 6652.5/6494.5 | 3243/3386.5 |
-| 3 | 9V74 | 4183/4644.5 | 1170/1187 |
+| VM  | CPU   |    npm ci B/D |  go build B/D |
+| --- | ----- | ------------: | ------------: |
+| 0   | 7763  |   6031.5/5609 | 1343.5/1375.5 |
+| 1   | 9V74  |   5062.5/5380 |     1998/1895 |
+| 2   | 8573C | 6652.5/6494.5 |   3243/3386.5 |
+| 3   | 9V74  |   4183/4644.5 |     1170/1187 |
 
 No consistent benefit: median within-VM changes were +1.95% (npm) and
 +1.92% (Go). These are small samples with substantial order effects.
@@ -1276,14 +1277,14 @@ from memory separately. All hashes agreed within each run. All range
 trials returned HTTP 206. Values are ms, with two observations for a
 single GET, one per range shape, three per local test.
 
-| Run/VM | Host | Receive 1/2/4/8 (4 MiB ranges) | 4 × 8/16 MiB | Decode | Native replay | Copy |
-|---|---|---:|---:|---:|---:|---:|
-| 1/2 | Azure 9V45 | 859/1151/781/592 | 684/826 | 181 | 44.0 | 8.7 |
-| 1/3 | Azure 9V74 | 881/861/684/671 | 799/772 | 198 | 35.2 | 9.3 |
-| 2/0 | Azure 7763 | 2076/1879/1534/1397 | 1610/1921 | 243 | 46.5 | 12.4 |
-| 2/1 | Azure 9V74 | 2592/1988/1545/1290 | 1607/1800 | 195 | 37.1 | 10.4 |
-| 2/2 | Azure 8370C | 1982/1900/1620/1389 | 1926/1810 | 236 | 35.8 | 23.5 |
-| 2/3 | AWS 6975P-C | 2487/2538/2087/1819 | 9670/2322 | 214 | 28.0 | 19.4 |
+| Run/VM | Host        | Receive 1/2/4/8 (4 MiB ranges) | 4 × 8/16 MiB | Decode | Native replay | Copy |
+| ------ | ----------- | -----------------------------: | -----------: | -----: | ------------: | ---: |
+| 1/2    | Azure 9V45  |               859/1151/781/592 |      684/826 |    181 |          44.0 |  8.7 |
+| 1/3    | Azure 9V74  |                881/861/684/671 |      799/772 |    198 |          35.2 |  9.3 |
+| 2/0    | Azure 7763  |            2076/1879/1534/1397 |    1610/1921 |    243 |          46.5 | 12.4 |
+| 2/1    | Azure 9V74  |            2592/1988/1545/1290 |    1607/1800 |    195 |          37.1 | 10.4 |
+| 2/2    | Azure 8370C |            1982/1900/1620/1389 |    1926/1810 |    236 |          35.8 | 23.5 |
+| 2/3    | AWS 6975P-C |            2487/2538/2087/1819 |    9670/2322 |    214 |          28.0 | 19.4 |
 
 Replay uses four C threads to create the same Go files from memory,
 including directories, modes and mtimes, with content verified afterwards.
@@ -1291,13 +1292,13 @@ Copy uses separate pre-touched memory. Neither measures a theoretical
 hardware limit. Stages overlap in streaming restores.
 
 | Run/VM | Go restore 1/4/8 | Go through build 1/4/8 | npm through install 1/4/8 |
-|---|---:|---:|---:|
-| 1/2 | 1288/1092/1048 | 1930/1746/1708 | 4292/4278/4250 |
-| 1/3 | 1114/1002/942 | 1738/1626/1576 | 5258/5007/4614 |
-| 2/0 | 2716/2110/1894 | 3406/2795/2572 | 7458/7151/6887 |
-| 2/1 | 2852/1926/2345 | 3454/2568/2960 | 6104/5696/5330 |
-| 2/2 | 2881/2122/1816 | 3550/2782/2504 | 6316/6627/7180 |
-| 2/3 | 3210/3002/2265 | 3742/3510/2774 | 5801/4826/4660 |
+| ------ | ---------------: | ---------------------: | ------------------------: |
+| 1/2    |   1288/1092/1048 |         1930/1746/1708 |            4292/4278/4250 |
+| 1/3    |    1114/1002/942 |         1738/1626/1576 |            5258/5007/4614 |
+| 2/0    |   2716/2110/1894 |         3406/2795/2572 |            7458/7151/6887 |
+| 2/1    |   2852/1926/2345 |         3454/2568/2960 |            6104/5696/5330 |
+| 2/2    |   2881/2122/1816 |         3550/2782/2504 |            6316/6627/7180 |
+| 2/3    |   3210/3002/2265 |         3742/3510/2774 |            5801/4826/4660 |
 
 Live trials used mirrored orders, two samples per variant with 4 MiB
 blocks, waiting for the first block before feeding the decoder. Across
@@ -1313,11 +1314,11 @@ the whole block arrives. Below are medians of within-VM changes from
 single GET (negative times are faster); RSS is the additional peak
 sampled process memory, not the requested range window.
 
-| First range / size | Go restore | Go through build | Go RSS | npm restore | npm through install | npm RSS |
-|---|---:|---:|---:|---:|---:|---:|
-| Buffered 4 MiB | −10.9% | −7.4% | +66.5 MiB | −14.2% | −1.8% | +52.8 MiB |
-| Streaming 4 MiB | −12.0% | −7.9% | +56.9 MiB | −10.5% | −2.1% | +41.4 MiB |
-| Streaming 2 MiB | −15.7% | −10.7% | +39.6 MiB | −20.8% | −2.8% | +37.3 MiB |
+| First range / size | Go restore | Go through build |    Go RSS | npm restore | npm through install |   npm RSS |
+| ------------------ | ---------: | ---------------: | --------: | ----------: | ------------------: | --------: |
+| Buffered 4 MiB     |     −10.9% |            −7.4% | +66.5 MiB |      −14.2% |               −1.8% | +52.8 MiB |
+| Streaming 4 MiB    |     −12.0% |            −7.9% | +56.9 MiB |      −10.5% |               −2.1% | +41.4 MiB |
+| Streaming 2 MiB    |     −15.7% |           −10.7% | +39.6 MiB |      −20.8% |               −2.8% | +37.3 MiB |
 
 The 2 MiB variant improved Go through build on all four VMs, but npm
 through install on only two. On the two VMs where single GET took about
@@ -1349,16 +1350,16 @@ The table shows median ms through the consumer over four rotations,
 in order **upstream / single / 4 × 4 MiB / 8 × 2 MiB**. Only the restore
 implementation varies; this is not a comparison of save formats.
 
-| Attempt / VM | Host | Go through build | npm through install |
-|---|---|---:|---:|
-| 1 / 0 | Azure 7763 | 1619/1408/1370/1380 | 5886/5718/5727/5661 |
-| 1 / 1 | Azure 9V74 | 1276/1161/1162/1156 | 4196/4086/4175/4098 |
-| 1 / 2 | Azure 7763 | 1490/1354/1354/1361 | 5825/5722/5686/5680 |
-| 1 / 3 | Azure 8573C | 1968/1930/1776/1674 | 5012/5034/4957/4840 |
-| 2 / 0 | Azure 8573C | 1986/2122/1856/1796 | 5222/5394/5198/5178 |
-| 2 / 1 | Azure 9V45 | 1800/1718/1637/1520 | 3925/3821/3885/3706 |
-| 2 / 2 | Azure 9V74 | 1316/1162/1142/1140 | 4215/4155/4152/4076 |
-| 2 / 3 | Azure 9V74 | 1310/1155/1168/1193 | 4322/4170/4190/4087 |
+| Attempt / VM | Host        |    Go through build | npm through install |
+| ------------ | ----------- | ------------------: | ------------------: |
+| 1 / 0        | Azure 7763  | 1619/1408/1370/1380 | 5886/5718/5727/5661 |
+| 1 / 1        | Azure 9V74  | 1276/1161/1162/1156 | 4196/4086/4175/4098 |
+| 1 / 2        | Azure 7763  | 1490/1354/1354/1361 | 5825/5722/5686/5680 |
+| 1 / 3        | Azure 8573C | 1968/1930/1776/1674 | 5012/5034/4957/4840 |
+| 2 / 0        | Azure 8573C | 1986/2122/1856/1796 | 5222/5394/5198/5178 |
+| 2 / 1        | Azure 9V45  | 1800/1718/1637/1520 | 3925/3821/3885/3706 |
+| 2 / 2        | Azure 9V74  | 1316/1162/1142/1140 | 4215/4155/4152/4076 |
+| 2 / 3        | Azure 9V74  | 1310/1155/1168/1193 | 4322/4170/4190/4087 |
 
 Across both attempts (256 successful hits), eight requests beat upstream
 on all eight VMs for both consumers by median within-VM reductions of
@@ -1400,11 +1401,11 @@ round, and stages can compete for cores. The ratio is the median of
 per-trial reference / restore, not a hardware utilization counter.
 
 | Azure VM | Decode A/B ms | C file replay ms | Restore A/B/C ms | A reference ratio | A gap ms |
-|---|---:|---:|---:|---:|---:|
-| 0 7763 | 219/164 | 59 | 1550/1596/1495 | 88% | 189 |
-| 1 9V74 | 179/135 | 60 | 573/515/512 | 56% | 248 |
-| 2 9V45 | 139/109 | 38 | 1609/1607/1563 | 93% | 117 |
-| 3 8573C | 228/179 | 52 | 613/609/542 | 55% | 275 |
+| -------- | ------------: | ---------------: | ---------------: | ----------------: | -------: |
+| 0 7763   |       219/164 |               59 |   1550/1596/1495 |               88% |      189 |
+| 1 9V74   |       179/135 |               60 |      573/515/512 |               56% |      248 |
+| 2 9V45   |       139/109 |               38 |   1609/1607/1563 |               93% |      117 |
+| 3 8573C  |       228/179 |               52 |      613/609/542 |               55% |      275 |
 
 B reduced process CPU time by 19.1% but improved median wall time by
 only 0.39% and added 67.5 MiB sampled peak RSS (medians of within-VM
@@ -1419,12 +1420,12 @@ chunks; B/C = 4 MiB writable and 512 KiB readable high-water marks with
 128/512 KiB chunks respectively. Same rotating Go workload and digest
 checks; all 36 builds were cache hits. Times in ms.
 
-| VM | Median receive probe | Restore A/B/C | Through build A/B/C |
-|---|---:|---:|---:|
-| Azure 8573C | 342 | 643/622/580 | 1297/1275/1227 |
-| Azure 9V45 | 1403 | 1660/1644/1696 | 2127/2117/2160 |
-| Azure 6973P-C | 362 | 646/590/518 | 1188/1094/1051 |
-| AWS 6975P-C | 1940 | 2237/2384/2491 | 2750/2901/3018 |
+| VM            | Median receive probe |  Restore A/B/C | Through build A/B/C |
+| ------------- | -------------------: | -------------: | ------------------: |
+| Azure 8573C   |                  342 |    643/622/580 |      1297/1275/1227 |
+| Azure 9V45    |                 1403 | 1660/1644/1696 |      2127/2117/2160 |
+| Azure 6973P-C |                  362 |    646/590/518 |      1188/1094/1051 |
+| AWS 6975P-C   |                 1940 | 2237/2384/2491 |      2750/2901/3018 |
 
 C improved both fast-receive VMs but regressed both slow ones. This
 sample alone cannot separate machine type from network performance.
@@ -1434,14 +1435,14 @@ isolated output chunk size on six Azure VMs. A/C are as above, but B
 now uses 512 KiB output with the original 64 KiB stream thresholds.
 All 54 live builds reused the Go package cache. Times in ms.
 
-| VM | Median receive probe | Restore A/B/C | Through build A/B/C |
-|---|---:|---:|---:|
-| 6973P-C | 242 | 551/552/521 | 1197/1160/1144 |
-| 9V45 | 696 | 944/1015/972 | 1543/1620/1583 |
-| 9V45 | 689 | 1009/935/1056 | 1502/1434/1563 |
-| 7763 | 226 | 582/571/559 | 1295/1349/1254 |
-| 7763 | 1008 | 1405/1419/1385 | 2138/2135/2163 |
-| 8573C | 973 | 1394/1352/1399 | 2114/2041/2085 |
+| VM      | Median receive probe |  Restore A/B/C | Through build A/B/C |
+| ------- | -------------------: | -------------: | ------------------: |
+| 6973P-C |                  242 |    551/552/521 |      1197/1160/1144 |
+| 9V45    |                  696 |   944/1015/972 |      1543/1620/1583 |
+| 9V45    |                  689 |  1009/935/1056 |      1502/1434/1563 |
+| 7763    |                  226 |    582/571/559 |      1295/1349/1254 |
+| 7763    |                 1008 | 1405/1419/1385 |      2138/2135/2163 |
+| 8573C   |                  973 | 1394/1352/1399 |      2114/2041/2085 |
 
 Changing only the chunk size reduced median restore time by 0.85%.
 Across both tuning runs, C improved restore and build on the four VMs
@@ -1457,20 +1458,20 @@ within 100 ms. The workload covers one size in that interval. Timings
 in ms are medians. Rows with zero activations measure run-to-run noise,
 not the speedup from changing buffers.
 
-| Attempt/VM | Host | Activations | Restore control/candidate | Through build control/candidate |
-|---|---|---:|---:|---:|
-| 1/0 | Azure 9V45 | 0/4 | 946/920 | 1666/1662 |
-| 1/1 | Azure 7763 | 4/4 | 594/535 | 1292/1242 |
-| 1/2 | Azure 9V74 | 0/4 | 901/924 | 1644/1666 |
-| 1/3 | AWS 6975P-C | 0/4 | 2234/2170 | 2720/2676 |
-| 1/4 | Azure 7763 | 0/4 | 1857/1798 | 2588/2517 |
-| 1/5 | Azure 9V74 | 0/4 | 1608/1673 | 2186/2256 |
-| 2/0 | Azure 7763 | 4/4 | 623/576 | 1342/1303 |
-| 2/1 | Azure 7763 | 4/4 | 657/557 | 1382/1278 |
-| 2/2 | Azure 7763 | 4/4 | 718/598 | 1510/1358 |
-| 2/3 | Azure 9V74 | 0/4 | 1804/2038 | 2450/2679 |
-| 2/4 | Azure 8573C | 0/4 | 1348/1405 | 1995/2106 |
-| 2/5 | AWS 6975P-C | 0/4 | 2364/2468 | 2872/2964 |
+| Attempt/VM | Host        | Activations | Restore control/candidate | Through build control/candidate |
+| ---------- | ----------- | ----------: | ------------------------: | ------------------------------: |
+| 1/0        | Azure 9V45  |         0/4 |                   946/920 |                       1666/1662 |
+| 1/1        | Azure 7763  |         4/4 |                   594/535 |                       1292/1242 |
+| 1/2        | Azure 9V74  |         0/4 |                   901/924 |                       1644/1666 |
+| 1/3        | AWS 6975P-C |         0/4 |                 2234/2170 |                       2720/2676 |
+| 1/4        | Azure 7763  |         0/4 |                 1857/1798 |                       2588/2517 |
+| 1/5        | Azure 9V74  |         0/4 |                 1608/1673 |                       2186/2256 |
+| 2/0        | Azure 7763  |         4/4 |                   623/576 |                       1342/1303 |
+| 2/1        | Azure 7763  |         4/4 |                   657/557 |                       1382/1278 |
+| 2/2        | Azure 7763  |         4/4 |                   718/598 |                       1510/1358 |
+| 2/3        | Azure 9V74  |         0/4 |                 1804/2038 |                       2450/2679 |
+| 2/4        | Azure 8573C |         0/4 |                 1348/1405 |                       1995/2106 |
+| 2/5        | AWS 6975P-C |         0/4 |                 2364/2468 |                       2872/2964 |
 
 All 96 Go builds reused the cache without recompilation. The four VMs
 where the gate fired were all Azure EPYC 7763. Median within-VM savings
@@ -1506,12 +1507,12 @@ first and eighth tree restore (same variant) gives the following ms.
 I/O pressure is the system-wide `full` stall delta during each restore;
 it cannot be attributed to one process.
 
-| VM | First/last variant | Restore first/last | I/O pressure first/last |
-|---|---|---:|---:|
-| Azure 8573C | U | 10668/3931 | 6956/883 |
-| AWS 6975P-C | M | 5325/2005 | 3112/22 |
-| Azure 9V74 | P | 10758/4597 | 6313/864 |
-| Azure 6973P-C | S | 5847/4217 | 1509/480 |
+| VM            | First/last variant | Restore first/last | I/O pressure first/last |
+| ------------- | ------------------ | -----------------: | ----------------------: |
+| Azure 8573C   | U                  |         10668/3931 |                6956/883 |
+| AWS 6975P-C   | M                  |          5325/2005 |                 3112/22 |
+| Azure 9V74    | P                  |         10758/4597 |                6313/864 |
+| Azure 6973P-C | S                  |          5847/4217 |                1509/480 |
 
 Keep both passes in the primary comparison. Report the second pass
 separately as a sensitivity check: it includes all four variants on
@@ -1530,16 +1531,16 @@ Median within-VM percentage change vs M, four VMs per cloud. Each
 triplet is restore / through build / including deletion. Negative is
 faster. Both-pass comparisons use each VM's mean of the two trials.
 
-| Cloud/workload | Variant | Both passes (%) | Second pass only (%) |
-|---|---|---:|---:|
-| Azure Go | P | −1.79/−1.50/−1.53 | −5.00/−4.46/−4.43 |
-| Azure Go | S | +3.35/+1.65/+1.51 | −6.05/−6.79/−6.67 |
-| Azure tree | P | −0.34/+0.03/−0.93 | −0.41/+0.35/−0.58 |
-| Azure tree | S | +58.67/+33.83/+24.24 | +48.40/+26.20/+15.93 |
-| AWS Go | P | −6.05/−4.65/−4.62 | −9.31/−4.90/−4.81 |
-| AWS Go | S | −1.25/−1.32/−1.37 | −14.09/−8.47/−8.35 |
-| AWS tree | P | −17.05/−13.76/−11.18 | +0.36/+0.45/+0.94 |
-| AWS tree | S | −3.57/−3.68/−5.37 | +31.11/+18.21/+11.37 |
+| Cloud/workload | Variant |      Both passes (%) | Second pass only (%) |
+| -------------- | ------- | -------------------: | -------------------: |
+| Azure Go       | P       |    −1.79/−1.50/−1.53 |    −5.00/−4.46/−4.43 |
+| Azure Go       | S       |    +3.35/+1.65/+1.51 |    −6.05/−6.79/−6.67 |
+| Azure tree     | P       |    −0.34/+0.03/−0.93 |    −0.41/+0.35/−0.58 |
+| Azure tree     | S       | +58.67/+33.83/+24.24 | +48.40/+26.20/+15.93 |
+| AWS Go         | P       |    −6.05/−4.65/−4.62 |    −9.31/−4.90/−4.81 |
+| AWS Go         | S       |    −1.25/−1.32/−1.37 |   −14.09/−8.47/−8.35 |
+| AWS tree       | P       | −17.05/−13.76/−11.18 |    +0.36/+0.45/+0.94 |
+| AWS tree       | S       |    −3.57/−3.68/−5.37 | +31.11/+18.21/+11.37 |
 
 Rotation balances the full matrix, not each cloud. Neither Azure M
 nor AWS U ran first on tree. U vs M on Azure tree moved from +34.89%
@@ -1552,9 +1553,9 @@ Keep the current worker policy.
 Azure M phase medians (ms, both passes):
 
 | Workload | Restore | Read | Consumer | Delete | Inclusive | Last ready estimate | Pack | Post | Capacity wait | Drain | Terminate | Directory metadata |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Go | 1160 | — | 635 | 41 | 1834 | 25 | 14 | 10 | 0 | 0.14 | 5 | 2 |
-| Tree | 3996 | 2619 | 221 | 3803 | 10640 | 31 | 160 | 237 | 496 | 0.65 | 5 | 471 |
+| -------- | ------: | ---: | -------: | -----: | --------: | ------------------: | ---: | ---: | ------------: | ----: | --------: | -----------------: |
+| Go       |    1160 |    — |      635 |     41 |      1834 |                  25 |   14 |   10 |             0 |  0.14 |         5 |                  2 |
+| Tree     |    3996 | 2619 |      221 |   3803 |     10640 |                  31 |  160 |  237 |           496 |  0.65 |         5 |                471 |
 
 Medians are independent. Worker processing summed across threads was
 67/8892 ms for 16.27/91.91 MiB of payload (16.59/124.90 MiB packed).
@@ -1595,18 +1596,18 @@ replays and Action restores passed the scan, both manifests and the
 20-then-zero rebuild checks. The seed contained 302,001 regular files
 and 96,374,972 payload bytes. Save took 2,984 ms.
 
-| VM / device | First condition | First/repeat ms | Full I/O stall ms | Device read ops | First read MiB |
-|---|---|---:|---:|---:|---:|
-| 0 Azure 9V45 NVMe | dirs | 667/625 | 272/85 | 1/0 | <0.1 |
-| 1 AWS 6975P-C EBS + NVMe | empty | 8866/896 | 7500/21 | 11614/0 | 45.4 |
-| 2 Azure 7763 Virtual Disk | data | 12806/2879 | 9022/376 | 11996/0 | 46.9 |
-| 3 Azure 9V74 NVMe | full | 13073/3752 | 9539/943 | 11608/0 | 45.5 |
-| 4 Azure 9V74 NVMe | action | 15689/4522 | 10011/683 | 7314/1 | 28.7 |
-| 5 Azure 9V74 NVMe | dirs | 838/803 | 423/278 | 1/0 | <0.1 |
-| 6 Azure 7763 Virtual Disk | empty | 8804/2170 | 5976/153 | 14000/0 | 54.7 |
-| 7 Azure 8573C NVMe | data | 9646/2415 | 7396/838 | 9434/0 | 37.0 |
-| 8 Azure 7763 Virtual Disk | full | 11992/3559 | 7855/397 | 13042/0 | 51.1 |
-| 9 Azure 9V74 NVMe | action | 14319/4035 | 9773/724 | 7377/1 | 29.0 |
+| VM / device               | First condition | First/repeat ms | Full I/O stall ms | Device read ops | First read MiB |
+| ------------------------- | --------------- | --------------: | ----------------: | --------------: | -------------: |
+| 0 Azure 9V45 NVMe         | dirs            |         667/625 |            272/85 |             1/0 |           <0.1 |
+| 1 AWS 6975P-C EBS + NVMe  | empty           |        8866/896 |           7500/21 |         11614/0 |           45.4 |
+| 2 Azure 7763 Virtual Disk | data            |      12806/2879 |          9022/376 |         11996/0 |           46.9 |
+| 3 Azure 9V74 NVMe         | full            |      13073/3752 |          9539/943 |         11608/0 |           45.5 |
+| 4 Azure 9V74 NVMe         | action          |      15689/4522 |         10011/683 |          7314/1 |           28.7 |
+| 5 Azure 9V74 NVMe         | dirs            |         838/803 |           423/278 |             1/0 |           <0.1 |
+| 6 Azure 7763 Virtual Disk | empty           |       8804/2170 |          5976/153 |         14000/0 |           54.7 |
+| 7 Azure 8573C NVMe        | data            |       9646/2415 |          7396/838 |          9434/0 |           37.0 |
+| 8 Azure 7763 Virtual Disk | full            |      11992/3559 |          7855/397 |         13042/0 |           51.1 |
+| 9 Azure 9V74 NVMe         | action          |      14319/4035 |          9773/724 |          7377/1 |           29.0 |
 
 On VM 6 empty-file creation alone reproduced the large first-use
 penalty. Summed thread time in exclusive open fell from 32.9 to 6.6 s;
@@ -1623,12 +1624,12 @@ gap was 718 ms. Full replay uses a different creation order and timing
 boundary, so its 84.1% median ratio to Action is a comparison, not a
 hardware utilization figure.
 
-| Variant vs baseline, Azure | Restore | Scan | Through build | CPU | Through-build wins |
-|---|---:|---:|---:|---:|---:|
-| Phased writes | −0.74% | +1.43% | −0.10% | −2.28% | 5/9 |
-| Check directory modes | +1.57% | +1.47% | +1.13% | +0.34% | 3/9 |
-| No-atime | +0.04% | −38.60% | −15.59% | −0.31% | 9/9 |
-| Coalesce messages | +0.21% | +0.37% | −0.68% | −0.43% | 5/9 |
+| Variant vs baseline, Azure | Restore |    Scan | Through build |    CPU | Through-build wins |
+| -------------------------- | ------: | ------: | ------------: | -----: | -----------------: |
+| Phased writes              |  −0.74% |  +1.43% |        −0.10% | −2.28% |                5/9 |
+| Check directory modes      |  +1.57% |  +1.47% |        +1.13% | +0.34% |                3/9 |
+| No-atime                   |  +0.04% | −38.60% |       −15.59% | −0.31% |                9/9 |
+| Coalesce messages          |  +0.21% |  +0.37% |        −0.68% | −0.43% |                5/9 |
 
 These are medians of paired percentage changes, one pair per VM.
 Checking modes skipped 15,260 chmod calls but added lookups. Coalescing
@@ -1664,14 +1665,14 @@ inodes, 15,680 inodes per group and the actual table starts from
 reported lost. The two AWS device-mapper volumes had no matching
 physical requests; they are excluded from this attribution.
 
-| Azure median | 4 workers | 12 workers |
-|---|---:|---:|
-| Fresh restore, ms (5 distinct hosts each) | 11934 | 10307 |
-| Fresh through Make, ms | 14435 | 12669 |
-| Repeated restore, ms (10 shared hosts) | 4451 | 4600 |
-| Repeated through Make, ms | 6693 | 6880 |
-| Repeated process CPU, ms | 9064 | 10130 |
-| Repeated peak RSS, MiB | 122 | 171 |
+| Azure median                              | 4 workers | 12 workers |
+| ----------------------------------------- | --------: | ---------: |
+| Fresh restore, ms (5 distinct hosts each) |     11934 |      10307 |
+| Fresh through Make, ms                    |     14435 |      12669 |
+| Repeated restore, ms (10 shared hosts)    |      4451 |       4600 |
+| Repeated through Make, ms                 |      6693 |       6880 |
+| Repeated process CPU, ms                  |      9064 |      10130 |
+| Repeated peak RSS, MiB                    |       122 |        171 |
 
 Different host mixes preclude attributing the fresh median difference
 to the worker policy. On paired repeats twelve workers increased time
@@ -1703,13 +1704,13 @@ This experiment used directory polling. The optional v0.2.0 implementation
 instead receives inode numbers directly from the extractor.
 
 | Attempt, Azure | Hosts | Restore ms | Through Make ms | Full I/O stall ms | Device reads | Read MiB | First minus repeat restore ms |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| 1 control | 6 | 10858 | 13256 | 5763 | 7310 | 28.8 | 6580 |
-| 1 advice | 5 | 4728 | 7149 | 1182 | 511 | 102.3 | 566 |
-| 2 control | 5 | 9868 | 11903 | 4451 | 7830 | 30.7 | 4607 |
-| 2 advice | 6 | 4993 | 6751 | 1558 | 478 | 100.3 | 1256 |
-| Both control | 11 | 10431 | 12403 | 4856 | 7403 | 29.1 | 5721 |
-| Both advice | 11 | 4930 | 7050 | 1397 | 499 | 102.0 | 718 |
+| -------------- | ----: | ---------: | --------------: | ----------------: | -----------: | -------: | ----------------------------: |
+| 1 control      |     6 |      10858 |           13256 |              5763 |         7310 |     28.8 |                          6580 |
+| 1 advice       |     5 |       4728 |            7149 |              1182 |          511 |    102.3 |                           566 |
+| 2 control      |     5 |       9868 |           11903 |              4451 |         7830 |     30.7 |                          4607 |
+| 2 advice       |     6 |       4993 |            6751 |              1558 |          478 |    100.3 |                          1256 |
+| Both control   |    11 |      10431 |           12403 |              4856 |         7403 |     29.1 |                          5721 |
+| Both advice    |    11 |       4930 |            7050 |              1397 |          499 |    102.0 |                           718 |
 
 All 48 restores on 22 Azure and two AWS hosts passed the scan, manifest
 and Make checks. All 12 helpers exited on stdin closure with no advice
@@ -1739,10 +1740,10 @@ First-trial medians below are in ms on five Azure VMs per arm. Each
 column is aggregated separately; cumulative timings are computed per
 trial before taking medians.
 
-| Policy | Restore | Through Make | Delete alone | Through deletion | Through `sync -f` | Device reads | Read MiB |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Control | 13946 | 16273 | 21044 | 38474 | 38727 | 7050 | 27.7 |
-| Advice | 7287 | 9500 | 21260 | 27179 | 27353 | 488 | 99.3 |
+| Policy  | Restore | Through Make | Delete alone | Through deletion | Through `sync -f` | Device reads | Read MiB |
+| ------- | ------: | -----------: | -----------: | ---------------: | ----------------: | -----------: | -------: |
+| Control |   13946 |        16273 |        21044 |            38474 |             38727 |         7050 |     27.7 |
+| Advice  |    7287 |         9500 |        21260 |            27179 |             27353 |          488 |     99.3 |
 
 The advised group was 41.6% faster through Make and 29.4% faster
 through deletion. Deletion itself did not improve. On EPYC 9V74 alone
@@ -1771,16 +1772,16 @@ compares A (`actions/cache` at `55cc834`), B (published `v0.1.0` at
 the reverse of each order. Times below are medians of three samples in ms;
 totals are medians of paired save + restore, not sums of medians.
 
-| Attempt / VM | Cloud / CPU | 30k restore A/B/C | 30k total A/B/C | 300k total A/B/C |
-|---|---|---:|---:|---:|
-| 1 / 1 | Azure EPYC 7763 | 1584/1356/1380 | 2843/2122/2119 | 14535/7323/7369 |
-| 1 / 2 | AWS Xeon 6975P-C | 2128/1494/1281 | 3874/2692/2507 | 9081/6381/5880 |
-| 1 / 3 | Azure EPYC 9V45 | 1353/1406/1418 | 2502/2140/2091 | 11979/7295/7327 |
-| 1 / 4 | Azure EPYC 7763 | 2318/1619/1655 | 4059/2822/2847 | 16482/8665/8395 |
-| 2 / 1 | Azure EPYC 9V74 | 969/838/1260 | 1737/1335/1753 | 12881/9546/9475 |
-| 2 / 2 | Azure Xeon 8573C | 796/1175/628 | 1601/1692/1118 | 8668/8122/8265 |
-| 2 / 3 | Azure EPYC 7763 | 1195/1158/1154 | 1981/1729/1694 | 13925/7160/7029 |
-| 2 / 4 | Azure EPYC 9V74 | 980/1541/1444 | 1727/2092/1972 | 13381/10279/11087 |
+| Attempt / VM | Cloud / CPU      | 30k restore A/B/C | 30k total A/B/C |  300k total A/B/C |
+| ------------ | ---------------- | ----------------: | --------------: | ----------------: |
+| 1 / 1        | Azure EPYC 7763  |    1584/1356/1380 |  2843/2122/2119 |   14535/7323/7369 |
+| 1 / 2        | AWS Xeon 6975P-C |    2128/1494/1281 |  3874/2692/2507 |    9081/6381/5880 |
+| 1 / 3        | Azure EPYC 9V45  |    1353/1406/1418 |  2502/2140/2091 |   11979/7295/7327 |
+| 1 / 4        | Azure EPYC 7763  |    2318/1619/1655 |  4059/2822/2847 |   16482/8665/8395 |
+| 2 / 1        | Azure EPYC 9V74  |      969/838/1260 |  1737/1335/1753 |   12881/9546/9475 |
+| 2 / 2        | Azure Xeon 8573C |      796/1175/628 |  1601/1692/1118 |    8668/8122/8265 |
+| 2 / 3        | Azure EPYC 7763  |    1195/1158/1154 |  1981/1729/1694 |   13925/7160/7029 |
+| 2 / 4        | Azure EPYC 9V74  |     980/1541/1444 |  1727/2092/1972 | 13381/10279/11087 |
 
 On AWS (attempt 1), 30k restore ranged from 1480–1510 ms for B and
 1280–1360 ms for C. Median CPU time fell from 770 to 460 ms and peak RSS
@@ -1804,10 +1805,10 @@ uses `maxPending` 2048; C is the adopted lean pool with `maxPending` 1024 and
 a 64 MiB payload bound. Medians of two interleaved samples: total ms for
 3k/30k/300k, 300k B→C, and restore peak RSS MiB B→C (A).
 
-| job | CPU | 3k A→C | 30k A→C | 300k A→C | 300k B→C | restore RSS B→C (A) |
-|---|---:|---:|---:|---:|---:|---:|
-| race-1 (16671318447) | EPYC 9V45 | 1418.5→871 | 2555.5→2070.5 | 11881→7290 | 7491.5→7290 | 120.5→119.1 (118.4) |
-| race-2 (16671084391) | EPYC 7763 | 2519→1552.5 | 4042→2968.5 | 16331→8420.5 | 8255.5→8420.5 | 124.9→117.8 (112.6) |
+| job                  |       CPU |      3k A→C |       30k A→C |     300k A→C |      300k B→C | restore RSS B→C (A) |
+| -------------------- | --------: | ----------: | ------------: | -----------: | ------------: | ------------------: |
+| race-1 (16671318447) | EPYC 9V45 |  1418.5→871 | 2555.5→2070.5 |   11881→7290 |   7491.5→7290 | 120.5→119.1 (118.4) |
+| race-2 (16671084391) | EPYC 7763 | 2519→1552.5 |   4042→2968.5 | 16331→8420.5 | 8255.5→8420.5 | 124.9→117.8 (112.6) |
 
 C is not universally faster: at 300k it beat B in race-1 and lost in race-2.
 The A→C gain ranges from about 1.2x to 1.9x, not a universal 2x. Only 300k
@@ -1820,23 +1821,23 @@ was verified in both directions on both jobs.
 
 300,000 files, median of the interleaved samples (seconds):
 
-| run | label | variant | save | restore | total |
-|---|---|---|---:|---:|---:|
-| [49094787717](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49094787717) | A | upstream actions/cache | 4.9 | 9.8 | 14.8 |
-| 49094787717 | B | previous adaptive Linux build | 5.1 | 8.8 | 13.9 |
-| [49095266178](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49095266178) | A | upstream actions/cache | 5.4 | 9.7 | 15.0 |
-| 49095266178 | B | single-pass save, JS writer, 2 workers | 2.4 | 8.6 | 11.0 |
-| 49095266178 | C | native writer, 2 workers | 2.4 | 6.9 | 9.4 |
-| 49095266178 | D | native writer, 3 workers | 2.4 | 6.1 | 8.6 |
-| 49095266178 | E | native writer, 4 workers | 2.4 | 5.9 | 8.4 |
-| [49095811202](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49095811202) | A | upstream actions/cache | 4.0 | 5.3 | 9.3 |
-| 49095811202 | B | updated JS save, native writer, 3 workers | 2.5 | 3.9 | 6.4 |
-| 49095811202 | C | B + native read | 2.6 | 3.6 | 6.2 |
-| 49095811202 | D | C + openat, 4 parallel workers | 2.5 | 3.7 | 6.3 |
-| [49096057655](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49096057655) | A | upstream actions/cache | 4.9 | 9.3 | 14.2 |
-| 49096057655 | B | production defaults (native writer, 3 workers) | 3.0 | 7.0 | 10.0 |
-| 49096057655 | C | B + 4 write workers | 2.9 | 6.6 | 9.4 |
-| 49096057655 | D | C + GC disabled | 2.9 | 6.5 | 9.4 |
+| run                                                                                     | label | variant                                        | save | restore | total |
+| --------------------------------------------------------------------------------------- | ----- | ---------------------------------------------- | ---: | ------: | ----: |
+| [49094787717](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49094787717) | A     | upstream actions/cache                         |  4.9 |     9.8 |  14.8 |
+| 49094787717                                                                             | B     | previous adaptive Linux build                  |  5.1 |     8.8 |  13.9 |
+| [49095266178](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49095266178) | A     | upstream actions/cache                         |  5.4 |     9.7 |  15.0 |
+| 49095266178                                                                             | B     | single-pass save, JS writer, 2 workers         |  2.4 |     8.6 |  11.0 |
+| 49095266178                                                                             | C     | native writer, 2 workers                       |  2.4 |     6.9 |   9.4 |
+| 49095266178                                                                             | D     | native writer, 3 workers                       |  2.4 |     6.1 |   8.6 |
+| 49095266178                                                                             | E     | native writer, 4 workers                       |  2.4 |     5.9 |   8.4 |
+| [49095811202](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49095811202) | A     | upstream actions/cache                         |  4.0 |     5.3 |   9.3 |
+| 49095811202                                                                             | B     | updated JS save, native writer, 3 workers      |  2.5 |     3.9 |   6.4 |
+| 49095811202                                                                             | C     | B + native read                                |  2.6 |     3.6 |   6.2 |
+| 49095811202                                                                             | D     | C + openat, 4 parallel workers                 |  2.5 |     3.7 |   6.3 |
+| [49096057655](https://github.com/yoshi-taka/fast-cache-action/actions/runs/49096057655) | A     | upstream actions/cache                         |  4.9 |     9.3 |  14.2 |
+| 49096057655                                                                             | B     | production defaults (native writer, 3 workers) |  3.0 |     7.0 |  10.0 |
+| 49096057655                                                                             | C     | B + 4 write workers                            |  2.9 |     6.6 |   9.4 |
+| 49096057655                                                                             | D     | C + GC disabled                                |  2.9 |     6.5 |   9.4 |
 
 Each label appears twice per size in an interleaved order (`ABBA`,
 `ABCDEEDCBA` or `ABCDDCBA`), so a median is the midpoint of two samples;
@@ -1862,14 +1863,14 @@ the fast parent path, with 64-wide and 256-wide write batches respectively.
 Medians of two interleaved samples: totals in seconds, restore peak RSS in MiB
 (30k / 300k).
 
-| job | CPU | label | 30k total | 300k total | restore RSS |
-|---|---|---:|---:|---:|---:|
-| race-1 | AMD | A | 2.18 | 13.63 | 89 / 122 |
-| race-1 | AMD | B | 1.79 | 7.14 | 95 / 111 |
-| race-1 | AMD | C | 1.80 | 6.63 | 94 / 123 |
-| race-2 | Intel | A | 3.54 | 10.95 | 88 / 115 |
-| race-2 | Intel | B | 2.68 | 6.70 | 96 / 112 |
-| race-2 | Intel | C | 2.73 | 6.43 | 93 / 122 |
+| job    | CPU   | label | 30k total | 300k total | restore RSS |
+| ------ | ----- | ----: | --------: | ---------: | ----------: |
+| race-1 | AMD   |     A |      2.18 |      13.63 |    89 / 122 |
+| race-1 | AMD   |     B |      1.79 |       7.14 |    95 / 111 |
+| race-1 | AMD   |     C |      1.80 |       6.63 |    94 / 123 |
+| race-2 | Intel |     A |      3.54 |      10.95 |    88 / 115 |
+| race-2 | Intel |     B |      2.68 |       6.70 |    96 / 112 |
+| race-2 | Intel |     C |      2.73 |       6.43 |    93 / 122 |
 
 The untimed 30k reciprocal check passed in both directions (A save → B
 restore and B save → A restore) in both jobs. Restore RSS is
@@ -1934,10 +1935,10 @@ all measurements; `linux-ab` artifact 16668345151 contains `measure.log` and
 all nine `samples.jsonl` records. Each reported 315,707 entries, 300,000 files
 and zero async file handles. Excluding one A warm-up, order was ABBAABBA.
 
-| version | wall samples (ms) | median wall | CPU ms | finish ms | peak RSS MiB |
-|---|---|---:|---:|---:|---:|
-| A | 6448, 6088, 6181, 6003 | 6135 | 10824 | 1807 | 101.0 |
-| B | 4609, 4510, 4533, 4560 | 4547 | 8398 | 620 | 101.6 |
+| version | wall samples (ms)      | median wall | CPU ms | finish ms | peak RSS MiB |
+| ------- | ---------------------- | ----------: | -----: | --------: | -----------: |
+| A       | 6448, 6088, 6181, 6003 |        6135 |  10824 |      1807 |        101.0 |
+| B       | 4609, 4510, 4533, 4560 |        4547 |   8398 |       620 |        101.6 |
 
 Wall time fell 25.9% and CPU time 22.4%. Phase medians are independent;
 `finish` includes draining writers, hardlinks and directory metadata.
@@ -1963,15 +1964,15 @@ VM activity. Applying the direct write rate to all bytes would predict about
 Fixture: 300,000 files, 90.7 MiB, 15,000 package directories. Median of 3 runs
 on `ubuntu-latest` (commit `01d625d`):
 
-| benchmark | wall ms | cpu ms | peak RSS MiB | archive MiB |
-|---|---:|---:|---:|---:|
-| save, ours (framed fragments) | 4,760 | 1,389* | 64 | 7.87 |
-| save through local v2 upload | 4,799 | 1,457* | 163 | 7.87 |
-| save, tar + zstdmt | 3,598 | — | 44 | 16.64 |
-| restore, ours (single stream) | 9,755 | 24,256 | 82 | — |
-| restore, frame-aware baseline | 10,596 | 24,245 | 81 | — |
-| restore, tar + unzstd | 10,200 | — | 7 | — |
-| download + restore, ours (local HTTP) | 11,723 | 24,057 | 103 | — |
+| benchmark                             | wall ms | cpu ms | peak RSS MiB | archive MiB |
+| ------------------------------------- | ------: | -----: | -----------: | ----------: |
+| save, ours (framed fragments)         |   4,760 | 1,389* |           64 |        7.87 |
+| save through local v2 upload          |   4,799 | 1,457* |          163 |        7.87 |
+| save, tar + zstdmt                    |   3,598 |      — |           44 |       16.64 |
+| restore, ours (single stream)         |   9,755 | 24,256 |           82 |           — |
+| restore, frame-aware baseline         |  10,596 | 24,245 |           81 |           — |
+| restore, tar + unzstd                 |  10,200 |      — |            7 |           — |
+| download + restore, ours (local HTTP) |  11,723 | 24,057 |          103 |           — |
 
 \* Parent-process CPU only; tar/read work runs in child processes.
 
@@ -1987,15 +1988,15 @@ restore slower, so it was not adopted.
 Fixture: 100,000 files (smaller macOS runner disk), median of 3 runs (commit
 `9cc722a`):
 
-| benchmark | wall ms | cpu ms | peak RSS MiB | archive MiB |
-|---|---:|---:|---:|---:|
-| save, ours (`Bun.file` read-ahead) | 16,092 | 1,877 | 25 | 2.53 |
-| save through local v2 upload | 11,589 | 1,321 | 49 | 2.53 |
-| save, BSD tar + zstd | 19,378 | 9,480 | — | 5.83 |
-| restore, ours (single stream) | 16,401 | 19,526 | 44 | — |
-| restore, frame-aware (production) | 13,145 | 20,163 | 46 | — |
-| restore, BSD tar + unzstd | 14,228 | 12,860 | — | — |
-| download + restore, ours (local HTTP) | 14,518 | 19,386 | 52 | — |
+| benchmark                             | wall ms | cpu ms | peak RSS MiB | archive MiB |
+| ------------------------------------- | ------: | -----: | -----------: | ----------: |
+| save, ours (`Bun.file` read-ahead)    |  16,092 |  1,877 |           25 |        2.53 |
+| save through local v2 upload          |  11,589 |  1,321 |           49 |        2.53 |
+| save, BSD tar + zstd                  |  19,378 |  9,480 |            — |        5.83 |
+| restore, ours (single stream)         |  16,401 | 19,526 |           44 |           — |
+| restore, frame-aware (production)     |  13,145 | 20,163 |           46 |           — |
+| restore, BSD tar + unzstd             |  14,228 | 12,860 |            — |           — |
+| download + restore, ours (local HTTP) |  14,518 | 19,386 |           52 |           — |
 
 The macOS runner is noticeably slower and more variable than Linux. Compare
 rows from the same run rather than mixing runs; a ±30% swing between jobs is
@@ -2010,10 +2011,10 @@ archive, a fresh output tree and a separate process per run. The old benchmark
 worker needed `fastTar: true` explicitly to match production. Times exclude
 fixture generation and cleanup. No mount or writeback tuning.
 
-| files | median wall ms, before → after | CPU ms | user CPU ms | peak RSS MiB |
-|---|---:|---:|---:|---:|
-| 30,000 (ABBAABBA) | 1,204 → 1,097 | 3,926 → 3,516 | 513 → 406 | 70 → 70 |
-| 300,000 (ABBAAB) | 11,904 → 11,010 | 36,781 → 33,559 | 3,432 → 2,607 | 72 → 71 |
+| files             | median wall ms, before → after |          CPU ms |   user CPU ms | peak RSS MiB |
+| ----------------- | -----------------------------: | --------------: | ------------: | -----------: |
+| 30,000 (ABBAABBA) |                  1,204 → 1,097 |   3,926 → 3,516 |     513 → 406 |      70 → 70 |
+| 300,000 (ABBAAB)  |                11,904 → 11,010 | 36,781 → 33,559 | 3,432 → 2,607 |      72 → 71 |
 
 The 300k wall times overlapped (11.62–14.19 s before, 10.25–13.62 s
 after). These are local measurements, not a hardware limit or hosted Linux
@@ -2028,25 +2029,25 @@ and `bench/io-sync.ts` (now on `experiment/unadopted-pre-beta`).
 
 Thread scaling (median of 3):
 
-| method | 1 | 2 | 4 |
-|---|---:|---:|---:|
-| Bun sync workers | — | 6,140 | 4,730 |
-| C sync threads | 9,400 | 5,130 | 3,460 |
+| method                      |     1 |     2 |     4 |
+| --------------------------- | ----: | ----: | ----: |
+| Bun sync workers            |     — | 6,140 | 4,730 |
+| C sync threads              | 9,400 | 5,130 | 3,460 |
 | C io_uring open/write/close | 7,630 | 6,020 | 3,680 |
 
 Syscall variants at two workers/threads (median of 3, separate job):
 
-| method | median ms |
-|---|---:|
-| Bun sync (current) | 9,910 |
-| Bun phased batch | 9,120 |
-| Bun without `futimens` | 10,720 |
-| C sync | 5,910 |
-| C sync, phased batch | 5,610 |
-| C sync, no `futimens` | 5,640 |
-| C io_uring | 6,270 |
-| C io_uring, no `futimens` | 6,660 |
-| C `close_range`, 1 thread | 11,390 |
+| method                    | median ms |
+| ------------------------- | --------: |
+| Bun sync (current)        |     9,910 |
+| Bun phased batch          |     9,120 |
+| Bun without `futimens`    |    10,720 |
+| C sync                    |     5,910 |
+| C sync, phased batch      |     5,610 |
+| C sync, no `futimens`     |     5,640 |
+| C io_uring                |     6,270 |
+| C io_uring, no `futimens` |     6,660 |
+| C `close_range`, 1 thread |    11,390 |
 
 Findings:
 
@@ -2073,17 +2074,18 @@ Findings:
 A binary pack format (magic + fixed records + raw data, no tar headers/PAX/
 padding) was built and measured on 300k files with four workers:
 
-| pack experiment | ours pack | tar |
-|---|---:|---:|
-| save | 2.28 s | 1.80 s |
-| restore | 6.79 s | 5.64 s |
-| archive | 6.38 MiB | 15.92 MiB |
+| pack experiment | ours pack |       tar |
+| --------------- | --------: | --------: |
+| save            |    2.28 s |    1.80 s |
+| restore         |    6.79 s |    5.64 s |
+| archive         |  6.38 MiB | 15.92 MiB |
 
 The pack parser itself is fast (`extractWriteMs` 4.2–4.8 s, `finishMs` ~1 s),
 but the write-worker/syscall floor and C tar's extraction still win. Pack was
 not adopted; save is closer and the archive is much smaller, but restore is
 the hot path. The experiment did uncover two real fixes that were merged:
 missing compressor drain handling and an unbounded WritePool capacity wakeup.
+
 - Phased batching inside the Bun write pool did not transfer from the C
   microbenchmark: opening a 128-job batch before writing was 13.31 s versus
   8.77 s for `writeFileSync`, so it was reverted.
@@ -2184,11 +2186,11 @@ unlaunched candidates are dropped if the reservation resolves first. A
 gating check on six VMs ([run 50625826107](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50625826107))
 found:
 
-| Fixture | Default saves | Eligible | TCP probes | TLS launched | Used | Unused TLS |
-|---|---:|---:|---:|---:|---:|---:|
-| small, slow link | 20 | 20 | 20 | 320 (16 each) | 13 | 307 (15 per hit, 16 per miss) |
-| small, fast link | 4 | 4 | 4 | 0 | 0 | 0 |
-| large (4.2 MiB, multi-block) | 24 | 0 | 0 | 0 | 0 | 0 |
+| Fixture                      | Default saves | Eligible | TCP probes |  TLS launched | Used |                    Unused TLS |
+| ---------------------------- | ------------: | -------: | ---------: | ------------: | ---: | ----------------------------: |
+| small, slow link             |            20 |       20 |         20 | 320 (16 each) |   13 | 307 (15 per hit, 16 per miss) |
+| small, fast link             |             4 |        4 |          4 |             0 |    0 |                             0 |
+| large (4.2 MiB, multi-block) |            24 |        0 |          0 |             0 |    0 |                             0 |
 
 The slow activation saves (including candidate misses) averaged −83.8 ms /
 median −97.2 ms internal wall versus the preconnect-off arm; the large-fixture
@@ -2227,10 +2229,10 @@ gave 32 restore pairs per OS ([run 50629942454](https://github.com/yoshi-taka/fa
 [run 50630513246](https://github.com/yoshi-taka/fast-cache-action/actions/runs/50630513246);
 all restores checked cache-hit and `go mod verify`):
 
-| OS | Pairs | Wins | Mean | Median | P5 | P95 | Raw P95 fast/up |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Windows | 32 | 32/32 | +30.8% | +31.2% | +15.9% | +46.3% | 3621 / 5380 ms |
-| macOS | 32 | 28/32 | +18.5% | +26.1% | −51.0% | +36.6% | 8587 / 6056 ms |
+| OS      | Pairs |  Wins |   Mean | Median |     P5 |    P95 | Raw P95 fast/up |
+| ------- | ----: | ----: | -----: | -----: | -----: | -----: | --------------: |
+| Windows |    32 | 32/32 | +30.8% | +31.2% | +15.9% | +46.3% |  3621 / 5380 ms |
+| macOS   |    32 | 28/32 | +18.5% | +26.1% | −51.0% | +36.6% |  8587 / 6056 ms |
 
 Windows is comfortably above 20% and above upstream at P95. macOS median is
 +26.1%, but three of 32 fast restores (all in rounds 3–4 of a repeatedly
@@ -2254,30 +2256,30 @@ transfers came from `iostat -Id`, the writeback drain from a following timed
 `sync`, and worker/queue counters from `FAST_CACHE_WRITE_DIAG=1`. All 120
 trials succeeded. Medians over 12 samples:
 
-| Variant | wall ms | P95 | max | disk MB | xfers | sync ms | sync MB | parser wait ms | queue max | batch max ms | create ms* | meta ms* |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fresh-w1 | 1467 | 1771 | 1771 | 197 | 10141 | 28.4 | 3.8 | 930 | 248 | 32.3 | 539 | 174 |
-| fresh-w2 | 1259 | 1453 | 1453 | 195 | 9972 | 44.7 | 4.2 | 552 | 231 | 25.2 | 835 | 301 |
-| fresh-w4 | 1201 | 1419 | 1419 | 194 | 9861 | 38.6 | 4.1 | 303 | 161 | 39.0 | 1270 | 562 |
-| delete-w1 | 1607 | 2333 | 2333 | 195 | 9802 | 41.6 | 4.3 | 1000 | 248 | 20.0 | 583 | 176 |
-| delete-w2 | 1254 | 1429 | 1429 | 195 | 9717 | 40.4 | 4.0 | 536 | 218 | 19.7 | 808 | 283 |
-| delete-w4 | 1183 | 1392 | 1392 | 195 | 9748 | 40.0 | 4.1 | 267 | 166 | 39.5 | 1274 | 559 |
-| overwrite-w1 | 2174 | 2736 | 2736 | 197 | 10125 | 40.2 | 3.6 | 1766 | 248 | 38.8 | 1212 | 168 |
-| overwrite-w2 | 1658 | 2314 | 2314 | 195 | 9985 | 38.5 | 3.0 | 1129 | 231 | 42.0 | 1805 | 266 |
-| overwrite-w4 | 1584 | 2625 | 2625 | 195 | 9975 | 37.1 | 3.5 | 542 | 167 | 67.7 | 2677 | 474 |
-| online-w4 | 1949 | 3543 | 3543 | 201 | 10824 | 31.2 | 2.1 | — | — | — | — | — |
+| Variant      | wall ms |  P95 |  max | disk MB | xfers | sync ms | sync MB | parser wait ms | queue max | batch max ms | create ms* | meta ms* |
+| ------------ | ------: | ---: | ---: | ------: | ----: | ------: | ------: | -------------: | --------: | -----------: | ---------: | -------: |
+| fresh-w1     |    1467 | 1771 | 1771 |     197 | 10141 |    28.4 |     3.8 |            930 |       248 |         32.3 |        539 |      174 |
+| fresh-w2     |    1259 | 1453 | 1453 |     195 |  9972 |    44.7 |     4.2 |            552 |       231 |         25.2 |        835 |      301 |
+| fresh-w4     |    1201 | 1419 | 1419 |     194 |  9861 |    38.6 |     4.1 |            303 |       161 |         39.0 |       1270 |      562 |
+| delete-w1    |    1607 | 2333 | 2333 |     195 |  9802 |    41.6 |     4.3 |           1000 |       248 |         20.0 |        583 |      176 |
+| delete-w2    |    1254 | 1429 | 1429 |     195 |  9717 |    40.4 |     4.0 |            536 |       218 |         19.7 |        808 |      283 |
+| delete-w4    |    1183 | 1392 | 1392 |     195 |  9748 |    40.0 |     4.1 |            267 |       166 |         39.5 |       1274 |      559 |
+| overwrite-w1 |    2174 | 2736 | 2736 |     197 | 10125 |    40.2 |     3.6 |           1766 |       248 |         38.8 |       1212 |      168 |
+| overwrite-w2 |    1658 | 2314 | 2314 |     195 |  9985 |    38.5 |     3.0 |           1129 |       231 |         42.0 |       1805 |      266 |
+| overwrite-w4 |    1584 | 2625 | 2625 |     195 |  9975 |    37.1 |     3.5 |            542 |       167 |         67.7 |       2677 |      474 |
+| online-w4    |    1949 | 3543 | 3543 |     201 | 10824 |    31.2 |     2.1 |              — |         — |            — |          — |        — |
 
-* create/meta/batch times are summed across all worker batches, not wall
-time. The parser waits for pool capacity when the 256-job queue is full.
-All 9,036 small files went through the JS worker pool (82 larger files used
-the main-thread path): 9,036 `futimens` calls, no `chmod` calls, and 0 native
-writer files on macOS. Each worker job on fresh targets did one exclusive
-create; on overwrite targets all 9,036 hit EEXIST and were unlinked and
-recreated (9,036 lstat+unlink cycles), which explains the larger create time
-and ~0.4–0.9 s wall penalty rather than extra APFS bytes. Existing Go module
-cache trees are read-only, so the harness granted owner write to the
-overwrite target before each overwrite trial; a raw read-only tree would
-fail instead of overwriting.
+- create/meta/batch times are summed across all worker batches, not wall
+  time. The parser waits for pool capacity when the 256-job queue is full.
+  All 9,036 small files went through the JS worker pool (82 larger files used
+  the main-thread path): 9,036 `futimens` calls, no `chmod` calls, and 0 native
+  writer files on macOS. Each worker job on fresh targets did one exclusive
+  create; on overwrite targets all 9,036 hit EEXIST and were unlinked and
+  recreated (9,036 lstat+unlink cycles), which explains the larger create time
+  and ~0.4–0.9 s wall penalty rather than extra APFS bytes. Existing Go module
+  cache trees are read-only, so the harness granted owner write to the
+  overwrite target before each overwrite trial; a raw read-only tree would
+  fail instead of overwriting.
 
 Findings:
 
@@ -2322,36 +2324,36 @@ at commit `d7b0bbc` ran the full 20-condition matrix with the new default
 cobra), two alternating rounds each, 80 operated pairs total; every restore
 checked cache-hit and `go mod verify`. Positive = fast-cache faster:
 
-| Operation | Pairs | Wins | Mean | Median | P5 | P95 | Raw P50 fast/up | Raw P95 fast/up |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Save | 40 | 39/40 | +40.2% | +42.6% | +19.2% | +61.2% | 5393/7687 ms | 25396/53736 ms |
-| Restore | 40 | 40/40 | +35.6% | +31.9% | +20.0% | +52.4% | 5990/10279 ms | 30662/52537 ms |
-| All | 80 | 79/80 | +37.9% | +36.2% | +19.3% | +59.8% | | |
+| Operation | Pairs |  Wins |   Mean | Median |     P5 |    P95 | Raw P50 fast/up | Raw P95 fast/up |
+| --------- | ----: | ----: | -----: | -----: | -----: | -----: | --------------: | --------------: |
+| Save      |    40 | 39/40 | +40.2% | +42.6% | +19.2% | +61.2% |    5393/7687 ms |  25396/53736 ms |
+| Restore   |    40 | 40/40 | +35.6% | +31.9% | +20.0% | +52.4% |   5990/10279 ms |  30662/52537 ms |
+| All       |    80 | 79/80 | +37.9% | +36.2% | +19.3% | +59.8% |                 |                 |
 
 Per-condition averages (two rounds each):
 
-| OS | Repository | MiB | Save avg | Restore avg | Combined |
-|---|---|---:|---:|---:|---:|
-| macOS | etcd | 1949 | +46.3% | +30.5% | +38.4% |
-| macOS | grpc-go | 168 | +13.2% | +23.0% | +18.1% |
-| macOS | terraform | 1757 | +54.0% | +45.7% | +49.9% |
-| macOS | prometheus | 2405 | +49.3% | +29.9% | +39.6% |
-| macOS | cobra | 2 | +21.5% | +31.8% | +26.7% |
-| Linux arm64 | etcd | 1949 | +24.6% | +54.8% | +39.7% |
-| Linux arm64 | grpc-go | 168 | +45.4% | +29.7% | +37.5% |
-| Linux arm64 | terraform | 1757 | +44.8% | +32.6% | +38.7% |
-| Linux arm64 | prometheus | 2405 | +29.9% | +39.9% | +34.9% |
-| Linux arm64 | cobra | 2 | +26.4% | +29.1% | +27.7% |
-| Linux x64 | etcd | 1949 | +25.6% | +38.0% | +31.8% |
-| Linux x64 | grpc-go | 168 | +54.9% | +24.4% | +39.7% |
-| Linux x64 | terraform | 1757 | +41.5% | +47.1% | +44.3% |
-| Linux x64 | prometheus | 2405 | +43.0% | +51.9% | +47.4% |
-| Linux x64 | cobra | 2 | +35.8% | +42.6% | +39.2% |
-| Windows | etcd | 1949 | +48.7% | +40.7% | +44.7% |
-| Windows | grpc-go | 168 | +62.2% | +30.8% | +46.5% |
-| Windows | terraform | 1757 | +59.6% | +24.8% | +42.2% |
-| Windows | prometheus | 2405 | +49.1% | +33.2% | +41.1% |
-| Windows | cobra | 2 | +29.0% | +31.5% | +30.2% |
+| OS          | Repository |  MiB | Save avg | Restore avg | Combined |
+| ----------- | ---------- | ---: | -------: | ----------: | -------: |
+| macOS       | etcd       | 1949 |   +46.3% |      +30.5% |   +38.4% |
+| macOS       | grpc-go    |  168 |   +13.2% |      +23.0% |   +18.1% |
+| macOS       | terraform  | 1757 |   +54.0% |      +45.7% |   +49.9% |
+| macOS       | prometheus | 2405 |   +49.3% |      +29.9% |   +39.6% |
+| macOS       | cobra      |    2 |   +21.5% |      +31.8% |   +26.7% |
+| Linux arm64 | etcd       | 1949 |   +24.6% |      +54.8% |   +39.7% |
+| Linux arm64 | grpc-go    |  168 |   +45.4% |      +29.7% |   +37.5% |
+| Linux arm64 | terraform  | 1757 |   +44.8% |      +32.6% |   +38.7% |
+| Linux arm64 | prometheus | 2405 |   +29.9% |      +39.9% |   +34.9% |
+| Linux arm64 | cobra      |    2 |   +26.4% |      +29.1% |   +27.7% |
+| Linux x64   | etcd       | 1949 |   +25.6% |      +38.0% |   +31.8% |
+| Linux x64   | grpc-go    |  168 |   +54.9% |      +24.4% |   +39.7% |
+| Linux x64   | terraform  | 1757 |   +41.5% |      +47.1% |   +44.3% |
+| Linux x64   | prometheus | 2405 |   +43.0% |      +51.9% |   +47.4% |
+| Linux x64   | cobra      |    2 |   +35.8% |      +42.6% |   +39.2% |
+| Windows     | etcd       | 1949 |   +48.7% |      +40.7% |   +44.7% |
+| Windows     | grpc-go    |  168 |   +62.2% |      +30.8% |   +46.5% |
+| Windows     | terraform  | 1757 |   +59.6% |      +24.8% |   +42.2% |
+| Windows     | prometheus | 2405 |   +49.1% |      +33.2% |   +41.1% |
+| Windows     | cobra      |    2 |   +29.0% |      +31.5% |   +30.2% |
 
 With opt-in speculative preconnect disabled (the production default), the
 overall median is +36.2% (target ≥30%), overall mean +37.9%, defeat rate

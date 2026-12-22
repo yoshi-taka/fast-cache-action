@@ -199,19 +199,19 @@ finalize/commit.
 
 ## Compatibility
 
-| Contract | Behaviour |
-|---|---|
-| Inputs | `path`, `key`, `restore-keys`, `upload-chunk-size`, `enableCrossOsArchive`, `fail-on-cache-miss`, `lookup-only`, `save-always` (accepted) |
-| Outputs | `cache-hit`, `cache-primary-key`, `cache-matched-key` |
-| State | `CACHE_KEY`, `CACHE_RESULT` |
-| Service | v2 Twirp (`GetCacheEntryDownloadURL`, `CreateCacheEntry`, `FinalizeCacheEntryUpload`) and v1 `_apis/artifactcache` on GHES |
-| Version hash | identical component order: paths, compression method, `windows-only`, salt `1.0` |
-| Compression | zstd (default when upstream would choose it) and gzip; archive format is sniffed on restore |
-| Archive format | POSIX ustar + PAX, GNU longname/longlink; reads upstream GNU tar `--posix` archives and writes archives GNU/BSD tar can read. Large zstd archives are concatenated frames with skippable frame headers and an end marker, which `unzstd`/`tar` ignore |
-| Restore lifecycle | primary key, ordered restore keys, exact-match output, lookup-only, fail-on-cache-miss |
-| Save lifecycle | post step skips an exact primary hit; reservation/finalize failures are non-fatal |
-| Cache mode | `ACTIONS_CACHE_MODE` read/write gating |
-| User agent | `@actions/cache-6.2.0` |
+| Contract          | Behaviour                                                                                                                                                                                                                                             |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Inputs            | `path`, `key`, `restore-keys`, `upload-chunk-size`, `enableCrossOsArchive`, `fail-on-cache-miss`, `lookup-only`, `save-always` (accepted)                                                                                                             |
+| Outputs           | `cache-hit`, `cache-primary-key`, `cache-matched-key`                                                                                                                                                                                                 |
+| State             | `CACHE_KEY`, `CACHE_RESULT`                                                                                                                                                                                                                           |
+| Service           | v2 Twirp (`GetCacheEntryDownloadURL`, `CreateCacheEntry`, `FinalizeCacheEntryUpload`) and v1 `_apis/artifactcache` on GHES                                                                                                                            |
+| Version hash      | identical component order: paths, compression method, `windows-only`, salt `1.0`                                                                                                                                                                      |
+| Compression       | zstd (default when upstream would choose it) and gzip; archive format is sniffed on restore                                                                                                                                                           |
+| Archive format    | POSIX ustar + PAX, GNU longname/longlink; reads upstream GNU tar `--posix` archives and writes archives GNU/BSD tar can read. Large zstd archives are concatenated frames with skippable frame headers and an end marker, which `unzstd`/`tar` ignore |
+| Restore lifecycle | primary key, ordered restore keys, exact-match output, lookup-only, fail-on-cache-miss                                                                                                                                                                |
+| Save lifecycle    | post step skips an exact primary hit; reservation/finalize failures are non-fatal                                                                                                                                                                     |
+| Cache mode        | `ACTIONS_CACHE_MODE` read/write gating                                                                                                                                                                                                                |
+| User agent        | `@actions/cache-6.2.0`                                                                                                                                                                                                                                |
 
 ### Archive details
 
@@ -408,15 +408,15 @@ are low-risk to skip, but their saving is small compared with open/write/close.
 Set overrides via `env` on the cache step. The links below describe the
 defaults and when each setting applies.
 
-| Setting | Effect |
-| --- | --- |
-| `FAST_CACHE_DOWNLOAD_CONCURRENCY`, `FAST_CACHE_ADAPTIVE_DOWNLOAD` | Control the [HTTP range window](#restore). |
-| `FAST_CACHE_NOATIME` | Control [access-time updates](#concurrency-and-memory) for newly created literal cache directories on Linux. |
-| `FAST_CACHE_INODE_PREFETCH` | Control [inode table prefetch](#inode-table-prefetch) on GitHub-hosted Linux x64 runners with Bun. |
-| `FAST_CACHE_METRICS_FILE` | Write [phase metrics](#reading-restore-metrics) to a file. `FAST_CACHE_METRICS=1` or `RUNNER_DEBUG=1` also enables metrics output. |
-| `FAST_CACHE_PRECONNECT` | Set to `0` to disable [connection warm-up](#save), including speculative upload preconnect. |
-| `FAST_CACHE_PRECONNECT_COUNT`, `FAST_CACHE_PRECONNECT_THRESHOLD_MS`, `FAST_CACHE_PRECONNECT_WAIT_MS` | Control the [speculative upload sockets](#save), when to open them, and how long to wait for one. |
-| `FAST_CACHE_PRECONNECT_BATCH`, `FAST_CACHE_PRECONNECT_STAGGER_MS` | Set the speculative launch batch size and delay between batches (defaults: `4` hosts and `10` ms). |
+| Setting                                                                                              | Effect                                                                                                                             |
+| ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `FAST_CACHE_DOWNLOAD_CONCURRENCY`, `FAST_CACHE_ADAPTIVE_DOWNLOAD`                                    | Control the [HTTP range window](#restore).                                                                                         |
+| `FAST_CACHE_NOATIME`                                                                                 | Control [access-time updates](#concurrency-and-memory) for newly created literal cache directories on Linux.                       |
+| `FAST_CACHE_INODE_PREFETCH`                                                                          | Control [inode table prefetch](#inode-table-prefetch) on GitHub-hosted Linux x64 runners with Bun.                                 |
+| `FAST_CACHE_METRICS_FILE`                                                                            | Write [phase metrics](#reading-restore-metrics) to a file. `FAST_CACHE_METRICS=1` or `RUNNER_DEBUG=1` also enables metrics output. |
+| `FAST_CACHE_PRECONNECT`                                                                              | Set to `0` to disable [connection warm-up](#save), including speculative upload preconnect.                                        |
+| `FAST_CACHE_PRECONNECT_COUNT`, `FAST_CACHE_PRECONNECT_THRESHOLD_MS`, `FAST_CACHE_PRECONNECT_WAIT_MS` | Control the [speculative upload sockets](#save), when to open them, and how long to wait for one.                                  |
+| `FAST_CACHE_PRECONNECT_BATCH`, `FAST_CACHE_PRECONNECT_STAGGER_MS`                                    | Set the speculative launch batch size and delay between batches (defaults: `4` hosts and `10` ms).                                 |
 
 Lower-level tuning:
 

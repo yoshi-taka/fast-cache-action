@@ -10,6 +10,11 @@
     "build": "bun run scripts/build.ts",
     "build:native": "bun run scripts/build.ts --native",
     "test": "bun test",
+    "lint": "bun lint",
+    "fmt": "bun fmt .github action.yml bench docs formal restore save scripts src test README.md package.json tsconfig.json knip.json .fallowrc.json",
+    "fmt:check": "bun fmt --check .github action.yml bench docs formal restore save scripts src test README.md package.json tsconfig.json knip.json .fallowrc.json",
+    "knip": "knip",
+    "fallow": "fallow",
     "test:parallel": "bun test --parallel",
     "test:changed": "bun test --changed",
     "typecheck": "bun check --no-script",
@@ -34,7 +39,9 @@
   "license": "MIT",
   "devDependencies": {
     "@types/bun": "^1.5.0",
-    "@types/node": "^26.6.11"
+    "@types/node": "^26.6.11",
+    "fallow": "^3.59.1",
+    "knip": "^6.57.0"
   },
   "engines": {
     "node": ">=24"

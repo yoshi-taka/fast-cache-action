@@ -7,145 +7,174 @@
  */
 import * as core from "./../runtime/core";
 import {
-    DefaultRetryAttempts,
-    DefaultRetryDelayMs,
-    USER_AGENT
+  DefaultRetryAttempts,
+  DefaultRetryDelayMs,
+  USER_AGENT,
 } from "../constants";
 import { HttpError } from "../errors";
 import { addBytes, markOnce, setMeta } from "../metrics";
 import {
-    claimUploadPreconnect,
-    putWithPreconnectedSocket,
-    uploadPreconnectWaitMs,
-    type UploadPreconnectHandle
+  claimUploadPreconnect,
+  putWithPreconnectedSocket,
+  uploadPreconnectWaitMs,
+  type UploadPreconnectHandle,
 } from "./uploadPreconnect";
 
-export interface JsonResponse<T> {
-    status: number;
-    headers: Headers;
-    body: T;
-    text: string;
+interface JsonResponse<T> {
+  status: number;
+  headers: Headers;
+  body: T;
+  text: string;
 }
 
 function sleep(ms: number): Promise<void> {
-    return new Promise(resolve => setTimeout(resolve, ms));
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /** Start DNS/TCP/TLS for an upload URL while the producer fills a block. */
 function preconnectUpload(url: string): void {
-    if (process.platform === "win32" || process.env["FAST_CACHE_PRECONNECT"] === "0") return;
-    const fetchImpl = (globalThis as {
-        fetch?: typeof fetch & { preconnect?: (value: string | URL) => unknown };
-    }).fetch;
-    if (!fetchImpl || typeof fetchImpl.preconnect !== "function") return;
-    try {
-        const result: unknown = fetchImpl.preconnect(url);
-        if (result && typeof (result as Promise<unknown>).catch === "function") {
-            (result as Promise<unknown>).catch(() => undefined);
-        }
-    } catch {
-        // Preconnect is optional; a failed warm-up must not fail the upload.
+  if (
+    process.platform === "win32" ||
+    process.env["FAST_CACHE_PRECONNECT"] === "0"
+  )
+    return;
+  const fetchImpl = (
+    globalThis as {
+      fetch?: typeof fetch & { preconnect?: (value: string | URL) => unknown };
     }
+  ).fetch;
+  if (!fetchImpl || typeof fetchImpl.preconnect !== "function") return;
+  try {
+    const result: unknown = fetchImpl.preconnect(url);
+    if (result && typeof (result as Promise<unknown>).catch === "function") {
+      (result as Promise<unknown>).catch(() => undefined);
+    }
+  } catch {
+    // Preconnect is optional; a failed warm-up must not fail the upload.
+  }
 }
 
 function retryable(status: number): boolean {
-    return status === 429 || status === 502 || status === 503 || status === 504 || status >= 500;
+  return (
+    status === 429 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    status >= 500
+  );
 }
 
 /** HTTP behaviour of the cache service for the benchmark report. */
-export const httpCounters = { requests: 0, retries: 0, status429: 0, status503: 0 };
+const httpCounters = {
+  requests: 0,
+  retries: 0,
+  status429: 0,
+  status503: 0,
+};
 
 function noteResponse(status: number, retried: boolean): void {
-    httpCounters.requests++;
-    if (status === 429) httpCounters.status429++;
-    if (status === 503) httpCounters.status503++;
-    if (retried) httpCounters.retries++;
+  httpCounters.requests++;
+  if (status === 429) httpCounters.status429++;
+  if (status === 503) httpCounters.status503++;
+  if (retried) httpCounters.retries++;
 }
 
 export function joinBase(base: string, suffix: string): string {
-    const normalized = base.endsWith("/") ? base : `${base}/`;
-    return `${normalized}${suffix}`;
+  const normalized = base.endsWith("/") ? base : `${base}/`;
+  return `${normalized}${suffix}`;
 }
 
-export interface RequestOptions {
-    token?: string;
-    headers?: Record<string, string>;
-    signal?: AbortSignal;
-    attempts?: number;
-    delayMs?: number;
+interface RequestOptions {
+  token?: string;
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
+  attempts?: number;
+  delayMs?: number;
 }
 
 export async function fetchJson<T>(
-    url: string,
-    init: RequestInit,
-    options: RequestOptions = {}
+  url: string,
+  init: RequestInit,
+  options: RequestOptions = {},
 ): Promise<JsonResponse<T>> {
-    const attempts = options.attempts ?? DefaultRetryAttempts;
-    const delay = options.delayMs ?? DefaultRetryDelayMs;
-    let lastError: unknown;
-    for (let attempt = 1; attempt <= attempts; attempt++) {
-        const headers = new Headers(init.headers);
-        headers.set("User-Agent", USER_AGENT);
-        if (options.token) {
-            headers.set("Authorization", `Bearer ${options.token}`);
-        }
-        for (const [key, value] of Object.entries(options.headers ?? {})) {
-            headers.set(key, value);
-        }
-        try {
-            const response = await fetch(url, {
-                ...init,
-                headers,
-                signal: options.signal
-            });
-            noteResponse(response.status, !response.ok && attempt < attempts && retryable(response.status));
-            const text = await response.text();
-            let body: T;
-            try {
-                body = text ? (JSON.parse(text) as T) : ({} as T);
-            } catch {
-                body = {} as T;
-            }
-            if (response.ok) {
-                return { status: response.status, headers: response.headers, body, text };
-            }
-            const message =
-                (body as { message?: string; msg?: string }).message ??
-                (body as { msg?: string }).msg ??
-                text ??
-                `Cache service responded with ${response.status}`;
-            if (attempt < attempts && retryable(response.status)) {
-                core.debug(`HTTP ${response.status} from ${url}; retrying in ${delay} ms`);
-                await sleep(delay);
-                lastError = new HttpError(message, response.status);
-                continue;
-            }
-            throw new HttpError(message, response.status);
-        } catch (err) {
-            if (err instanceof HttpError && !retryable(err.statusCode ?? 0)) {
-                throw err;
-            }
-            lastError = err;
-            if (attempt < attempts) {
-                core.debug(`Request to ${url} failed: ${(err as Error).message}; retrying`);
-                await sleep(delay);
-                continue;
-            }
-            throw err;
-        }
+  const attempts = options.attempts ?? DefaultRetryAttempts;
+  const delay = options.delayMs ?? DefaultRetryDelayMs;
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const headers = new Headers(init.headers);
+    headers.set("User-Agent", USER_AGENT);
+    if (options.token) {
+      headers.set("Authorization", `Bearer ${options.token}`);
     }
-    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+    for (const [key, value] of Object.entries(options.headers ?? {})) {
+      headers.set(key, value);
+    }
+    try {
+      const response = await fetch(url, {
+        ...init,
+        headers,
+        signal: options.signal,
+      });
+      noteResponse(
+        response.status,
+        !response.ok && attempt < attempts && retryable(response.status),
+      );
+      const text = await response.text();
+      let body: T;
+      try {
+        body = text ? (JSON.parse(text) as T) : ({} as T);
+      } catch {
+        body = {} as T;
+      }
+      if (response.ok) {
+        return {
+          status: response.status,
+          headers: response.headers,
+          body,
+          text,
+        };
+      }
+      const message =
+        (body as { message?: string; msg?: string }).message ??
+        (body as { msg?: string }).msg ??
+        text ??
+        `Cache service responded with ${response.status}`;
+      if (attempt < attempts && retryable(response.status)) {
+        core.debug(
+          `HTTP ${response.status} from ${url}; retrying in ${delay} ms`,
+        );
+        await sleep(delay);
+        lastError = new HttpError(message, response.status);
+        continue;
+      }
+      throw new HttpError(message, response.status);
+    } catch (err) {
+      if (err instanceof HttpError && !retryable(err.statusCode ?? 0)) {
+        throw err;
+      }
+      lastError = err;
+      if (attempt < attempts) {
+        core.debug(
+          `Request to ${url} failed: ${(err as Error).message}; retrying`,
+        );
+        await sleep(delay);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
 export interface DownloadStream {
-    status: number;
-    contentLength?: number;
-    first: Uint8Array;
-    rest: AsyncIterable<Uint8Array>;
-    bytesRead: () => number;
-    url: string;
-    /** Effective parallel range window when the download used ranged requests. */
-    concurrency?: number;
+  status: number;
+  contentLength?: number;
+  first: Uint8Array;
+  rest: AsyncIterable<Uint8Array>;
+  bytesRead: () => number;
+  url: string;
+  /** Effective parallel range window when the download used ranged requests. */
+  concurrency?: number;
 }
 
 /**
@@ -154,63 +183,63 @@ export interface DownloadStream {
  * aborts the request, and an early consumer exit closes the underlying body.
  */
 function idleTimeoutIterator(
-    iterator: AsyncIterator<Uint8Array>,
-    idleMs: number,
-    controller: AbortController,
-    onChunk: (chunk: Uint8Array) => void
+  iterator: AsyncIterator<Uint8Array>,
+  idleMs: number,
+  controller: AbortController,
+  onChunk: (chunk: Uint8Array) => void,
 ): AsyncIterable<Uint8Array> {
-    return {
-        async *[Symbol.asyncIterator]() {
-            let finished = false;
-            try {
-                while (true) {
-                    let timer: ReturnType<typeof setTimeout> | undefined;
-                    const timeout = new Promise<never>((_, reject) => {
-                        timer = setTimeout(() => {
-                            controller.abort();
-                            reject(new Error(`Download made no progress for ${idleMs} ms`));
-                        }, idleMs);
-                    });
-                    let next: IteratorResult<Uint8Array>;
-                    try {
-                        next = await Promise.race([iterator.next(), timeout]);
-                    } finally {
-                        if (timer) {
-                            clearTimeout(timer);
-                        }
-                    }
-                    if (next.done) {
-                        finished = true;
-                        return;
-                    }
-                    const chunk =
-                        next.value instanceof Uint8Array
-                            ? next.value
-                            : new Uint8Array(next.value as ArrayBuffer);
-                    if (chunk.byteLength === 0) {
-                        continue;
-                    }
-                    onChunk(chunk);
-                    yield chunk;
-                }
-            } finally {
-                if (!finished) {
-                    controller.abort();
-                    try {
-                        await iterator.return?.();
-                    } catch {
-                        // The abort may already have torn down the body.
-                    }
-                }
+  return {
+    async *[Symbol.asyncIterator]() {
+      let finished = false;
+      try {
+        while (true) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const timeout = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              controller.abort();
+              reject(new Error(`Download made no progress for ${idleMs} ms`));
+            }, idleMs);
+          });
+          let next: IteratorResult<Uint8Array>;
+          try {
+            next = await Promise.race([iterator.next(), timeout]);
+          } finally {
+            if (timer) {
+              clearTimeout(timer);
             }
+          }
+          if (next.done) {
+            finished = true;
+            return;
+          }
+          const chunk =
+            next.value instanceof Uint8Array
+              ? next.value
+              : new Uint8Array(next.value as ArrayBuffer);
+          if (chunk.byteLength === 0) {
+            continue;
+          }
+          onChunk(chunk);
+          yield chunk;
         }
-    };
+      } finally {
+        if (!finished) {
+          controller.abort();
+          try {
+            await iterator.return?.();
+          } catch {
+            // The abort may already have torn down the body.
+          }
+        }
+      }
+    },
+  };
 }
 
-export interface StreamResponseOptions {
-    idleTimeoutMs?: number;
-    /** Called exactly once for every body byte, including the first chunk. */
-    onChunk?: (chunk: Uint8Array) => void;
+interface StreamResponseOptions {
+  idleTimeoutMs?: number;
+  /** Called exactly once for every body byte, including the first chunk. */
+  onChunk?: (chunk: Uint8Array) => void;
 }
 
 /**
@@ -221,66 +250,71 @@ export interface StreamResponseOptions {
  * body stops making progress, and an early consumer exit closes the body.
  */
 export async function streamResponse(
-    url: string,
-    response: Response,
-    controller: AbortController,
-    options: StreamResponseOptions = {}
+  url: string,
+  response: Response,
+  controller: AbortController,
+  options: StreamResponseOptions = {},
 ): Promise<DownloadStream> {
-    const contentLengthHeader = response.headers.get("content-length");
-    const contentLength = contentLengthHeader ? parseInt(contentLengthHeader, 10) : undefined;
-    const body = response.body;
-    if (!body) {
-        throw new HttpError("Download response has no body", response.status);
-    }
-    const iterator = body[Symbol.asyncIterator]() as AsyncIterator<Uint8Array>;
-    const idleMs = options.idleTimeoutMs ?? 30_000;
-    const onChunk = options.onChunk ?? (() => undefined);
-    let bytes = 0;
-    let first: Uint8Array = new Uint8Array(0);
-    // The archive magic can span TCP chunks. Never wait for more than
-    // the four bytes required to identify zstd or a skippable frame.
-    while (first.byteLength < 4) {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const timeout = new Promise<never>((_, reject) => {
-            timer = setTimeout(() => {
-                controller.abort();
-                reject(new Error(`Download made no progress for ${idleMs} ms`));
-            }, idleMs);
-        });
-        let next: IteratorResult<Uint8Array>;
-        try {
-            next = await Promise.race([iterator.next(), timeout]);
-        } finally {
-            if (timer) {
-                clearTimeout(timer);
-            }
-        }
-        if (next.done) {
-            break;
-        }
-        const chunk = next.value instanceof Uint8Array ? next.value : new Uint8Array(next.value as ArrayBuffer);
-        if (chunk.byteLength === 0) {
-            continue;
-        }
-        bytes += chunk.byteLength;
-        onChunk(chunk);
-        first = first.byteLength ? Buffer.concat([first, chunk]) : chunk;
-    }
-    const rest = idleTimeoutIterator(iterator, idleMs, controller, chunk => {
-        bytes += chunk.byteLength;
-        onChunk(chunk);
+  const contentLengthHeader = response.headers.get("content-length");
+  const contentLength = contentLengthHeader
+    ? parseInt(contentLengthHeader, 10)
+    : undefined;
+  const body = response.body;
+  if (!body) {
+    throw new HttpError("Download response has no body", response.status);
+  }
+  const iterator = body[Symbol.asyncIterator]() as AsyncIterator<Uint8Array>;
+  const idleMs = options.idleTimeoutMs ?? 30_000;
+  const onChunk = options.onChunk ?? (() => undefined);
+  let bytes = 0;
+  let first: Uint8Array = new Uint8Array(0);
+  // The archive magic can span TCP chunks. Never wait for more than
+  // the four bytes required to identify zstd or a skippable frame.
+  while (first.byteLength < 4) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error(`Download made no progress for ${idleMs} ms`));
+      }, idleMs);
     });
-    if (first.byteLength > 0) {
-        markOnce("downloadFirstChunk");
+    let next: IteratorResult<Uint8Array>;
+    try {
+      next = await Promise.race([iterator.next(), timeout]);
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
     }
-    return {
-        status: response.status,
-        contentLength,
-        first,
-        rest,
-        bytesRead: () => bytes,
-        url
-    };
+    if (next.done) {
+      break;
+    }
+    const chunk =
+      next.value instanceof Uint8Array
+        ? next.value
+        : new Uint8Array(next.value as ArrayBuffer);
+    if (chunk.byteLength === 0) {
+      continue;
+    }
+    bytes += chunk.byteLength;
+    onChunk(chunk);
+    first = first.byteLength ? Buffer.concat([first, chunk]) : chunk;
+  }
+  const rest = idleTimeoutIterator(iterator, idleMs, controller, (chunk) => {
+    bytes += chunk.byteLength;
+    onChunk(chunk);
+  });
+  if (first.byteLength > 0) {
+    markOnce("downloadFirstChunk");
+  }
+  return {
+    status: response.status,
+    contentLength,
+    first,
+    rest,
+    bytesRead: () => bytes,
+    url,
+  };
 }
 
 /**
@@ -288,76 +322,83 @@ export async function streamResponse(
  * compression format before choosing a decompressor.
  */
 export async function openDownload(
-    url: string,
-    options: { signal?: AbortSignal; idleTimeoutMs?: number; headers?: Record<string, string> } = {}
+  url: string,
+  options: {
+    signal?: AbortSignal;
+    idleTimeoutMs?: number;
+    headers?: Record<string, string>;
+  } = {},
 ): Promise<DownloadStream> {
-    const controller = new AbortController();
-    const onAbort = () => controller.abort();
-    options.signal?.addEventListener("abort", onAbort, { once: true });
-    const headers = new Headers(options.headers);
-    headers.set("User-Agent", USER_AGENT);
-    let response: Response;
-    markOnce("downloadRequestStart");
-    try {
-        response = await fetch(url, {
-            method: "GET",
-            headers,
-            redirect: "follow",
-            signal: controller.signal
-        });
-    } catch (err) {
-        options.signal?.removeEventListener("abort", onAbort);
-        throw err;
-    }
-    markOnce("downloadResponseHeaders");
-    if (!response.ok) {
-        const text = await response.text().catch(() => "");
-        options.signal?.removeEventListener("abort", onAbort);
-        throw new HttpError(text || `Download failed with ${response.status}`, response.status);
-    }
-    return streamResponse(url, response, controller, {
-        idleTimeoutMs: options.idleTimeoutMs,
-        onChunk: chunk => addBytes("download", chunk.byteLength)
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  options.signal?.addEventListener("abort", onAbort, { once: true });
+  const headers = new Headers(options.headers);
+  headers.set("User-Agent", USER_AGENT);
+  let response: Response;
+  markOnce("downloadRequestStart");
+  try {
+    response = await fetch(url, {
+      method: "GET",
+      headers,
+      redirect: "follow",
+      signal: controller.signal,
     });
+  } catch (err) {
+    options.signal?.removeEventListener("abort", onAbort);
+    throw err;
+  }
+  markOnce("downloadResponseHeaders");
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    options.signal?.removeEventListener("abort", onAbort);
+    throw new HttpError(
+      text || `Download failed with ${response.status}`,
+      response.status,
+    );
+  }
+  return streamResponse(url, response, controller, {
+    idleTimeoutMs: options.idleTimeoutMs,
+    onChunk: (chunk) => addBytes("download", chunk.byteLength),
+  });
 }
 
 /** Feed all chunks of a download body into a callback. */
 export async function consumeDownload(
-    stream: DownloadStream,
-    onChunk: (chunk: Uint8Array) => Promise<void> | void
+  stream: DownloadStream,
+  onChunk: (chunk: Uint8Array) => Promise<void> | void,
 ): Promise<number> {
-    let bytes = stream.first.byteLength;
-    if (stream.first.byteLength > 0) {
-        await onChunk(stream.first);
-    }
-    for await (const chunk of stream.rest) {
-        // stream.rest already accounts bytes and the download metric.
-        bytes += chunk.byteLength;
-        await onChunk(chunk);
-    }
-    if (stream.contentLength !== undefined && bytes !== stream.contentLength) {
-        throw new Error(
-            `Incomplete download. Expected ${stream.contentLength} bytes, got ${bytes}`
-        );
-    }
-    return bytes;
+  let bytes = stream.first.byteLength;
+  if (stream.first.byteLength > 0) {
+    await onChunk(stream.first);
+  }
+  for await (const chunk of stream.rest) {
+    // stream.rest already accounts bytes and the download metric.
+    bytes += chunk.byteLength;
+    await onChunk(chunk);
+  }
+  if (stream.contentLength !== undefined && bytes !== stream.contentLength) {
+    throw new Error(
+      `Incomplete download. Expected ${stream.contentLength} bytes, got ${bytes}`,
+    );
+  }
+  return bytes;
 }
 
-export interface BlobUploadOptions {
-    blockSize?: number;
-    concurrency?: number;
-    signal?: AbortSignal;
-    onUploaded?: (bytes: number) => void;
-    /** Save start, so the first request can be reported relative to it. */
-    startedAt?: number;
+interface BlobUploadOptions {
+  blockSize?: number;
+  concurrency?: number;
+  signal?: AbortSignal;
+  onUploaded?: (bytes: number) => void;
+  /** Save start, so the first request can be reported relative to it. */
+  startedAt?: number;
 }
 
 function uploadPartsLength(parts: Uint8Array[]): number {
-    let total = 0;
-    for (const part of parts) {
-        total += part.byteLength;
-    }
-    return total;
+  let total = 0;
+  for (const part of parts) {
+    total += part.byteLength;
+  }
+  return total;
 }
 
 /**
@@ -367,93 +408,100 @@ function uploadPartsLength(parts: Uint8Array[]): number {
  * stream over the same unmodified parts.
  */
 interface BodyStreamState {
-    settled: boolean;
+  settled: boolean;
 }
 
 function uploadStreamBody(
-    parts: Uint8Array[],
-    state?: BodyStreamState
+  parts: Uint8Array[],
+  state?: BodyStreamState,
 ): ReadableStream<Uint8Array> {
-    // Snapshot the list so a sink can drop its own reference after the request
-    // settles without mutating the stream's still-pending pull closure.
-    const source = parts.slice();
-    let index = 0;
-    return new ReadableStream<Uint8Array>({
-        pull(controller) {
-            while (index < source.length) {
-                const part = source[index++];
-                if (part.byteLength > 0) {
-                    controller.enqueue(part);
-                    return;
-                }
-            }
-            if (state) {
-                state.settled = true;
-            }
-            controller.close();
-        },
-        cancel() {
-            if (state) {
-                state.settled = true;
-            }
+  // Snapshot the list so a sink can drop its own reference after the request
+  // settles without mutating the stream's still-pending pull closure.
+  const source = parts.slice();
+  let index = 0;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      while (index < source.length) {
+        const part = source[index++];
+        if (part.byteLength > 0) {
+          controller.enqueue(part);
+          return;
         }
-    });
+      }
+      if (state) {
+        state.settled = true;
+      }
+      controller.close();
+    },
+    cancel() {
+      if (state) {
+        state.settled = true;
+      }
+    },
+  });
 }
 
-function streamBodyInit(parts: Uint8Array[], length: number, state?: BodyStreamState): {
-    body: BodyInit;
-    duplex?: "half";
+function streamBodyInit(
+  parts: Uint8Array[],
+  length: number,
+  state?: BodyStreamState,
+): {
+  body: BodyInit;
+  duplex?: "half";
 } {
-    if (length === 0) {
-        if (state) {
-            state.settled = true;
-        }
-        return { body: new Uint8Array(0) as unknown as BodyInit };
+  if (length === 0) {
+    if (state) {
+      state.settled = true;
     }
-    return { body: uploadStreamBody(parts, state) as unknown as BodyInit, duplex: "half" };
+    return { body: new Uint8Array(0) as unknown as BodyInit };
+  }
+  return {
+    body: uploadStreamBody(parts, state) as unknown as BodyInit,
+    duplex: "half",
+  };
 }
 
 /** Fixed-capacity pool of block buffers; buffers return only after HTTP settles. */
 class UploadBufferPool {
-    private readonly free: Buffer[] = [];
-    private allocated = 0;
+  private readonly free: Buffer[] = [];
+  private allocated = 0;
 
-    constructor(
-        readonly blockSize: number,
-        readonly capacity: number
-    ) {}
+  constructor(
+    readonly blockSize: number,
+    readonly capacity: number,
+  ) {}
 
-    acquire(): Buffer {
-        const buffer = this.free.pop();
-        if (buffer) {
-            return buffer;
-        }
-        if (this.allocated >= this.capacity) {
-            throw new Error(
-                `Upload buffer pool exhausted (${this.capacity} blocks of ${this.blockSize} bytes)`
-            );
-        }
-        this.allocated++;
-        return Buffer.allocUnsafe(this.blockSize);
+  acquire(): Buffer {
+    const buffer = this.free.pop();
+    if (buffer) {
+      return buffer;
     }
-
-    release(buffer: Buffer): void {
-        this.free.push(buffer);
+    if (this.allocated >= this.capacity) {
+      throw new Error(
+        `Upload buffer pool exhausted (${this.capacity} blocks of ${this.blockSize} bytes)`,
+      );
     }
+    this.allocated++;
+    return Buffer.allocUnsafe(this.blockSize);
+  }
 
-    stats(): { capacity: number; allocated: number; free: number } {
-        return {
-            capacity: this.capacity,
-            allocated: this.allocated,
-            free: this.free.length
-        };
-    }
+  release(buffer: Buffer): void {
+    this.free.push(buffer);
+  }
+
+  stats(): { capacity: number; allocated: number; free: number } {
+    return {
+      capacity: this.capacity,
+      allocated: this.allocated,
+      free: this.free.length,
+    };
+  }
 }
 
 interface UploadBlock {
-    parts: Uint8Array[];
-    size: number;
-    pooled?: Buffer;
+  parts: Uint8Array[];
+  size: number;
+  pooled?: Buffer;
 }
 
 /**
@@ -462,137 +510,151 @@ interface UploadBlock {
  * a pooled block buffer so the producer may reuse its storage immediately.
  */
 class UploadBlockBuilder {
-    private parts: Uint8Array[] = [];
-    private used = 0;
-    private pooled: Buffer | undefined;
-    private mode: "owned" | "pooled" | undefined;
-    private readonly pool: UploadBufferPool;
-    private copiedBytes = 0;
-    private ownedBytes = 0;
-    private compactedBytes = 0;
-    private quarantined = 0;
+  private parts: Uint8Array[] = [];
+  private used = 0;
+  private pooled: Buffer | undefined;
+  private mode: "owned" | "pooled" | undefined;
+  private readonly pool: UploadBufferPool;
+  private copiedBytes = 0;
+  private ownedBytes = 0;
+  private compactedBytes = 0;
+  private quarantined = 0;
 
-    constructor(
-        readonly blockSize: number,
-        concurrency: number
-    ) {
-        this.pool = new UploadBufferPool(blockSize, concurrency + 1);
+  constructor(
+    readonly blockSize: number,
+    concurrency: number,
+  ) {
+    this.pool = new UploadBufferPool(blockSize, concurrency + 1);
+  }
+
+  get pending(): number {
+    return this.used;
+  }
+
+  append(
+    chunk: Uint8Array,
+    offset: number,
+    take: number,
+    owned: boolean,
+  ): void {
+    if (this.used === 0 && this.mode === undefined) {
+      this.mode = owned ? "owned" : "pooled";
     }
-
-    get pending(): number {
-        return this.used;
-    }
-
-    append(chunk: Uint8Array, offset: number, take: number, owned: boolean): void {
-        if (this.used === 0 && this.mode === undefined) {
-            this.mode = owned ? "owned" : "pooled";
-        }
-        let part = chunk.subarray(offset, offset + take);
-        if (this.mode === "owned") {
-            if (owned) {
-                // Do not let a small slice pin a much larger backing buffer.
-                const backingBytes = (chunk.buffer as ArrayBuffer).byteLength;
-                if (backingBytes > take * 2) {
-                    part = Buffer.from(part);
-                    this.compactedBytes += take;
-                } else {
-                    this.ownedBytes += take;
-                }
-            } else {
-                // A borrowed chunk in an owned stream must survive the
-                // producer's next call, so copy it.
-                part = Buffer.from(part);
-                this.copiedBytes += take;
-            }
-            this.parts.push(part);
+    let part = chunk.subarray(offset, offset + take);
+    if (this.mode === "owned") {
+      if (owned) {
+        // Do not let a small slice pin a much larger backing buffer.
+        const backingBytes = (chunk.buffer as ArrayBuffer).byteLength;
+        if (backingBytes > take * 2) {
+          part = Buffer.from(part);
+          this.compactedBytes += take;
         } else {
-            let buffer = this.pooled;
-            if (!buffer) {
-                buffer = this.pool.acquire();
-                this.pooled = buffer;
-            }
-            buffer.set(part, this.used);
-            this.copiedBytes += take;
+          this.ownedBytes += take;
         }
-        this.used += take;
+      } else {
+        // A borrowed chunk in an owned stream must survive the
+        // producer's next call, so copy it.
+        part = Buffer.from(part);
+        this.copiedBytes += take;
+      }
+      this.parts.push(part);
+    } else {
+      let buffer = this.pooled;
+      if (!buffer) {
+        buffer = this.pool.acquire();
+        this.pooled = buffer;
+      }
+      buffer.set(part, this.used);
+      this.copiedBytes += take;
     }
+    this.used += take;
+  }
 
-    take(): UploadBlock | undefined {
-        if (this.used === 0) {
-            return undefined;
-        }
-        if (this.pooled) {
-            this.parts.push(this.pooled.subarray(0, this.used));
-        }
-        const block: UploadBlock = {
-            parts: this.parts,
-            size: this.used,
-            pooled: this.pooled
-        };
-        this.parts = [];
-        this.used = 0;
-        this.pooled = undefined;
-        return block;
+  take(): UploadBlock | undefined {
+    if (this.used === 0) {
+      return undefined;
     }
+    if (this.pooled) {
+      this.parts.push(this.pooled.subarray(0, this.used));
+    }
+    const block: UploadBlock = {
+      parts: this.parts,
+      size: this.used,
+      pooled: this.pooled,
+    };
+    this.parts = [];
+    this.used = 0;
+    this.pooled = undefined;
+    return block;
+  }
 
-    release(block: UploadBlock, recyclePooled = true): void {
-        block.parts.length = 0;
-        if (block.pooled) {
-            if (recyclePooled) {
-                this.pool.release(block.pooled);
-            } else {
-                this.quarantined++;
-            }
-            block.pooled = undefined;
-        }
+  release(block: UploadBlock, recyclePooled = true): void {
+    block.parts.length = 0;
+    if (block.pooled) {
+      if (recyclePooled) {
+        this.pool.release(block.pooled);
+      } else {
+        this.quarantined++;
+      }
+      block.pooled = undefined;
     }
+  }
 
-    stats(): Record<string, number> {
-        const pool = this.pool.stats();
-        return {
-            uploadBufferPoolCapacity: pool.capacity,
-            uploadBufferPoolAllocated: pool.allocated,
-            uploadBufferPoolQuarantined: this.quarantined,
-            uploadSinkCopiedBytes: this.copiedBytes,
-            uploadSinkOwnedBytes: this.ownedBytes,
-            uploadSinkCompactedBytes: this.compactedBytes
-        };
-    }
+  stats(): Record<string, number> {
+    const pool = this.pool.stats();
+    return {
+      uploadBufferPoolCapacity: pool.capacity,
+      uploadBufferPoolAllocated: pool.allocated,
+      uploadBufferPoolQuarantined: this.quarantined,
+      uploadSinkCopiedBytes: this.copiedBytes,
+      uploadSinkOwnedBytes: this.ownedBytes,
+      uploadSinkCompactedBytes: this.compactedBytes,
+    };
+  }
 }
 
 function recordSocketUpload(result: { status: number; body: string }): void {
-    const retryableFailure = result.status === 429 || result.status === 502 || result.status === 503 || result.status === 504 || result.status >= 500;
-    noteResponse(result.status, retryableFailure);
-    if (result.status < 200 || result.status >= 300) {
-        throw new HttpError(result.body || `Upload failed with ${result.status}`, result.status);
-    }
+  const retryableFailure =
+    result.status === 429 ||
+    result.status === 502 ||
+    result.status === 503 ||
+    result.status === 504 ||
+    result.status >= 500;
+  noteResponse(result.status, retryableFailure);
+  if (result.status < 200 || result.status >= 300) {
+    throw new HttpError(
+      result.body || `Upload failed with ${result.status}`,
+      result.status,
+    );
+  }
 }
 
 function waitForPreconnectedSocket(
-    handle: UploadPreconnectHandle,
-    waitMs: number,
-    signal?: AbortSignal
+  handle: UploadPreconnectHandle,
+  waitMs: number,
+  signal?: AbortSignal,
 ): Promise<boolean> {
-    if (handle.isReady()) return Promise.resolve(handle.isUsable());
-    if (!handle.isUsable() || waitMs <= 0 || signal?.aborted) return Promise.resolve(false);
-    return new Promise<boolean>(resolve => {
-        let done = false;
-        const finish = (ready: boolean) => {
-            if (done) return;
-            done = true;
-            clearTimeout(timer);
-            signal?.removeEventListener("abort", onAbort);
-            resolve(ready);
-        };
-        const onAbort = () => finish(false);
-        const timer = setTimeout(() => finish(false), waitMs);
-        (timer as { unref?: () => void }).unref?.();
-        signal?.addEventListener("abort", onAbort, { once: true });
-        handle.ready.then(
-            () => finish(handle.isUsable()),
-            () => finish(false)
-        );
-    });
+  if (handle.isReady()) return Promise.resolve(handle.isUsable());
+  if (!handle.isUsable() || waitMs <= 0 || signal?.aborted)
+    return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    let done = false;
+    const finish = (ready: boolean) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      resolve(ready);
+    };
+    const onAbort = () => finish(false);
+    const timer = setTimeout(() => finish(false), waitMs);
+    (timer as { unref?: () => void }).unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    handle.ready.then(
+      () => finish(handle.isUsable()),
+      () => finish(false),
+    );
+  });
 }
 
 /**
@@ -602,130 +664,156 @@ function waitForPreconnectedSocket(
  * concurrently.
  */
 async function putSingleBlockPreconnected(
-    url: string,
-    body: Buffer,
-    headers: Record<string, string>,
-    options: BlobUploadOptions,
-    handle: UploadPreconnectHandle
+  url: string,
+  body: Buffer,
+  headers: Record<string, string>,
+  options: BlobUploadOptions,
+  handle: UploadPreconnectHandle,
 ): Promise<void> {
-    const complete = () => {
-        addBytes("upload", body.byteLength);
-        options.onUploaded?.(body.byteLength);
-    };
-    if (!handle.isUsable()) {
-        setMeta("uploadPreconnectUsed", "unusable");
-        handle.release();
-        await putWithRetry(url, body, headers, options);
-        return;
-    }
-    if (options.signal?.aborted) {
-        handle.release();
-        await putWithRetry(url, body, headers, options);
-        return;
-    }
-    const initiallyReady = handle.isReady();
-    const waitStarted = performance.now();
-    const ready = await waitForPreconnectedSocket(handle, uploadPreconnectWaitMs(), options.signal);
-    setMeta("uploadPreconnectWaitMs", Math.round((performance.now() - waitStarted) * 10) / 10);
-    if (!ready) {
-        setMeta("uploadPreconnectUsed", "timeout");
-        handle.release();
-        await putWithRetry(url, body, headers, options);
-        return;
-    }
-    try {
-        const result = await putWithPreconnectedSocket(url, body, headers, handle, options.signal);
-        recordSocketUpload(result);
-        setMeta("uploadPreconnectUsed", initiallyReady ? "ready" : "waited");
-        complete();
-        return;
-    } catch (error) {
-        setMeta("uploadPreconnectUsed", "failed");
-        handle.release();
-        if (options.signal?.aborted) throw error;
-    }
+  const complete = () => {
+    addBytes("upload", body.byteLength);
+    options.onUploaded?.(body.byteLength);
+  };
+  if (!handle.isUsable()) {
+    setMeta("uploadPreconnectUsed", "unusable");
+    handle.release();
     await putWithRetry(url, body, headers, options);
+    return;
+  }
+  if (options.signal?.aborted) {
+    handle.release();
+    await putWithRetry(url, body, headers, options);
+    return;
+  }
+  const initiallyReady = handle.isReady();
+  const waitStarted = performance.now();
+  const ready = await waitForPreconnectedSocket(
+    handle,
+    uploadPreconnectWaitMs(),
+    options.signal,
+  );
+  setMeta(
+    "uploadPreconnectWaitMs",
+    Math.round((performance.now() - waitStarted) * 10) / 10,
+  );
+  if (!ready) {
+    setMeta("uploadPreconnectUsed", "timeout");
+    handle.release();
+    await putWithRetry(url, body, headers, options);
+    return;
+  }
+  try {
+    const result = await putWithPreconnectedSocket(
+      url,
+      body,
+      headers,
+      handle,
+      options.signal,
+    );
+    recordSocketUpload(result);
+    setMeta("uploadPreconnectUsed", initiallyReady ? "ready" : "waited");
+    complete();
+    return;
+  } catch (error) {
+    setMeta("uploadPreconnectUsed", "failed");
+    handle.release();
+    if (options.signal?.aborted) throw error;
+  }
+  await putWithRetry(url, body, headers, options);
 }
 
 async function putWithRetry(
-    url: string,
-    body: Uint8Array | Uint8Array[],
-    headers: Record<string, string>,
-    options: BlobUploadOptions,
-    bodyState?: BodyStreamState
+  url: string,
+  body: Uint8Array | Uint8Array[],
+  headers: Record<string, string>,
+  options: BlobUploadOptions,
+  bodyState?: BodyStreamState,
 ): Promise<void> {
-    const parts = Array.isArray(body) ? body : undefined;
-    const length = parts ? uploadPartsLength(parts) : (body as Uint8Array).byteLength;
-    const attempts = 4;
-    let last: unknown;
-    for (let attempt = 1; attempt <= attempts; attempt++) {
-        const streamState = parts && length > 0 ? { settled: false } : undefined;
-        try {
-            const init: RequestInit & { duplex?: "half" } = {
-                method: "PUT",
-                headers: {
-                    ...headers,
-                    "Content-Length": String(length)
-                },
-                signal: options.signal
-            };
-            if (parts) {
-                const streamed = streamBodyInit(parts, length, streamState);
-                init.body = streamed.body;
-                if (streamed.duplex) {
-                    init.duplex = streamed.duplex;
-                }
-            } else {
-                init.body = body as unknown as BodyInit;
-            }
-            let response: Response;
-            try {
-                response = await fetch(url, init);
-            } finally {
-                if (streamState && !streamState.settled && bodyState) {
-                    bodyState.settled = false;
-                }
-            }
-            noteResponse(response.status, !response.ok && attempt < attempts && retryable(response.status));
-            if (response.ok) {
-                addBytes("upload", length);
-                options.onUploaded?.(length);
-                // Drain a small response body so the connection can be reused.
-                await response.arrayBuffer().catch(() => undefined);
-                return;
-            }
-            const text = await response.text().catch(() => "");
-            if (attempt < attempts && retryable(response.status)) {
-                await sleep(250 * attempt);
-                last = new HttpError(text || `Upload failed with ${response.status}`, response.status);
-                continue;
-            }
-            throw new HttpError(text || `Upload failed with ${response.status}`, response.status);
-        } catch (err) {
-            last = err;
-            if (options.signal?.aborted) {
-                throw err;
-            }
-            if (attempt < attempts) {
-                await sleep(250 * attempt);
-                continue;
-            }
-            throw err;
+  const parts = Array.isArray(body) ? body : undefined;
+  const length = parts
+    ? uploadPartsLength(parts)
+    : (body as Uint8Array).byteLength;
+  const attempts = 4;
+  let last: unknown;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const streamState = parts && length > 0 ? { settled: false } : undefined;
+    try {
+      const init: RequestInit & { duplex?: "half" } = {
+        method: "PUT",
+        headers: {
+          ...headers,
+          "Content-Length": String(length),
+        },
+        signal: options.signal,
+      };
+      if (parts) {
+        const streamed = streamBodyInit(parts, length, streamState);
+        init.body = streamed.body;
+        if (streamed.duplex) {
+          init.duplex = streamed.duplex;
         }
+      } else {
+        init.body = body as unknown as BodyInit;
+      }
+      let response: Response;
+      try {
+        response = await fetch(url, init);
+      } finally {
+        if (streamState && !streamState.settled && bodyState) {
+          bodyState.settled = false;
+        }
+      }
+      noteResponse(
+        response.status,
+        !response.ok && attempt < attempts && retryable(response.status),
+      );
+      if (response.ok) {
+        addBytes("upload", length);
+        options.onUploaded?.(length);
+        // Drain a small response body so the connection can be reused.
+        await response.arrayBuffer().catch(() => undefined);
+        return;
+      }
+      const text = await response.text().catch(() => "");
+      if (attempt < attempts && retryable(response.status)) {
+        await sleep(250 * attempt);
+        last = new HttpError(
+          text || `Upload failed with ${response.status}`,
+          response.status,
+        );
+        continue;
+      }
+      throw new HttpError(
+        text || `Upload failed with ${response.status}`,
+        response.status,
+      );
+    } catch (err) {
+      last = err;
+      if (options.signal?.aborted) {
+        throw err;
+      }
+      if (attempt < attempts) {
+        await sleep(250 * attempt);
+        continue;
+      }
+      throw err;
     }
-    throw last instanceof Error ? last : new Error(String(last));
+  }
+  throw last instanceof Error ? last : new Error(String(last));
 }
 
 function blockId(index: number): string {
-    return Buffer.from(index.toString(16).padStart(16, "0"), "ascii").toString("base64");
+  return Buffer.from(index.toString(16).padStart(16, "0"), "ascii").toString(
+    "base64",
+  );
 }
 
 function withQuery(url: string, params: Record<string, string>): string {
-    const parsed = new URL(url);
-    for (const [key, value] of Object.entries(params)) {
-        parsed.searchParams.set(key, value);
-    }
-    return parsed.toString();
+  const parsed = new URL(url);
+  for (const [key, value] of Object.entries(params)) {
+    parsed.searchParams.set(key, value);
+  }
+  return parsed.toString();
 }
 
 /**
@@ -734,195 +822,206 @@ function withQuery(url: string, params: Record<string, string>): string {
  * we use a single Put Blob request.
  */
 export class AzureBlockSink {
-    private readonly url: string;
-    private readonly blockSize: number;
-    private readonly concurrency: number;
-    private readonly signal?: AbortSignal;
-    private readonly startedAt?: number;
-    private readonly builder: UploadBlockBuilder;
-    private index = 0;
-    private readonly ids: string[] = [];
-    private readonly inflight = new Set<Promise<void>>();
-    private startedBlocks = false;
-    private totalSize = 0;
-    private uploadRequestMs = 0;
-    private firstUploadAt?: number;
-    private failure: unknown;
-    private preconnected: UploadPreconnectHandle | undefined;
+  private readonly url: string;
+  private readonly blockSize: number;
+  private readonly concurrency: number;
+  private readonly signal?: AbortSignal;
+  private readonly startedAt?: number;
+  private readonly builder: UploadBlockBuilder;
+  private index = 0;
+  private readonly ids: string[] = [];
+  private readonly inflight = new Set<Promise<void>>();
+  private startedBlocks = false;
+  private totalSize = 0;
+  private uploadRequestMs = 0;
+  private firstUploadAt?: number;
+  private failure: unknown;
+  private preconnected: UploadPreconnectHandle | undefined;
 
-    constructor(url: string, options: BlobUploadOptions = {}) {
-        this.url = url;
-        this.blockSize = Math.max(4 * 1024 * 1024, options.blockSize ?? 32 * 1024 * 1024);
-        this.concurrency = Math.max(1, options.concurrency ?? 6);
-        this.signal = options.signal;
-        this.startedAt = options.startedAt;
-        this.builder = new UploadBlockBuilder(this.blockSize, this.concurrency);
-        try {
-            const parsed = new URL(url);
-            setMeta("uploadHost", parsed.hostname);
-            if (parsed.protocol === "https:") {
-                this.preconnected = claimUploadPreconnect(parsed.hostname);
-            }
-        } catch {
-            // Invalid URLs are reported by the upload itself.
-        }
-        if (!this.preconnected) {
-            preconnectUpload(this.url);
-        }
+  constructor(url: string, options: BlobUploadOptions = {}) {
+    this.url = url;
+    this.blockSize = Math.max(
+      4 * 1024 * 1024,
+      options.blockSize ?? 32 * 1024 * 1024,
+    );
+    this.concurrency = Math.max(1, options.concurrency ?? 6);
+    this.signal = options.signal;
+    this.startedAt = options.startedAt;
+    this.builder = new UploadBlockBuilder(this.blockSize, this.concurrency);
+    try {
+      const parsed = new URL(url);
+      setMeta("uploadHost", parsed.hostname);
+      if (parsed.protocol === "https:") {
+        this.preconnected = claimUploadPreconnect(parsed.hostname);
+      }
+    } catch {
+      // Invalid URLs are reported by the upload itself.
     }
-
-    async write(chunk: Uint8Array, options: { owned?: boolean } = {}): Promise<void> {
-        this.totalSize += chunk.byteLength;
-        const owned = options.owned === true;
-        let offset = 0;
-        while (offset < chunk.byteLength) {
-            const take = Math.min(chunk.byteLength - offset, this.blockSize - this.builder.pending);
-            this.builder.append(chunk, offset, take, owned);
-            offset += take;
-            if (this.builder.pending === this.blockSize) {
-                await this.flushBlock();
-            }
-        }
+    if (!this.preconnected) {
+      preconnectUpload(this.url);
     }
+  }
 
-    private async flushBlock(): Promise<void> {
-        const block = this.builder.take();
-        if (!block) {
-            return;
-        }
-        if (this.preconnected) {
-            this.preconnected.release();
-            this.preconnected = undefined;
-        }
-        this.startedBlocks = true;
-        const index = this.index++;
-        const id = blockId(index);
-        this.ids.push(id);
-        const url = withQuery(this.url, { comp: "block", blockid: id });
-        if (this.firstUploadAt === undefined) {
-            this.firstUploadAt = performance.now();
-        }
-        const requestStart = performance.now();
-        const bodyState: BodyStreamState = { settled: true };
-        let promise!: Promise<void>;
-        promise = putWithRetry(
-            url,
-            block.parts,
-            {
-                "x-ms-blob-type": "BlockBlob",
-                "x-ms-version": "2023-11-03",
-                "Content-Type": "application/octet-stream"
-            },
+  async write(
+    chunk: Uint8Array,
+    options: { owned?: boolean } = {},
+  ): Promise<void> {
+    this.totalSize += chunk.byteLength;
+    const owned = options.owned === true;
+    let offset = 0;
+    while (offset < chunk.byteLength) {
+      const take = Math.min(
+        chunk.byteLength - offset,
+        this.blockSize - this.builder.pending,
+      );
+      this.builder.append(chunk, offset, take, owned);
+      offset += take;
+      if (this.builder.pending === this.blockSize) {
+        await this.flushBlock();
+      }
+    }
+  }
+
+  private async flushBlock(): Promise<void> {
+    const block = this.builder.take();
+    if (!block) {
+      return;
+    }
+    if (this.preconnected) {
+      this.preconnected.release();
+      this.preconnected = undefined;
+    }
+    this.startedBlocks = true;
+    const index = this.index++;
+    const id = blockId(index);
+    this.ids.push(id);
+    const url = withQuery(this.url, { comp: "block", blockid: id });
+    if (this.firstUploadAt === undefined) {
+      this.firstUploadAt = performance.now();
+    }
+    const requestStart = performance.now();
+    const bodyState: BodyStreamState = { settled: true };
+    let promise!: Promise<void>;
+    promise = putWithRetry(
+      url,
+      block.parts,
+      {
+        "x-ms-blob-type": "BlockBlob",
+        "x-ms-version": "2023-11-03",
+        "Content-Type": "application/octet-stream",
+      },
+      { signal: this.signal },
+      bodyState,
+    )
+      .then(
+        () => {
+          this.builder.release(block, bodyState.settled);
+        },
+        (error) => {
+          this.builder.release(block, false);
+          this.failure ??= error;
+          throw error;
+        },
+      )
+      .finally(() => {
+        this.uploadRequestMs += performance.now() - requestStart;
+        this.inflight.delete(promise);
+      });
+    // A rejected block may settle before finish() attaches its waiter.
+    void promise.catch(() => undefined);
+    this.inflight.add(promise);
+    if (this.inflight.size >= this.concurrency) {
+      await Promise.race(this.inflight);
+    }
+  }
+
+  async finish(): Promise<{ size: number }> {
+    if (!this.startedBlocks) {
+      // Single Put Blob. This is the common path for small caches and
+      // avoids the block-list round trip entirely.
+      const block = this.builder.take();
+      const parts = block?.parts ?? [];
+      if (this.firstUploadAt === undefined) {
+        this.firstUploadAt = performance.now();
+      }
+      const requestStart = performance.now();
+      // A single Put Blob is at most one block. Sending one contiguous
+      // body avoids the streaming-body wrapper on tiny caches and lets
+      // every borrowed buffer be released as soon as the request ends.
+      const body = Buffer.concat(parts);
+      const preconnected = this.preconnected;
+      this.preconnected = undefined;
+      const headers = {
+        "x-ms-blob-type": "BlockBlob",
+        "x-ms-version": "2023-11-03",
+        "Content-Type": "application/octet-stream",
+      };
+      try {
+        if (preconnected) {
+          await putSingleBlockPreconnected(
+            this.url,
+            body,
+            headers,
             { signal: this.signal },
-            bodyState
-        )
-            .then(
-                () => {
-                    this.builder.release(block, bodyState.settled);
-                },
-                error => {
-                    this.builder.release(block, false);
-                    this.failure ??= error;
-                    throw error;
-                }
-            )
-            .finally(() => {
-                this.uploadRequestMs += performance.now() - requestStart;
-                this.inflight.delete(promise);
-            });
-        // A rejected block may settle before finish() attaches its waiter.
-        void promise.catch(() => undefined);
-        this.inflight.add(promise);
-        if (this.inflight.size >= this.concurrency) {
-            await Promise.race(this.inflight);
-        }
-    }
-
-    async finish(): Promise<{ size: number }> {
-        if (!this.startedBlocks) {
-            // Single Put Blob. This is the common path for small caches and
-            // avoids the block-list round trip entirely.
-            const block = this.builder.take();
-            const parts = block?.parts ?? [];
-            if (this.firstUploadAt === undefined) {
-                this.firstUploadAt = performance.now();
-            }
-            const requestStart = performance.now();
-            // A single Put Blob is at most one block. Sending one contiguous
-            // body avoids the streaming-body wrapper on tiny caches and lets
-            // every borrowed buffer be released as soon as the request ends.
-            const body = Buffer.concat(parts);
-            const preconnected = this.preconnected;
-            this.preconnected = undefined;
-            const headers = {
-                "x-ms-blob-type": "BlockBlob",
-                "x-ms-version": "2023-11-03",
-                "Content-Type": "application/octet-stream"
-            };
-            try {
-                if (preconnected) {
-                    await putSingleBlockPreconnected(
-                        this.url,
-                        body,
-                        headers,
-                        { signal: this.signal },
-                        preconnected
-                    );
-                } else {
-                    await putWithRetry(this.url, body, headers, { signal: this.signal });
-                }
-            } finally {
-                preconnected?.release();
-                if (block) {
-                    this.builder.release(block, true);
-                }
-            }
-            this.uploadRequestMs += performance.now() - requestStart;
+            preconnected,
+          );
         } else {
-            await this.flushBlock();
-            while (this.inflight.size > 0) {
-                const settled = await Promise.allSettled([...this.inflight]);
-                const failed = settled.find((item): item is PromiseRejectedResult => item.status === "rejected");
-                if (failed) {
-                    throw failed.reason;
-                }
-            }
-            if (this.failure !== undefined) {
-                throw this.failure;
-            }
-            const xml =
-                `<?xml version="1.0" encoding="utf-8"?><BlockList>` +
-                this.ids.map(id => `<Latest>${id}</Latest>`).join("") +
-                `</BlockList>`;
-            const url = withQuery(this.url, { comp: "blocklist" });
-            await putWithRetry(
-                url,
-                Buffer.from(xml, "utf8"),
-                {
-                    "x-ms-version": "2023-11-03",
-                    "Content-Type": "application/xml"
-                },
-                { signal: this.signal }
-            );
+          await putWithRetry(this.url, body, headers, { signal: this.signal });
         }
-        if (this.preconnected) {
-            this.preconnected.release();
-            this.preconnected = undefined;
+      } finally {
+        preconnected?.release();
+        if (block) {
+          this.builder.release(block, true);
         }
-        setMeta("uploadRequestMs", this.uploadRequestMs);
-        setMeta("uploadBytes", this.totalSize);
-        setMeta("httpRequests", httpCounters.requests);
-        setMeta("httpRetries", httpCounters.retries);
-        setMeta("http429", httpCounters.status429);
-        setMeta("http503", httpCounters.status503);
-        for (const [key, value] of Object.entries(this.builder.stats())) {
-            setMeta(key, value);
+      }
+      this.uploadRequestMs += performance.now() - requestStart;
+    } else {
+      await this.flushBlock();
+      while (this.inflight.size > 0) {
+        const settled = await Promise.allSettled([...this.inflight]);
+        const failed = settled.find(
+          (item): item is PromiseRejectedResult => item.status === "rejected",
+        );
+        if (failed) {
+          throw failed.reason;
         }
-        if (this.startedAt !== undefined && this.firstUploadAt !== undefined) {
-            setMeta("firstUploadMs", this.firstUploadAt - this.startedAt);
-        }
-        return { size: this.totalSize };
+      }
+      if (this.failure !== undefined) {
+        throw this.failure;
+      }
+      const xml =
+        `<?xml version="1.0" encoding="utf-8"?><BlockList>` +
+        this.ids.map((id) => `<Latest>${id}</Latest>`).join("") +
+        `</BlockList>`;
+      const url = withQuery(this.url, { comp: "blocklist" });
+      await putWithRetry(
+        url,
+        Buffer.from(xml, "utf8"),
+        {
+          "x-ms-version": "2023-11-03",
+          "Content-Type": "application/xml",
+        },
+        { signal: this.signal },
+      );
     }
+    if (this.preconnected) {
+      this.preconnected.release();
+      this.preconnected = undefined;
+    }
+    setMeta("uploadRequestMs", this.uploadRequestMs);
+    setMeta("uploadBytes", this.totalSize);
+    setMeta("httpRequests", httpCounters.requests);
+    setMeta("httpRetries", httpCounters.retries);
+    setMeta("http429", httpCounters.status429);
+    setMeta("http503", httpCounters.status503);
+    for (const [key, value] of Object.entries(this.builder.stats())) {
+      setMeta(key, value);
+    }
+    if (this.startedAt !== undefined && this.firstUploadAt !== undefined) {
+      setMeta("firstUploadMs", this.firstUploadAt - this.startedAt);
+    }
+    return { size: this.totalSize };
+  }
 }
 
 /**
@@ -930,161 +1029,178 @@ export class AzureBlockSink {
  * actions/cache client.
  */
 export class ChunkUploadSink {
-    private readonly url: string;
-    private readonly chunkSize: number;
-    private readonly concurrency: number;
-    private readonly token?: string;
-    private readonly signal?: AbortSignal;
-    private readonly builder: UploadBlockBuilder;
-    private offset = 0;
-    private readonly inflight = new Set<Promise<void>>();
-    private totalSize = 0;
-    private uploadRequestMs = 0;
-    private failure: unknown;
+  private readonly url: string;
+  private readonly chunkSize: number;
+  private readonly concurrency: number;
+  private readonly token?: string;
+  private readonly signal?: AbortSignal;
+  private readonly builder: UploadBlockBuilder;
+  private offset = 0;
+  private readonly inflight = new Set<Promise<void>>();
+  private totalSize = 0;
+  private uploadRequestMs = 0;
+  private failure: unknown;
 
-    constructor(
-        url: string,
-        options: BlobUploadOptions & { token?: string; uploadChunkSize?: number } = {}
-    ) {
-        this.url = url;
-        this.chunkSize = Math.max(1, options.uploadChunkSize ?? options.blockSize ?? 32 * 1024 * 1024);
-        this.concurrency = Math.max(1, options.concurrency ?? 4);
-        this.token = options.token;
-        this.signal = options.signal;
-        this.builder = new UploadBlockBuilder(this.chunkSize, this.concurrency);
-        preconnectUpload(this.url);
-    }
+  constructor(
+    url: string,
+    options: BlobUploadOptions & {
+      token?: string;
+      uploadChunkSize?: number;
+    } = {},
+  ) {
+    this.url = url;
+    this.chunkSize = Math.max(
+      1,
+      options.uploadChunkSize ?? options.blockSize ?? 32 * 1024 * 1024,
+    );
+    this.concurrency = Math.max(1, options.concurrency ?? 4);
+    this.token = options.token;
+    this.signal = options.signal;
+    this.builder = new UploadBlockBuilder(this.chunkSize, this.concurrency);
+    preconnectUpload(this.url);
+  }
 
-    async write(chunk: Uint8Array, options: { owned?: boolean } = {}): Promise<void> {
-        this.totalSize += chunk.byteLength;
-        const owned = options.owned === true;
-        let offset = 0;
-        while (offset < chunk.byteLength) {
-            const take = Math.min(chunk.byteLength - offset, this.chunkSize - this.builder.pending);
-            this.builder.append(chunk, offset, take, owned);
-            offset += take;
-            if (this.builder.pending === this.chunkSize) {
-                await this.flush();
-            }
-        }
-    }
-
-    private async flush(): Promise<void> {
-        const block = this.builder.take();
-        if (!block) {
-            return;
-        }
-        const length = block.size;
-        const start = this.offset;
-        const end = start + length - 1;
-        this.offset += length;
-        const headers: Record<string, string> = {
-            "Content-Type": "application/octet-stream",
-            "Content-Range": `bytes ${start}-${end}/*`,
-            "Content-Length": String(length)
-        };
-        if (this.token) {
-            headers["Authorization"] = `Bearer ${this.token}`;
-        }
-        const bodyState: BodyStreamState = { settled: true };
-        let promise!: Promise<void>;
-        promise = (async () => {
-            const requestStart = performance.now();
-            let lastError: unknown;
-            for (let attempt = 1; attempt <= 3; attempt++) {
-                const streamState: BodyStreamState = { settled: false };
-                const streamed = streamBodyInit(block.parts, length, streamState);
-                const init: RequestInit & { duplex?: "half" } = {
-                    method: "PATCH",
-                    headers: { ...headers, "User-Agent": USER_AGENT },
-                    body: streamed.body,
-                    signal: this.signal
-                };
-                if (streamed.duplex) {
-                    init.duplex = streamed.duplex;
-                }
-                let response: Response;
-                try {
-                    response = await fetch(this.url, init);
-                } catch (err) {
-                    if (!streamState.settled) {
-                        bodyState.settled = false;
-                    }
-                    lastError = err;
-                    if (this.signal?.aborted) {
-                        throw err;
-                    }
-                    if (attempt === 3) {
-                        throw err;
-                    }
-                    await sleep(250 * attempt);
-                    continue;
-                }
-                if (!streamState.settled) {
-                    bodyState.settled = false;
-                }
-                if (response.ok) {
-                    addBytes("upload", length);
-                    await response.arrayBuffer().catch(() => undefined);
-                    this.uploadRequestMs += performance.now() - requestStart;
-                    return;
-                }
-                const text = await response.text().catch(() => "");
-                lastError = new HttpError(
-                    text || `Cache service responded with ${response.status} during upload chunk`,
-                    response.status
-                );
-                if (this.signal?.aborted) {
-                    throw lastError;
-                }
-                if (!retryable(response.status) || attempt === 3) {
-                    throw lastError;
-                }
-                await sleep(250 * attempt);
-            }
-            throw lastError instanceof Error ? lastError : new Error(String(lastError));
-        })()
-            .then(
-                () => {
-                    this.builder.release(block, bodyState.settled);
-                },
-                error => {
-                    this.builder.release(block, false);
-                    this.failure ??= error;
-                    throw error;
-                }
-            )
-            .finally(() => {
-                this.inflight.delete(promise);
-            });
-        void promise.catch(() => undefined);
-        this.inflight.add(promise);
-        if (this.inflight.size >= this.concurrency) {
-            await Promise.race(this.inflight);
-        }
-    }
-
-    async finish(): Promise<{ size: number }> {
+  async write(
+    chunk: Uint8Array,
+    options: { owned?: boolean } = {},
+  ): Promise<void> {
+    this.totalSize += chunk.byteLength;
+    const owned = options.owned === true;
+    let offset = 0;
+    while (offset < chunk.byteLength) {
+      const take = Math.min(
+        chunk.byteLength - offset,
+        this.chunkSize - this.builder.pending,
+      );
+      this.builder.append(chunk, offset, take, owned);
+      offset += take;
+      if (this.builder.pending === this.chunkSize) {
         await this.flush();
-        while (this.inflight.size > 0) {
-            const settled = await Promise.allSettled([...this.inflight]);
-            const failed = settled.find((item): item is PromiseRejectedResult => item.status === "rejected");
-            if (failed) {
-                throw failed.reason;
-            }
-        }
-        if (this.failure !== undefined) {
-            throw this.failure;
-        }
-        setMeta("uploadRequestMs", this.uploadRequestMs);
-        setMeta("uploadBytes", this.totalSize);
-        setMeta("httpRequests", httpCounters.requests);
-        setMeta("httpRetries", httpCounters.retries);
-        setMeta("http429", httpCounters.status429);
-        setMeta("http503", httpCounters.status503);
-        for (const [key, value] of Object.entries(this.builder.stats())) {
-            setMeta(key, value);
-        }
-        return { size: this.totalSize };
+      }
     }
+  }
+
+  private async flush(): Promise<void> {
+    const block = this.builder.take();
+    if (!block) {
+      return;
+    }
+    const length = block.size;
+    const start = this.offset;
+    const end = start + length - 1;
+    this.offset += length;
+    const headers: Record<string, string> = {
+      "Content-Type": "application/octet-stream",
+      "Content-Range": `bytes ${start}-${end}/*`,
+      "Content-Length": String(length),
+    };
+    if (this.token) {
+      headers["Authorization"] = `Bearer ${this.token}`;
+    }
+    const bodyState: BodyStreamState = { settled: true };
+    let promise!: Promise<void>;
+    promise = (async () => {
+      const requestStart = performance.now();
+      let lastError: unknown;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const streamState: BodyStreamState = { settled: false };
+        const streamed = streamBodyInit(block.parts, length, streamState);
+        const init: RequestInit & { duplex?: "half" } = {
+          method: "PATCH",
+          headers: { ...headers, "User-Agent": USER_AGENT },
+          body: streamed.body,
+          signal: this.signal,
+        };
+        if (streamed.duplex) {
+          init.duplex = streamed.duplex;
+        }
+        let response: Response;
+        try {
+          response = await fetch(this.url, init);
+        } catch (err) {
+          if (!streamState.settled) {
+            bodyState.settled = false;
+          }
+          lastError = err;
+          if (this.signal?.aborted) {
+            throw err;
+          }
+          if (attempt === 3) {
+            throw err;
+          }
+          await sleep(250 * attempt);
+          continue;
+        }
+        if (!streamState.settled) {
+          bodyState.settled = false;
+        }
+        if (response.ok) {
+          addBytes("upload", length);
+          await response.arrayBuffer().catch(() => undefined);
+          this.uploadRequestMs += performance.now() - requestStart;
+          return;
+        }
+        const text = await response.text().catch(() => "");
+        lastError = new HttpError(
+          text ||
+            `Cache service responded with ${response.status} during upload chunk`,
+          response.status,
+        );
+        if (this.signal?.aborted) {
+          throw lastError;
+        }
+        if (!retryable(response.status) || attempt === 3) {
+          throw lastError;
+        }
+        await sleep(250 * attempt);
+      }
+      throw lastError instanceof Error
+        ? lastError
+        : new Error(String(lastError));
+    })()
+      .then(
+        () => {
+          this.builder.release(block, bodyState.settled);
+        },
+        (error) => {
+          this.builder.release(block, false);
+          this.failure ??= error;
+          throw error;
+        },
+      )
+      .finally(() => {
+        this.inflight.delete(promise);
+      });
+    void promise.catch(() => undefined);
+    this.inflight.add(promise);
+    if (this.inflight.size >= this.concurrency) {
+      await Promise.race(this.inflight);
+    }
+  }
+
+  async finish(): Promise<{ size: number }> {
+    await this.flush();
+    while (this.inflight.size > 0) {
+      const settled = await Promise.allSettled([...this.inflight]);
+      const failed = settled.find(
+        (item): item is PromiseRejectedResult => item.status === "rejected",
+      );
+      if (failed) {
+        throw failed.reason;
+      }
+    }
+    if (this.failure !== undefined) {
+      throw this.failure;
+    }
+    setMeta("uploadRequestMs", this.uploadRequestMs);
+    setMeta("uploadBytes", this.totalSize);
+    setMeta("httpRequests", httpCounters.requests);
+    setMeta("httpRetries", httpCounters.retries);
+    setMeta("http429", httpCounters.status429);
+    setMeta("http503", httpCounters.status503);
+    for (const [key, value] of Object.entries(this.builder.stats())) {
+      setMeta(key, value);
+    }
+    return { size: this.totalSize };
+  }
 }
