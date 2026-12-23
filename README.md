@@ -131,6 +131,39 @@ outputs.
   the job.
 - `lookup-only: true` skips the download and reports the same lookup outputs.
 
+### Overlapping restore with other steps
+
+On runners that support parallel steps, `restore` can run alongside other
+work. `parallel:` starts a group of steps together and waits for all of them
+before the next step, which is the simplest form:
+
+```yaml
+- parallel:
+    - name: Restore cache
+      uses: yoshi-taka/fast-cache-action/restore@v0.4.0
+      id: cache
+      with:
+        path: ~/.bun/install/cache
+        key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}
+    # A step that mostly waits, such as a health check or a slow HTTP call.
+    - run: curl -fsS --retry 10 --retry-delay 3 http://127.0.0.1:8080/health
+
+- run: bun install --frozen-lockfile
+```
+
+Outputs such as `cache-hit` are available after the group. If the other work
+should stay in the foreground and the cache is only needed further down, give
+the restore step `background: true` and add a `wait:` where it is needed; the
+main action's automatic save runs after the runner's implicit wait for
+background steps.
+
+Overlap is only worth it when the other step is mostly waiting. Restore
+already pipelines download, decompression and extraction and uses parallel
+requests where available, so its bottleneck moves between phases; steps that
+move bytes or use CPU or disk compete with whichever phase is running and can
+cancel the gain. Until the wait, do not read or write the restored paths: the
+restore path checks assume no concurrent process in the workspace.
+
 ## Compatibility
 
 Existing `actions/cache` entries are reusable when the key and cache version
