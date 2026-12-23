@@ -93,10 +93,10 @@ test "streaming save uploads a large file in bounded chunks" {
 
         let entries = walk_meta(root)?
         let base = "http://127.0.0.1:18731"
-        let cache_id = reserve(base, "stream-key", "v1")?
-        let sent = save_stream_v1(base, cache_id, root, entries, 512 * 1024)?
+        let cache_id = reserve(base, "stream-key", "v1", "test-token")?
+        let sent = save_stream_v1(base, cache_id, root, entries, 512 * 1024, "test-token")?
         assert sent > 2 * 1024 * 1024
-        assert commit(base, cache_id, sent)? == 204
+        assert commit(base, cache_id, sent, "test-token")? == 204
 
         // The service saw many parts, none larger than one chunk plus framing.
         let stats_text = http.Call.execute(
@@ -107,7 +107,7 @@ test "streaming save uploads a large file in bounded chunks" {
         assert stats.maxPart <= 512 * 1024 + STREAM_CHUNK + 64 * 1024
 
         // And the reassembled archive restores the exact file.
-        let hit = lookup(base, "stream-key", "v1")?
+        let hit = lookup(base, "stream-key", "v1", "test-token")?
         let location = match hit {
             .Some(entry) => entry.location,
             .None => {

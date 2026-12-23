@@ -1,6 +1,7 @@
 namespace fast_cache_core
 
 // Legacy `_apis/artifactcache` client (v1), shared by the CLI and the tests.
+// Every service call carries the runtime token as a bearer.
 
 /// A cache entry as the v1 service reports it.
 @derive(Eq, Show)
@@ -14,23 +15,31 @@ pub fn reserve(
     base: str,
     key: str,
     version: str,
-) -> u64 needs { http.Call } fails { http.ClientError, std.json.Bad } {
+    token: str,
+) -> u64 needs { http.Call } fails { http.ClientError, http.InvalidHeader, std.json.Bad } {
     let req = http.ClientRequest.post("$base/_apis/artifactcache/caches")
+        .with_bearer(token)?
         .with_json_body("{\"key\":\"$key\",\"version\":\"$version\"}")
     let resp = http.Call.execute(req)?
     let text = resp.text()?
     std.json.Cursor.new(std.bytes.of_str(text)).field("cacheId")?.as_u64()?
 }
 
-/// PATCH one chunk and return the response status.
+/// PATCH one chunk at `offset` and return the response status.
 pub fn upload(
     base: str,
     cache_id: u64,
+    offset: u64,
     data: [u8],
+    token: str,
 ) -> u16 needs { http.Call } fails { http.ClientError, http.InvalidHeader } {
+    if data.len() == 0 {
+        return 204
+    }
     let req = http.ClientRequest.patch("$base/_apis/artifactcache/caches/$cache_id")
         .with_header("Content-Type", "application/octet-stream")?
-        .with_header("Content-Range", "bytes 0-${data.len() - 1}/*")?
+        .with_header("Content-Range", "bytes $offset-${offset + data.len() - 1}/*")?
+        .with_bearer(token)?
         .with_bytes_body(data.to_vec())
     let resp = http.Call.execute(req)?
     resp.status
@@ -41,8 +50,10 @@ pub fn commit(
     base: str,
     cache_id: u64,
     size: u64,
-) -> u16 needs { http.Call } fails { http.ClientError } {
+    token: str,
+) -> u16 needs { http.Call } fails { http.ClientError, http.InvalidHeader } {
     let req = http.ClientRequest.post("$base/_apis/artifactcache/caches/$cache_id")
+        .with_bearer(token)?
         .with_json_body("{\"size\":$size}")
     let resp = http.Call.execute(req)?
     resp.status
@@ -53,8 +64,10 @@ pub fn lookup(
     base: str,
     keys: str,
     version: str,
-) -> Option<V1Entry> needs { http.Call } fails { http.ClientError, std.json.Bad } {
+    token: str,
+) -> Option<V1Entry> needs { http.Call } fails { http.ClientError, http.InvalidHeader, std.json.Bad } {
     let req = http.ClientRequest.get("$base/_apis/artifactcache/cache?keys=$keys&version=$version")
+        .with_bearer(token)?
     let resp = http.Call.execute(req)?
     if resp.status == 204 {
         return .None

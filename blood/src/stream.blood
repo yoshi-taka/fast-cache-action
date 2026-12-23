@@ -10,24 +10,6 @@ namespace fast_cache_core
 /// Bytes read from a file and uploaded per step.
 pub const STREAM_CHUNK: u64 = 256 * 1024
 
-/// PATCH one chunk at `offset`; an empty chunk is a no-op 204.
-pub fn upload_at(
-    base: str,
-    cache_id: u64,
-    offset: u64,
-    data: [u8],
-) -> u16 needs { http.Call } fails { http.ClientError, http.InvalidHeader } {
-    if data.len() == 0 {
-        return 204
-    }
-    let req = http.ClientRequest.patch("$base/_apis/artifactcache/caches/$cache_id")
-        .with_header("Content-Type", "application/octet-stream")?
-        .with_header("Content-Range", "bytes $offset-${offset + data.len() - 1}/*")?
-        .with_bytes_body(data.to_vec())
-    let resp = http.Call.execute(req)?
-    resp.status
-}
-
 /// Appends query parameters to a URL, using `&` when one is already present.
 fn with_query(base: str, query: str) -> str {
     if base.contains("?") { "$base&$query" } else { "$base?$query" }
@@ -51,9 +33,10 @@ pub struct ChunkUploader {
     block_ids: Vec<str>,
     pending: std.bytes.Bytes,
     limit: u64,
+    token: str,
 }
 
-pub fn ChunkUploader.v1(base: str, cache_id: u64, limit: u64) -> ChunkUploader {
+pub fn ChunkUploader.v1(base: str, cache_id: u64, limit: u64, token: str) -> ChunkUploader {
     ChunkUploader {
         base: base.clone(),
         cache_id,
@@ -62,6 +45,7 @@ pub fn ChunkUploader.v1(base: str, cache_id: u64, limit: u64) -> ChunkUploader {
         block_ids: [],
         pending: std.bytes.Bytes.new(),
         limit: std.num.max(1, limit),
+        token: token.clone(),
     }
 }
 
@@ -74,6 +58,7 @@ pub fn ChunkUploader.v2(upload_url: str, limit: u64) -> ChunkUploader {
         block_ids: [],
         pending: std.bytes.Bytes.new(),
         limit: std.num.max(1, limit),
+        token: "",
     }
 }
 
@@ -101,7 +86,7 @@ priv fn ChunkUploader.flush(
         }
         u.block_ids.push(id)
     } else {
-        let status = upload_at(u.base, u.cache_id, u.sent, u.pending.view_of())?
+        let status = upload(u.base, u.cache_id, u.sent, u.pending.view_of(), u.token)?
         if status != 204 {
             fail CacheError { message: "chunk upload failed with $status" }
         }
@@ -211,8 +196,9 @@ pub fn save_stream_v1(
     root: str,
     entries: Vec<TreeEntry>,
     limit: u64,
+    token: str,
 ) -> u64 needs { std.sys.Fs, http.Call } fails { std.sys.IoError, tar.Error, std.compress.zstd.EncodeError, http.ClientError, http.InvalidHeader, CacheError } {
-    let uploader = ChunkUploader.v1(base, cache_id, limit)
+    let uploader = ChunkUploader.v1(base, cache_id, limit, token)
     save_stream(root, entries, mut uploader)?
     ChunkUploader.finish(mut uploader)?
     ChunkUploader.sent(uploader)

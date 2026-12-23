@@ -29,11 +29,11 @@ test "v1 save and restore round-trip over HTTP" {
         let gz = std.compress.gzip.compress(archive)
 
         let base = "http://127.0.0.1:18731"
-        let cache_id = reserve(base, "slice-key", "v1")?
-        assert upload(base, cache_id, gz)? == 204
-        assert commit(base, cache_id, gz.len())? == 204
+        let cache_id = reserve(base, "slice-key", "v1", "test-token")?
+        assert upload(base, cache_id, 0, gz, "test-token")? == 204
+        assert commit(base, cache_id, gz.len(), "test-token")? == 204
 
-        let hit = lookup(base, "slice-key", "v1")?
+        let hit = lookup(base, "slice-key", "v1", "test-token")?
         let entry = match hit {
             .Some(e) => e,
             .None => {

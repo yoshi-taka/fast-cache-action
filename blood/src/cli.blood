@@ -71,10 +71,12 @@ fn twirp_call(
     base: str,
     method: str,
     body: str,
+    token: str,
 ) -> str needs { http.Call } fails { http.ClientError, http.InvalidHeader } {
     let req = http.ClientRequest.post("$base$TWIRP_PATH/$method")
         .with_header("Content-Type", "application/json")?
         .with_header("Accept", "application/json")?
+        .with_bearer(token)?
         .with_json_body(body)
     let resp = http.Call.execute(req)?
     resp.text()?
@@ -180,15 +182,16 @@ fn archive_entries(
     entries
 }
 
-fn save_cache(env: std.sys.EnvMap, key: str) needs { http.Call, std.sys.Fs } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.sys.IoError, tar.Error, std.compress.zstd.EncodeError, CacheError, PatternError } {
+fn save_cache(env: std.sys.EnvMap, key: str) needs { http.Call, std.sys.Fs } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.sys.IoError, tar.Error, std.compress.zstd.EncodeError, CacheError, PatternError, CacheConfigError } {
     let base = service_base(env, .V2)
+    let token = get_runtime_token(env.get("ACTIONS_RUNTIME_TOKEN"))?
     let version = cache_version(env)
     let entries = archive_entries(env)?
-    let created = twirp_call(base, "CreateCacheEntry", "{\"key\":\"$key\",\"version\":\"$version\"}")?
+    let created = twirp_call(base, "CreateCacheEntry", "{\"key\":\"$key\",\"version\":\"$version\"}", token)?
     let upload_url = std.json.Cursor.new(std.bytes.of_str(created))
         .field("signed_upload_url")?.as_str()?
     let size = save_stream_v2(upload_url, workspace(env), entries, upload_limit(env))?
-    let finalized = twirp_call(base, "FinalizeCacheEntryUpload", "{\"key\":\"$key\",\"version\":\"$version\",\"size_bytes\":\"$size\"}")?
+    let finalized = twirp_call(base, "FinalizeCacheEntryUpload", "{\"key\":\"$key\",\"version\":\"$version\",\"size_bytes\":\"$size\"}", token)?
     let ok = std.json.Cursor.new(std.bytes.of_str(finalized)).field("ok")?.as_bool()?
     if !ok {
         fail CacheError { message: "finalize failed" }
@@ -196,13 +199,14 @@ fn save_cache(env: std.sys.EnvMap, key: str) needs { http.Call, std.sys.Fs } fai
 }
 
 /// Restore a cache entry into the workspace.
-fn restore_cache(env: std.sys.EnvMap, lookup_only: bool) -> RestoreOutcome needs { http.Call, std.sys.Fs } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.sys.IoError, tar.Error, std.compress.zstd.Error, CacheError } {
+fn restore_cache(env: std.sys.EnvMap, lookup_only: bool) -> RestoreOutcome needs { http.Call, std.sys.Fs } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.sys.IoError, tar.Error, std.compress.zstd.Error, CacheError, CacheConfigError } {
     let base = service_base(env, .V2)
+    let token = get_runtime_token(env.get("ACTIONS_RUNTIME_TOKEN"))?
     let key = env_or(env, "INPUT_KEY", "")
     let restore_keys = input_lines(env_or(env, "INPUT_RESTORE-KEYS", ""))
     let version = cache_version(env)
     let body = entry_body(key, restore_keys, version)
-    let found = twirp_call(base, "GetCacheEntryDownloadURL", body)?
+    let found = twirp_call(base, "GetCacheEntryDownloadURL", body, token)?
     let cursor = std.json.Cursor.new(std.bytes.of_str(found))
     let ok = cursor.field("ok")?.as_bool()?
     if !ok {
@@ -219,24 +223,26 @@ fn restore_cache(env: std.sys.EnvMap, lookup_only: bool) -> RestoreOutcome needs
 }
 
 /// Save through the v1 protocol: reserve, stream tar+zstd chunks, commit.
-fn save_cache_v1(env: std.sys.EnvMap, key: str) needs { http.Call, std.sys.Fs } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.sys.IoError, tar.Error, std.compress.zstd.EncodeError, CacheError, PatternError } {
+fn save_cache_v1(env: std.sys.EnvMap, key: str) needs { http.Call, std.sys.Fs } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.sys.IoError, tar.Error, std.compress.zstd.EncodeError, CacheError, PatternError, CacheConfigError } {
     let base = service_base(env, .V1)
+    let token = get_runtime_token(env.get("ACTIONS_RUNTIME_TOKEN"))?
     let version = cache_version(env)
     let entries = archive_entries(env)?
-    let cache_id = reserve(base, key, version)?
-    let sent = save_stream_v1(base, cache_id, workspace(env), entries, upload_limit(env))?
-    let status = commit(base, cache_id, sent)?
+    let cache_id = reserve(base, key, version, token)?
+    let sent = save_stream_v1(base, cache_id, workspace(env), entries, upload_limit(env), token)?
+    let status = commit(base, cache_id, sent, token)?
     if status < 200 || status >= 300 {
         fail CacheError { message: "commit failed with $status" }
     }
 }
 
 /// Restore through the v1 protocol, streaming the download into the tree.
-fn restore_cache_v1(env: std.sys.EnvMap, lookup_only: bool) -> RestoreOutcome needs { http.Call, std.sys.Fs } fails { http.ClientError, std.json.Bad, std.compress.zstd.Error, tar.Error, std.sys.IoError, CacheError } {
+fn restore_cache_v1(env: std.sys.EnvMap, lookup_only: bool) -> RestoreOutcome needs { http.Call, std.sys.Fs } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.compress.zstd.Error, tar.Error, std.sys.IoError, CacheError, CacheConfigError } {
     let base = service_base(env, .V1)
+    let token = get_runtime_token(env.get("ACTIONS_RUNTIME_TOKEN"))?
     let key = env_or(env, "INPUT_KEY", "")
     let version = cache_version(env)
-    let hit = lookup(base, keys_of(env), version)?
+    let hit = lookup(base, keys_of(env), version, token)?
     let entry = match hit {
         .Some(e) => e,
         .None => return RestoreOutcome { matched: "", hit: false },
@@ -253,7 +259,7 @@ fn restore_cache_v1(env: std.sys.EnvMap, lookup_only: bool) -> RestoreOutcome ne
 }
 
 /// The restore step: publish outputs and the state the post step reads.
-fn do_restore(env: std.sys.EnvMap, sub_action: bool) -> u8 needs { http.Call, std.sys.Fs } {
+fn do_restore(env: std.sys.EnvMap, sub_action: bool) -> u8 needs { http.Call, std.sys.Fs, std.sys.Stdio } {
     let key = env_or(env, "INPUT_KEY", "")
     if sub_action {
         write_kv(env, "GITHUB_OUTPUT", "cache-primary-key", key)
@@ -264,11 +270,17 @@ fn do_restore(env: std.sys.EnvMap, sub_action: bool) -> u8 needs { http.Call, st
     let version = protocol(env)
     let outcome = if version is .V2 {
         restore_cache(env, lookup_only) catch {
-            _ => return 1,
+            _ => {
+                std.sys.Stdio.eprintln("cache restore failed (v2)")
+                return 1
+            },
         }
     } else {
         restore_cache_v1(env, lookup_only) catch {
-            _ => return 1,
+            _ => {
+                std.sys.Stdio.eprintln("cache restore failed (v1)")
+                return 1
+            },
         }
     }
     if outcome.matched.is_empty() {
@@ -288,7 +300,7 @@ fn do_restore(env: std.sys.EnvMap, sub_action: bool) -> u8 needs { http.Call, st
 
 /// The save (post) step: the restored key wins over the input, and an exact
 /// primary hit suppresses the save.
-fn do_save(env: std.sys.EnvMap, sub_action: bool) -> u8 needs { http.Call, std.sys.Fs } {
+fn do_save(env: std.sys.EnvMap, sub_action: bool) -> u8 needs { http.Call, std.sys.Fs, std.sys.Stdio } {
     let key = if sub_action {
         env_or(env, "INPUT_KEY", "")
     } else {
@@ -307,11 +319,17 @@ fn do_save(env: std.sys.EnvMap, sub_action: bool) -> u8 needs { http.Call, std.s
     let version = protocol(env)
     if version is .V2 {
         save_cache(env, key) catch {
-            _ => return 1,
+            _ => {
+                std.sys.Stdio.eprintln("cache save failed (v2)")
+                return 1
+            },
         }
     } else {
         save_cache_v1(env, key) catch {
-            _ => return 1,
+            _ => {
+                std.sys.Stdio.eprintln("cache save failed (v1)")
+                return 1
+            },
         }
     }
     0
@@ -323,7 +341,7 @@ fn unknown_mode(value: str) -> u8 needs { std.sys.Stdio } {
 }
 
 /// Runs the mode under an already provided HTTP client.
-fn dispatch(env: std.sys.EnvMap, mode: RunMode) -> u8 needs { http.Call, std.sys.Fs } {
+fn dispatch(env: std.sys.EnvMap, mode: RunMode) -> u8 needs { http.Call, std.sys.Fs, std.sys.Stdio } {
     match mode {
         .Restore => do_restore(env, false),
         .RestoreOnly => do_restore(env, true),
