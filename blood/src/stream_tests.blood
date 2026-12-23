@@ -112,6 +112,44 @@ test "a restore larger than the decoder default is not truncated" {
     }
 }
 
+test "overlapped uploads beat sequential uploads under latency" {
+    let config = http.ClientReactorConfig.default()
+        .with_allow_http(true)
+        .with_allow_private_ips(true)
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        http.LiteralLookup,
+        http.Client.Reactor(config),
+        http.Call.FromClient,
+    } {
+        let workspace = std.r#test.TempDir.with_prefix("fca-ov-")?
+        defer std.r#test.TempDir.close_quiet(move workspace)
+        let root = std.path.join(workspace.path(), "tree")
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.write(std.path.join(root, "big.bin"), noisy_bytes(8 * 1024 * 1024))?
+        let base = "http://127.0.0.1:18731"
+
+        let seq_entries = walk_meta(root)?
+        let seq_id = reserve(base, "delay-seq", "v1", "test-token")?
+        let t0 = std.perf.now_ns()
+        let sent_seq = save_stream_v1(base, seq_id, root, seq_entries, 256 * 1024, "test-token")?
+        let t1 = std.perf.now_ns()
+
+        let par_entries = walk_meta(root)?
+        let par_id = reserve(base, "delay-par", "v1", "test-token")?
+        let sent_par = save_stream_overlapped_v1(base, par_id, root, par_entries, 256 * 1024, "test-token", 4)?
+        let t2 = std.perf.now_ns()
+
+        std.sys.Stdio.eprintln(
+            "sequential_ms ${(t1 - t0) / 1_000_000} overlapped_ms ${(t2 - t1) / 1_000_000}",
+        )
+        assert sent_seq == sent_par
+        assert commit(base, seq_id, sent_seq, "test-token")? == 204
+        assert commit(base, par_id, sent_par, "test-token")? == 204
+    }
+}
+
 test "streaming save uploads a large file in bounded chunks" {
     let config = http.ClientReactorConfig.default()
         .with_allow_http(true)

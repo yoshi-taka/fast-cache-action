@@ -120,6 +120,8 @@ const handler = async (request: Request): Promise<Response> => {
       const reservation = reservations.get(id);
       if (!reservation) return new Response("no reservation", { status: 404 });
       if (request.method === "PATCH") {
+        // Latency simulation for the overlap benchmark.
+        if (reservation.key.startsWith("delay-")) await Bun.sleep(10);
         const range = request.headers.get("content-range") ?? "";
         const start = Number(/bytes (\d+)-/.exec(range)?.[1] ?? 0);
         const part = new Uint8Array(await request.arrayBuffer());

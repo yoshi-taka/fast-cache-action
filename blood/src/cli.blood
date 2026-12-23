@@ -228,13 +228,13 @@ fn restore_cache(env: std.sys.EnvMap, lookup_only: bool) -> RestoreOutcome needs
 }
 
 /// Save through the v1 protocol: reserve, stream tar+zstd chunks, commit.
-fn save_cache_v1(env: std.sys.EnvMap, key: str) needs { http.Call, std.sys.Fs } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.sys.IoError, tar.Error, std.compress.zstd.EncodeError, CacheError, PatternError, CacheConfigError } {
+fn save_cache_v1(env: std.sys.EnvMap, key: str) needs { http.Call, http.Client, std.sys.Fs, std.tasks.Tasks } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.sys.IoError, tar.Error, std.compress.zstd.EncodeError, CacheError, PatternError, CacheConfigError } {
     let base = service_base(env, .V1)
     let token = get_runtime_token(env.get("ACTIONS_RUNTIME_TOKEN"))?
     let version = cache_version(env)
     let entries = archive_entries(env)?
     let cache_id = reserve(base, key, version, token)?
-    let sent = save_stream_v1(base, cache_id, workspace(env), entries, upload_limit(env), token)?
+    let sent = save_stream_overlapped_v1(base, cache_id, workspace(env), entries, upload_limit(env), token, 4)?
     let status = commit(base, cache_id, sent, token)?
     if status < 200 || status >= 300 {
         fail CacheError { message: "commit failed with $status" }
@@ -305,7 +305,7 @@ fn do_restore(env: std.sys.EnvMap, sub_action: bool) -> u8 needs { http.Call, st
 
 /// The save (post) step: the restored key wins over the input, and an exact
 /// primary hit suppresses the save.
-fn do_save(env: std.sys.EnvMap, sub_action: bool) -> u8 needs { http.Call, std.sys.Fs, std.sys.Stdio } {
+fn do_save(env: std.sys.EnvMap, sub_action: bool) -> u8 needs { http.Call, http.Client, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     let key = if sub_action {
         env_or(env, "INPUT_KEY", "")
     } else {
@@ -346,7 +346,7 @@ fn unknown_mode(value: str) -> u8 needs { std.sys.Stdio } {
 }
 
 /// Runs the mode under an already provided HTTP client.
-fn dispatch(env: std.sys.EnvMap, mode: RunMode) -> u8 needs { http.Call, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+fn dispatch(env: std.sys.EnvMap, mode: RunMode) -> u8 needs { http.Call, http.Client, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     match mode {
         .Restore => do_restore(env, false),
         .RestoreOnly => do_restore(env, true),

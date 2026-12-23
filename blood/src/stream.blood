@@ -218,6 +218,131 @@ pub fn save_stream_v2(
     ChunkUploader.sent(uploader)
 }
 
+/// One compressed part of the archive, uploaded at its byte offset.
+pub struct UploadPart {
+    pub offset: u64
+    pub data: Vec<u8>
+}
+
+/// Uploads parts until the channel closes; returns (uploaded, failed).
+priv fn upload_worker(
+    ch: std.sync.Channel<UploadPart>,
+    base: str,
+    cache_id: u64,
+    token: str,
+) -> (u64, u64) needs { http.Call } {
+    let sent: u64 = 0
+    let failures: u64 = 0
+    loop {
+        let part = ch.recv() catch {
+            _ => break,
+        }
+        let n = part.data.len()
+        let status = upload(base, cache_id, part.offset, part.data, token) catch {
+            _ => 0,
+        }
+        if status == 204 {
+            sent += n
+        } else {
+            failures += 1
+        }
+    }
+    (sent, failures)
+}
+
+/// Stream entries through v1 chunk uploads with the uploads overlapping
+/// compression: the main task compresses, `workers` forked tasks drain a
+/// bounded channel and upload in parallel (parts are keyed by offset, so
+/// order does not matter). Returns the uploaded bytes.
+pub fn save_stream_overlapped_v1(
+    base: str,
+    cache_id: u64,
+    root: str,
+    entries: Vec<TreeEntry>,
+    limit: u64,
+    token: str,
+    workers: u64,
+) -> u64 needs { std.sys.Fs, http.Client, std.tasks.Tasks } fails { std.sys.IoError, tar.Error, std.compress.zstd.EncodeError, CacheError } {
+    let ch = std.sync.Channel.new<UploadPart>(std.num.max(1, workers * 2))
+    let uploaded: u64 = 0
+    let failures: u64 = 0
+    let archive_failed = false
+    uploaded = scope {
+        let tasks: Vec<std.tasks.Task<(u64, u64), std.tasks.NoError>> = []
+        for _ in 0..workers {
+            tasks.push(fork { provide { http.Call.FromClient } { upload_worker(ch, base, cache_id, token) } })
+        }
+        try {
+            let tar_out: Vec<u8> = []
+            let compressed: Vec<u8> = []
+            let offset: u64 = 0
+            let enc = std.compress.zstd.Encoder.new()
+            let w = tar.Writer.for_format(tar.Format.Pax, tar.Options.standard())
+            for e in entries {
+                let header = match e.kind {
+                    .Dir => tar.Header.dir(e.path),
+                    .File => tar.Header.file(e.path, e.size),
+                    .Symlink => tar.Header.symlink(e.path, e.link),
+                    .Hardlink => tar.Header.hardlink(e.path, e.link),
+                }
+                header.mode = e.mode
+                header.mtime = e.mtime_ns / 1_000_000_000
+                header.mtime_nsec = (e.mtime_ns % 1_000_000_000).to_u32()
+                if e.kind is .File {
+                    let path = std.path.join(root, e.path)
+                    let fd = std.sys.Fs.open_os(std.path.OsPath.from_str(path), .Read)?
+                    defer std.sys.Fs.close_quiet(move fd)
+                    w.begin_entry(header, mut tar_out)?
+                    let done: u64 = 0
+                    while done < e.size {
+                        let want = std.num.min(e.size - done, STREAM_CHUNK)
+                        let chunk = std.sys.Fs.read_exact_at(fd, done, want)?
+                        done += chunk.len()
+                        w.write_data(chunk, mut tar_out)?
+                        enc.push(tar_out, mut compressed)
+                        tar_out.clear()
+                        if compressed.len() >= limit {
+                            offset += compressed.len()
+                            let _ = std.sync.Channel.send(ch, move UploadPart { offset: offset - compressed.len(), data: compressed })
+                            compressed = []
+                        }
+                    }
+                    w.end_entry(mut tar_out)?
+                } else {
+                    w.write_entry(header, b"", mut tar_out)?
+                }
+                enc.push(tar_out, mut compressed)
+                tar_out.clear()
+            }
+            w.finish(mut tar_out)?
+            enc.push(tar_out, mut compressed)
+            tar_out.clear()
+            enc.finish(mut compressed)?
+            if !compressed.is_empty() {
+                let _ = std.sync.Channel.send(ch, move UploadPart { offset, data: compressed })
+            }
+        } catch {
+            _ => archive_failed = true,
+        }
+        std.sync.Channel.close(ch)
+        let total: u64 = 0
+        for t in move tasks {
+            let (up, failed) = std.tasks.Task.join_ok(move t)
+            total += up
+            failures += failed
+        }
+        total
+    }
+    std.sync.Channel.release(move ch)
+    if failures > 0 {
+        fail CacheError { message: "chunk upload failed" }
+    }
+    if archive_failed {
+        fail CacheError { message: "archive failed" }
+    }
+    uploaded
+}
+
 /// Stream a cache archive from `location` into `root`, restoring metadata.
 pub fn restore_stream_meta_v1(
     location: str,

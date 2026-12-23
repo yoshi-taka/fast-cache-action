@@ -128,9 +128,18 @@ compiler's own wording where quoted.
 - `extract_tar_parallel` batches file jobs (16 MiB) and writes them with
   `par_for`. It wins ~20% on extraction alone, but end-to-end through the CLI
   it is a wash (0.90 s vs 0.87 s median restore): the writes are no longer the
-  bottleneck once `Fs.write` is avoided. Real gains now need fewer sequential
-  decode/parse passes (fragment workers, or overlapping download with
-  extraction), not parallel writes.
+  bottleneck once `Fs.write` is avoided.
+- **Overlapped uploads (adopted).** `save_stream_overlapped_v1` compresses in
+  the main task and sends `UploadPart { offset, data }` over a bounded
+  `std.sync.Channel` to forked uploaders; parts are keyed by offset so the
+  uploaders can run out of order. Each fork bridges the non-shareable `Call`
+  with `provide { http.Call.FromClient }` (needs the shareable `Client`).
+  With 10 ms of simulated latency per upload, an 8 MiB tree took 508 ms
+  sequentially and 141 ms with 4 workers (3.6x). The CLI's v1 save uses it.
+- Channel ownership: `Channel` is linear. Keep it in the enclosing function,
+  pass it to forks by read borrow, join every task inside a `scope`, then
+  `Channel.release(move ch)` after the scope - releasing while a fork's
+  borrow is live is `live_view`.
 - `blood test --release` runs the tests at -O3, but `dbg` is stripped in
   release builds - use asserts with value diffs or `std.sys.Stdio.eprintln`
   for measurement output.
