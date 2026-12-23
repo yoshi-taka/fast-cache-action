@@ -1,5 +1,7 @@
 # fast-cache-action
 
+[![GitHub Marketplace](https://img.shields.io/badge/Marketplace-Fast%20Cache%20Action-blue?logo=github)](https://github.com/marketplace/actions/fast-cache-action)
+
 A streaming replacement for [`actions/cache`](https://github.com/actions/cache)
 with the same `with:` options and outputs as `actions/cache@v6.1.0`, including
 the `/restore` and `/save` sub-actions. To switch, change the `uses:` reference
