@@ -306,6 +306,124 @@ pub fn extract_tar(
     TarExtractor.finish(mut x)?
 }
 
+// ---- parallel extraction ----
+
+/// One file to write out of the tar stream.
+pub struct FileJob {
+    pub path: str
+    pub data: Vec<u8>,
+    pub mode: u32
+    pub mtime_ns: i64
+}
+
+/// File bytes buffered before a parallel write batch is flushed.
+pub const EXTRACT_BATCH_BYTES: u64 = 16 * 1024 * 1024
+
+priv fn write_job(job: FileJob) needs { std.sys.Fs } {
+    let opened = try std.sys.Fs.open_mode_os(
+        std.path.OsPath.from_str(job.path),
+        .ReadWriteCreate,
+        job.mode,
+    )
+    let fd = match opened {
+        .Ok(v) => v,
+        .Err(_) => return,
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, job.data) ?? ()
+    std.sys.Fs.set_times_nofollow(
+        job.path,
+        .Omit,
+        .At { value: std.time.Timestamp { ns: job.mtime_ns } },
+    ) ?? ()
+}
+
+/// Writes one batch in parallel across the task pool.
+priv fn flush_jobs(mut batch: Vec<FileJob>, mut bytes: u64) needs { std.sys.Fs, std.tasks.Tasks } {
+    if batch.is_empty() {
+        return
+    }
+    std.tasks.par_for(batch.view_of(), { job => write_job(job) })
+    batch.clear()
+    bytes = 0
+}
+
+/// Extracts a whole tar under `root`, writing file batches with `par_for`.
+/// The tar stream is parsed in order; only the independent file writes run in
+/// parallel, so directory and hardlink fixes still happen at the end.
+pub fn extract_tar_parallel(
+    data: [u8],
+    root: str,
+) needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, tar.Error } {
+    let r = tar.Reader.new()
+    r.push(data)
+    r.finish()
+    let batch: Vec<FileJob> = []
+    let batch_bytes: u64 = 0
+    let current = ""
+    let current_mode: u32 = 0
+    let current_mtime: i64 = 0
+    let pending = std.bytes.Bytes.new()
+    let dirs: Vec<(str, i64)> = []
+    let links: Vec<(str, str)> = []
+    loop {
+        match r.next()? {
+            .Entry { header } => {
+                let full = std.path.join(root, header.path)
+                match header.kind {
+                    .Directory => {
+                        std.sys.Fs.make_dir_all(full)?
+                        dirs.push((full, header_mtime_ns(header)))
+                        current = ""
+                    },
+                    .Symlink => {
+                        std.sys.Fs.symlink(header.link, full)?
+                        current = ""
+                    },
+                    .Hardlink => {
+                        links.push((full, std.path.join(root, header.link)))
+                        current = ""
+                    },
+                    _ => {
+                        current = full
+                        current_mode = header.mode
+                        current_mtime = header_mtime_ns(header)
+                        std.sys.Fs.make_dir_all(std.path.parent(current) ?? root)?
+                        pending.clear()
+                    },
+                }
+            },
+            .Data { at, len } => pending.push_bytes(tar.Reader.buffer(r)[at..(at + len)]),
+            .EntryEnd => {
+                if !current.is_empty() {
+                    let n = pending.len()
+                    batch.push(FileJob {
+                        path: current.clone(),
+                        data: pending.view_of().to_vec(),
+                        mode: current_mode,
+                        mtime_ns: current_mtime,
+                    })
+                    batch_bytes += n
+                    current = ""
+                    pending.clear()
+                    if batch_bytes >= EXTRACT_BATCH_BYTES {
+                        flush_jobs(mut batch, mut batch_bytes)
+                    }
+                }
+            },
+            .End => break,
+            .NeedMore => break,
+        }
+    }
+    flush_jobs(mut batch, mut batch_bytes)
+    for d in dirs {
+        std.sys.Fs.set_times_nofollow(d.0, .Omit, .At { value: std.time.Timestamp { ns: d.1 } })?
+    }
+    for l in links {
+        std.sys.Fs.link_os(std.path.OsPath.from_str(l.1), std.path.OsPath.from_str(l.0))?
+    }
+}
+
 /// Extracts a whole tar under `root`, restoring modes, mtimes and links.
 pub fn extract_tar_meta(
     data: [u8],

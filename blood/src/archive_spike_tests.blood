@@ -39,8 +39,26 @@ test "MemFs writes and reads" {
     }
 }
 
-test "tar + gzip round-trips files through MemFs" {
-    provide { std.sys.MemFs } {
+test "parallel extraction writes the same tree"
+    {
+        provide { std.sys.Host, std.tasks.PoolTasks } {
+            let workspace = std.r#test.TempDir.with_prefix("fca-par-")?
+            defer std.r#test.TempDir.close_quiet(move workspace)
+            let src = std.path.join(workspace.path(), "src")
+            std.sys.Fs.make_dir_all(std.path.join(src, "sub"))?
+            std.sys.write_text(std.path.join(src, "a.txt"), "hello")?
+            std.sys.write_text(std.path.join(src, "sub/b.txt"), "world")?
+            let entries = walk_meta(src)?
+            let archive = build_tar_meta(mut entries, src)?
+            let out = std.path.join(workspace.path(), "out")
+            std.sys.Fs.make_dir_all(out)?
+            extract_tar_parallel(archive, out)?
+            assert std.sys.Fs.read_text(std.path.join(out, "a.txt"))? == "hello"
+            assert std.sys.Fs.read_text(std.path.join(out, "sub/b.txt"))? == "world"
+        }
+    }
+
+test "tar + gzip round-trips files through MemFs" {    provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/src/sub")?
         std.sys.write_text("/src/a.txt", "hello")?
         std.sys.write_text("/src/sub/b.txt", "world")?
