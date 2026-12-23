@@ -1,0 +1,83 @@
+name: Benchmark (tmpdskfs)
+
+on:
+  workflow_dispatch:
+    inputs:
+      files:
+        description: Number of files in the fixture
+        required: false
+        default: "50000"
+      runs:
+        description: Number of measured runs
+        required: false
+        default: "2"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - name: Install benchmark tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd time
+      - run: bun install --frozen-lockfile
+      - run: bun run build:native
+      - name: Benchmark on ext4 (baseline)
+        run: |
+          bun run bench -- \
+            --workdir "$RUNNER_TEMP/bench-ext4" \
+            --files "${{ github.event.inputs.files || '50000' }}" \
+            --runs "${{ github.event.inputs.runs || '2' }}"
+      - name: Prepare mount point
+        run: mkdir -p "$RUNNER_TEMP/ws"
+      - name: Mount tmpdskfs
+        id: ws
+        uses: yoshi-taka/tmpdskfs@main
+        with:
+          mount-point: ${{ runner.temp }}/ws
+          fallback: "false"
+      - name: Benchmark on tmpdskfs
+        run: |
+          findmnt -T "$RUNNER_TEMP/ws" || true
+          df -h "$RUNNER_TEMP/ws" || true
+          bun run bench -- \
+            --workdir "$RUNNER_TEMP/ws/bench" \
+            --files "${{ github.event.inputs.files || '50000' }}" \
+            --runs "${{ github.event.inputs.runs || '2' }}"
+      - name: Write job summary
+        if: always()
+        run: |
+          {
+            echo '## ext4'
+            echo '```json'
+            cat "$RUNNER_TEMP/bench-ext4/results.json" 2>/dev/null || echo '{}'
+            echo '```'
+            echo '## tmpdskfs'
+            echo '```json'
+            cat "$RUNNER_TEMP/ws/bench/results.json" 2>/dev/null || echo '{}'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bench-tmpdskfs-results
+          path: |
+            ${{ runner.temp }}/bench-ext4/results.json
+            ${{ runner.temp }}/ws/bench/results.json
+          if-no-files-found: ignore
+      - name: Unmount tmpdskfs
+        if: always() && steps.ws.outcome == 'success'
+        run: |
+          sudo umount "$RUNNER_TEMP/ws" || true
