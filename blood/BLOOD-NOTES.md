@@ -215,11 +215,13 @@ What this port ran into, and what was filed on `anomalyco/blood`:
 - **Filed**: #2213 - `blood run FILE.blood` ignores the enclosing package's
   dependencies (the file is compiled as a standalone `main.blood` that sees
   only `std`).
-- **Drafted, not filed**: `catch` cannot name "any variant of
-  enum error E"; the 8 MiB `max_response_bytes` and 64 MiB zstd `max_out`
-  defaults fail without pointing at the option; `push_bounded` may leave input
-  unconsumed and the skill's example discards it; `std.hash` has no SHA-256;
-  `unwired_export` fires on every public fn of a library.
+- **Filed**: #2218 - `catch` cannot match an enum error type as a whole
+  (`Parse { .. }` is `unsupported_pattern` for enums, unlike struct errors),
+  so callers must enumerate every variant or fall back to `_`.
+- **Drafted, not filed**: the 8 MiB `max_response_bytes` and 64 MiB zstd
+  `max_out` defaults fail without pointing at the option; `push_bounded` may
+  leave input unconsumed and the skill's example discards it; `std.hash` has
+  no SHA-256; `unwired_export` fires on every public fn of a library.
 
 ## Verification workflow
 
