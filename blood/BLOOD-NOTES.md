@@ -118,16 +118,22 @@ compiler's own wording where quoted.
   closure has no `fails` row, so a worker must handle errors itself (return a
   value, or swallow with a named catch). Workers reach only `shareable`
   services: `std.sys.Fs` is shareable, `std.os.Libc` is not.
-- `extract_tar_parallel` batches file jobs (up to 16 MiB) and writes each
-  batch with `par_for`. Correctness is covered by a test.
-- It does not pay: on a 200 MiB restore the streaming sequential path took a
-  0.65 s median and the buffered parallel-write path 0.62 s (release build,
-  local mock). zstd decode and tar parsing are sequential and dominate; the
-  file writes are not the bottleneck. Real gains need fragment-level workers
-  (what the original does with child processes) or a decode -> worker
-  pipeline, not parallel writes.
+- **`std.sys.Fs.write` has a big per-call cost on the real filesystem.**
+  Extracting 4096 files (200 MiB) took 48 s with `Fs.write`, and 1.4 s with
+  `open_mode_os` + `write_all` + `close`. Batch writes into one fd when you
+  write many files.
+- Restore breakdown on a 200 MiB entry (release, local mock): download
+  ~180 ms, zstd decode ~170 ms, tar parse ~20 ms, extraction ~430 ms
+  sequential / ~340 ms with parallel batch writes.
+- `extract_tar_parallel` batches file jobs (16 MiB) and writes them with
+  `par_for`. It wins ~20% on extraction alone, but end-to-end through the CLI
+  it is a wash (0.90 s vs 0.87 s median restore): the writes are no longer the
+  bottleneck once `Fs.write` is avoided. Real gains now need fewer sequential
+  decode/parse passes (fragment workers, or overlapping download with
+  extraction), not parallel writes.
 - `blood test --release` runs the tests at -O3, but `dbg` is stripped in
-  release builds - use asserts with value diffs for measurement output.
+  release builds - use asserts with value diffs or `std.sys.Stdio.eprintln`
+  for measurement output.
 
 ## Verification workflow
 

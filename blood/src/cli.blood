@@ -204,7 +204,7 @@ fn save_cache(env: std.sys.EnvMap, key: str) needs { http.Call, std.sys.Fs, std.
 }
 
 /// Restore a cache entry into the workspace.
-fn restore_cache(env: std.sys.EnvMap, lookup_only: bool) -> RestoreOutcome needs { http.Call, std.sys.Fs, std.sys.Stdio } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.sys.IoError, tar.Error, std.compress.zstd.Error, CacheError, CacheConfigError } {
+fn restore_cache(env: std.sys.EnvMap, lookup_only: bool) -> RestoreOutcome needs { http.Call, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.sys.IoError, tar.Error, std.compress.zstd.Error, CacheError, CacheConfigError } {
     let base = service_base(env, .V2)
     let token = get_runtime_token(env.get("ACTIONS_RUNTIME_TOKEN"))?
     let key = env_or(env, "INPUT_KEY", "")
@@ -242,7 +242,7 @@ fn save_cache_v1(env: std.sys.EnvMap, key: str) needs { http.Call, std.sys.Fs } 
 }
 
 /// Restore through the v1 protocol, streaming the download into the tree.
-fn restore_cache_v1(env: std.sys.EnvMap, lookup_only: bool) -> RestoreOutcome needs { http.Call, std.sys.Fs } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.compress.zstd.Error, tar.Error, std.sys.IoError, CacheError, CacheConfigError } {
+fn restore_cache_v1(env: std.sys.EnvMap, lookup_only: bool) -> RestoreOutcome needs { http.Call, std.sys.Fs, std.tasks.Tasks } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.compress.zstd.Error, tar.Error, std.sys.IoError, CacheError, CacheConfigError } {
     let base = service_base(env, .V1)
     let token = get_runtime_token(env.get("ACTIONS_RUNTIME_TOKEN"))?
     let key = env_or(env, "INPUT_KEY", "")
@@ -259,12 +259,12 @@ fn restore_cache_v1(env: std.sys.EnvMap, lookup_only: bool) -> RestoreOutcome ne
     if lookup_only {
         return outcome
     }
-    restore_stream_meta_v1(entry.location, workspace(env))?
+    restore_stream_meta_parallel(entry.location, workspace(env))?
     outcome
 }
 
 /// The restore step: publish outputs and the state the post step reads.
-fn do_restore(env: std.sys.EnvMap, sub_action: bool) -> u8 needs { http.Call, std.sys.Fs, std.sys.Stdio } {
+fn do_restore(env: std.sys.EnvMap, sub_action: bool) -> u8 needs { http.Call, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     let key = env_or(env, "INPUT_KEY", "")
     if sub_action {
         write_kv(env, "GITHUB_OUTPUT", "cache-primary-key", key)
@@ -346,7 +346,7 @@ fn unknown_mode(value: str) -> u8 needs { std.sys.Stdio } {
 }
 
 /// Runs the mode under an already provided HTTP client.
-fn dispatch(env: std.sys.EnvMap, mode: RunMode) -> u8 needs { http.Call, std.sys.Fs, std.sys.Stdio } {
+fn dispatch(env: std.sys.EnvMap, mode: RunMode) -> u8 needs { http.Call, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     match mode {
         .Restore => do_restore(env, false),
         .RestoreOnly => do_restore(env, true),
