@@ -209,9 +209,10 @@ What this port ran into, and what was filed on `anomalyco/blood`:
 - **Already upstream** (not filed again): #1171 (`match try f() { .. }` is a
   syntax error) and #1744 (`blood test --release` strips `dbg` without the
   warning).
-- **Drafted, not filed**: `ensures` rejects `contains`/`count` with
+- **Filed**: #2211 - `ensures` rejects `contains`/`count` with
   `totality_violation` while `len`/`starts_with` are accepted, although
-  `contains` is a public total fn (no `fails` row); `blood run FILE.blood`
+  `contains` is a public total fn (no `fails` row).
+- **Drafted, not filed**: `blood run FILE.blood`
   does not see the package's dependencies; `catch` cannot name "any variant of
   enum error E"; the 8 MiB `max_response_bytes` and 64 MiB zstd `max_out`
   defaults fail without pointing at the option; `push_bounded` may leave input
