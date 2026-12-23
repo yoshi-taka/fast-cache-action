@@ -89,6 +89,25 @@ runner and cache service.
 A [separate restore benchmark](bench/history/v0.3-restore-coldstart.md) found
 that large-cache extraction took 1.5–4× as long on the Node fallback as on Bun.
 
+On Linux runners, mounting
+[tmpdskfs](https://github.com/yoshi-taka/tmpdskfs) at the path you cache moves
+the save and restore file I/O onto a filesystem built for short-lived CI
+workspaces. Mount it from the workflow and pass the mounted path to `path`:
+
+```yaml
+- uses: yoshi-taka/tmpdskfs@main
+  id: cache-fs
+  with:
+    mount-point: ${{ runner.temp }}/cache
+
+- uses: yoshi-taka/fast-cache-action@v0.4.1
+  with:
+    path: ${{ runner.temp }}/cache
+    key: ${{ runner.os }}-deps-${{ hashFiles('**/bun.lock') }}
+```
+
+The mount is Linux-only; on other runners use the path directly.
+
 ## Inputs
 
 | Input                  | Required | Default | Description                                                               |
