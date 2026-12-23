@@ -126,8 +126,8 @@ jobs:
           test "$(cat tree/sub/b.txt)" = "world"
 
   live-save:
-    # Talks to the real GitHub cache service over TLS, using the runner's own
-    # ACTIONS_RESULTS_URL / ACTIONS_RUNTIME_TOKEN.
+    # Talks to the real GitHub cache service over TLS through the JS action
+    # shim, which gets the runner's ACTIONS_* environment. Its post step saves.
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -147,14 +147,14 @@ jobs:
           blood build -o bin/fast-cache-linux-x86_64
       - name: Prepare a tree
         run: mkdir -p tree/sub && echo hello > tree/a.txt && echo world > tree/sub/b.txt
-      - name: Save to the real cache service over TLS
-        working-directory: blood
-        env:
-          INPUT_PATH: tree
-          INPUT_KEY: blood-live-${{ github.run_id }}-${{ github.run_attempt }}
-        run: |
-          env | grep -E '^ACTIONS_(CACHE|RESULTS|RUNTIME)' | sed 's/=.*/=<set>/' || true
-          bin/fast-cache-linux-x86_64 save
+      - name: Restore (miss expected; the post step saves)
+        id: live
+        uses: ./blood/node
+        with:
+          path: tree
+          key: blood-live-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: A miss is expected first
+        run: test -z "${{ steps.live.outputs.cache-hit }}"
 
   live-restore:
     # Separate job: the cache service needs a moment before an entry is visible.
@@ -177,15 +177,14 @@ jobs:
           blood pkg fetch
           blood build -o bin/fast-cache-linux-x86_64
       - name: Restore from the real cache service over TLS
-        working-directory: blood
-        env:
-          INPUT_PATH: tree
-          INPUT_KEY: blood-live-${{ github.run_id }}-${{ github.run_attempt }}
-          GITHUB_OUTPUT: ${{ runner.temp }}/blood-output
+        id: live
+        uses: ./blood/node
+        with:
+          path: tree
+          key: blood-live-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: The real service restored the tree
         run: |
-          bin/fast-cache-linux-x86_64 restore
-          cat "$GITHUB_OUTPUT"
-          grep -q '^cache-hit=true$' "$GITHUB_OUTPUT"
+          test "${{ steps.live.outputs.cache-hit }}" = "true"
           test "$(cat tree/a.txt)" = "hello"
           test "$(cat tree/sub/b.txt)" = "world"
 

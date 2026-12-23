@@ -1,0 +1,44 @@
+name: "Fast Cache (Blood)"
+description: "Cache dependencies and build outputs with the Blood implementation"
+author: "fast-cache-action contributors"
+
+# JS action shim: node24 runs the platform Blood binary. A JS action is what
+# gives this the post step (the save) and the runner's ACTIONS_* service
+# environment, which plain composite actions do not get.
+
+inputs:
+  path:
+    description: "Files, directories, or wildcard patterns to cache and restore"
+    required: true
+  key:
+    description: "Explicit key used to restore and save the cache entry"
+    required: true
+  restore-keys:
+    description: "Ordered multiline list of prefix keys to try when no entry matches `key`"
+    required: false
+  enableCrossOsArchive:
+    description: "When true, allow an archive written on one operating system to be restored on another"
+    default: "false"
+    required: false
+  fail-on-cache-miss:
+    description: "Fail the workflow when no cache entry is found"
+    default: "false"
+    required: false
+  lookup-only:
+    description: "Check whether an entry exists without downloading it"
+    default: "false"
+    required: false
+
+outputs:
+  cache-hit:
+    description: "true for an exact key match, false for a restore-keys match, unset on a miss"
+  cache-primary-key:
+    description: "Primary key used for the lookup"
+  cache-matched-key:
+    description: "Key matched by the lookup, which may be a prefix match"
+
+runs:
+  using: "node24"
+  main: "main.mjs"
+  post: "post.mjs"
+  post-if: "success()"
