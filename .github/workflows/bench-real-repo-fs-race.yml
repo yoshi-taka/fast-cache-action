@@ -90,7 +90,7 @@ jobs:
           KEY_PREFIX: fs-race-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.name }}
           TREE_EXT4: ${{ runner.temp }}/cache-tree
           TREE_TMP: ${{ runner.temp }}/ws/tree/cache-tree
-          ROUNDS: "2"
+          ROUNDS: "4"
           ROWS_FILE: ${{ runner.temp }}/rows-${{ matrix.name }}.json
           GH_TOKEN: ${{ github.token }}
       - name: Upload rows

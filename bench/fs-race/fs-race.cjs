@@ -11,12 +11,21 @@ const path = require("node:path");
 const rounds = Number(process.env.ROUNDS ?? "2");
 const prefix = process.env.KEY_PREFIX;
 if (!prefix) throw new Error("KEY_PREFIX is required");
-const trees = {
-  ext4: process.env.TREE_EXT4,
-  tmpdskfs: process.env.TREE_TMP,
-};
-for (const [label, dir] of Object.entries(trees)) {
-  if (!dir) throw new Error(`TREE_${label.toUpperCase()} is required`);
+const labels = (process.env.LABELS ?? "ext4,tmpdskfs")
+  .split(",")
+  .map((label) => label.trim())
+  .filter(Boolean);
+const NOOP_PARAM =
+  "/sys/module/tmpdskfs/parameters/tmpdskfs_fsync_noop";
+function treeFor(label) {
+  if (label === "ext4") return process.env.TREE_EXT4;
+  if (label === "tmpdskfs" || label === "tmpdskfs-noop") {
+    return process.env.TREE_TMP;
+  }
+  throw new Error(`unknown label: ${label}`);
+}
+for (const label of labels) {
+  if (!treeFor(label)) throw new Error(`tree for ${label} is required`);
 }
 
 const tmp = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, "fs-race-"));
@@ -47,6 +56,13 @@ function removeTree(dir) {
   }
 }
 
+function setNoop(on) {
+  execFileSync("sudo", ["tee", NOOP_PARAM], {
+    input: on ? "1\n" : "0\n",
+    stdio: ["pipe", "ignore", "ignore"],
+  });
+}
+
 function envFor(label, key, phase) {
   const base = path.join(tmp, `${label}-${phase}`);
   const output = `${base}-output`;
@@ -55,7 +71,7 @@ function envFor(label, key, phase) {
   fs.writeFileSync(state, "");
   return {
     ...process.env,
-    INPUT_PATH: trees[label],
+    INPUT_PATH: treeFor(label),
     INPUT_KEY: key,
     INPUT_ENABLECROSSOSARCHIVE: "false",
     "INPUT_FAIL-ON-CACHE-MISS": "true",
@@ -84,18 +100,25 @@ function timed(label, phase, key, round) {
   return { label, phase, round, ms, key };
 }
 
-const reference = entries(trees.ext4);
+const reference = entries(process.env.TREE_EXT4);
 console.log("reference entries", reference);
 
 for (let round = 1; round <= rounds; round++) {
-  const order = round % 2 === 1 ? ["ext4", "tmpdskfs"] : ["tmpdskfs", "ext4"];
+  const order = [...labels];
+  for (let i = 0; i < (round - 1) % labels.length; i++) order.push(order.shift());
   for (const label of order) {
-    const tree = trees[label];
+    const tree = treeFor(label);
+    const noop = label === "tmpdskfs-noop";
     const key = [prefix, `r${round}`, label].join("-");
-    rows.push(timed(label, "save", key, round));
-    removeTree(tree);
-    fs.mkdirSync(tree, { recursive: true });
-    rows.push(timed(label, "restore", key, round));
+    if (noop) setNoop(true);
+    try {
+      rows.push(timed(label, "save", key, round));
+      removeTree(tree);
+      fs.mkdirSync(tree, { recursive: true });
+      rows.push(timed(label, "restore", key, round));
+    } finally {
+      if (noop) setNoop(false);
+    }
     const got = entries(tree);
     if (got !== reference) {
       throw new Error(
