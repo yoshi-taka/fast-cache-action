@@ -1,3 +1,3 @@
 import { run } from "./runner.mjs";
 
-run("restore");
+await run("restore");

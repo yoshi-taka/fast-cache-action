@@ -99,6 +99,7 @@ jobs:
         uses: ./blood
         env:
           ACTIONS_CACHE_URL: http://127.0.0.1:18731
+          ACTIONS_RUNTIME_TOKEN: test-token
         with:
           path: tree
           key: ci-composite-key
@@ -107,6 +108,7 @@ jobs:
       - uses: ./blood/save
         env:
           ACTIONS_CACHE_URL: http://127.0.0.1:18731
+          ACTIONS_RUNTIME_TOKEN: test-token
         with:
           path: tree
           key: ci-composite-key
@@ -116,6 +118,7 @@ jobs:
         uses: ./blood
         env:
           ACTIONS_CACHE_URL: http://127.0.0.1:18731
+          ACTIONS_RUNTIME_TOKEN: test-token
         with:
           path: tree
           key: ci-composite-key
@@ -150,6 +153,8 @@ jobs:
       - name: Restore (miss expected; the post step saves)
         id: live
         uses: ./blood/node
+        env:
+          BLOOD_DEBUG: "1"
         with:
           path: tree
           key: blood-live-${{ github.run_id }}-${{ github.run_attempt }}
