@@ -1,0 +1,18 @@
+namespace fast_cache_core
+
+// Child processes: app code can build a Command and run it under Host.
+
+test "spawn echo" {
+    provide { std.sys.Host } {
+        let cmd = std.sys.Command {
+            program: "/bin/echo",
+            args: ["hi"],
+            cwd: "",
+            stdout: std.sys.Stream.Capture,
+            stderr: std.sys.Stream.Capture,
+            timeout_ns: 0,
+        }
+        let out = std.sys.Process.run(cmd)?
+        assert out.stdout.trim() == "hi"
+    }
+}

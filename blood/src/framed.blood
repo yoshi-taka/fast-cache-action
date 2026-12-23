@@ -97,7 +97,7 @@ priv fn extract_frame(frame: Vec<u8>, root: str) needs { std.sys.Fs } {
     let _ = dec.finish(mut decoded) catch {
         _ => return,
     }
-    let x = TarExtractor.new(root)
+    let x = TarExtractor.new_preserving(root)
     TarExtractor.push(mut x, decoded) catch {
         _ => return,
     }
@@ -119,9 +119,96 @@ priv fn consume_frames(ch: std.sync.Channel<Vec<u8>>, root: str) -> u64 needs { 
     count
 }
 
-/// Restore a framed archive with `workers` parallel decoders/extractors.
+/// Run one child extractor process for `frame`; true on success.
+priv fn run_worker(exe: str, frame: str, root: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: exe.clone(),
+        args: ["extract-frame", frame.clone(), root.clone()],
+        cwd: "",
+        stdout: std.sys.Stream.Null,
+        stderr: std.sys.Stream.Null,
+        timeout_ns: 0,
+    }
+    let _ = std.sys.Process.run(cmd) catch {
+        _ => return false,
+    }
+    true
+}
+
+/// Restore a framed archive with one child process per worker: the frames
+/// are written to scratch files and `self extract-frame` extracts them, so
+/// the writes really run in parallel (separate processes, separate Fs).
+pub fn restore_framed_processes(
+    location: str,
+    root: str,
+    workers: u64,
+    exe: str,
+    scratch: str,
+) -> u64 needs { http.Call, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { http.ClientError, std.sys.IoError, CacheError } {
+    std.sys.Fs.make_dir_all(scratch) ?? ()
+    let frame_paths: Vec<str> = []
+    let frames: u64 = 0
+    let opened = http.Call.open(
+        http.ClientRequest.get(location).with_max_response_bytes(10 * 1024 * 1024 * 1024),
+    )?
+    let (status, _headers, body) = http.OpenedResponse.into_parts(move opened)
+    defer http.Call.close_body_quiet(move body)
+    if status != 200 {
+        fail CacheError { message: "download failed with $status" }
+    }
+    let buffer = std.bytes.Bytes.new()
+    let done = false
+    while !done {
+        let chunk = http.Call.read_body(mut body, STREAM_CHUNK)?
+        let http.ClientBodyChunk { data, done: at_end } = move chunk
+        buffer.push_bytes(data)
+        let parsing = true
+        while parsing {
+            let view = buffer.view_of()
+            if view.len() < FRAME_HEADER {
+                break
+            }
+            let head = std.bytes.load_u64_le(view, 0)
+            let len = std.bytes.load_u64_le(view, 8)
+            if (head & 0xffff_ffff) != FRAME_MAGIC.to_u64() || (head >> 32) != 8 {
+                fail CacheError { message: "bad frame header" }
+            }
+            if view.len() < FRAME_HEADER + len {
+                break
+            }
+            let frame = buffer.view_range(FRAME_HEADER, FRAME_HEADER + len).to_vec()
+            let path = "$scratch/frame-$frames.zst"
+            std.sys.Fs.write_atomic(path, frame)?
+            frame_paths.push(path)
+            frames += 1
+            buffer.consume(FRAME_HEADER + len)
+        }
+        done = at_end
+    }
+    let failures: u64 = 0
+    scope {
+        let tasks: Vec<std.tasks.Task<bool, std.tasks.NoError>> = []
+        for p in frame_paths {
+            tasks.push(fork { run_worker(exe, p, root) })
+        }
+        for t in move tasks {
+            if !std.tasks.Task.join_ok(move t) {
+                failures += 1
+            }
+        }
+    }
+    for p in frame_paths {
+        std.sys.Fs.remove(p) ?? ()
+    }
+    if failures > 0 {
+        fail CacheError { message: "framed restore failed" }
+    }
+    frames
+}
+
 /// Frames are cut at entry boundaries, so each worker writes whole entries;
 /// metadata for links and dirs is therefore not restored here.
+/// Restore a framed archive with `workers` in-process decoders/extractors.
 pub fn restore_framed_v1(
     location: str,
     root: str,

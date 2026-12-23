@@ -148,9 +148,15 @@ compiler's own wording where quoted.
   `restore_framed_v1` parses frames from the body stream and extracts them in
   `workers` forked tasks. It is correct but in-process workers show no
   speedup (64 MiB: 345 ms with one worker, 332 ms with four): `std.sys.Fs`
-  writes serialize within one process. The original's gain comes from child
-  processes, not threads. A frame can only split between entries, so one
-  huge file stays one frame.
+  writes serialize within one process. A frame can only split between
+  entries, so one huge file stays one frame.
+- **Child processes** are possible from app code: build
+  `std.sys.Command { program, args, cwd, stdout: .Null, stderr: .Null, timeout_ns: 0 }`
+  and call `std.sys.Process.run` (shareable, in `Host`). One process per
+  frame is correct but slower than in-process (64 MiB restore: 0.99 s vs
+  0.22 s) because of process startup and writing the frames to scratch files
+  first. The original's speedup comes from *persistent* workers fed through a
+  ring buffer, which needs a worker protocol we have not built.
 - `blood test --release` runs the tests at -O3, but `dbg` is stripped in
   release builds - use asserts with value diffs or `std.sys.Stdio.eprintln`
   for measurement output.
