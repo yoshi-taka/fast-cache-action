@@ -18,7 +18,7 @@ alone.
 ```yaml
 - uses: oven-sh/setup-bun@v2
 
-- uses: yoshi-taka/fast-cache-action@v0.3.1
+- uses: yoshi-taka/fast-cache-action@v0.4.0
   with:
     path: ~/.npm
     key: ${{ runner.os }}-npm-${{ hashFiles('**/package-lock.json') }}
@@ -34,7 +34,7 @@ To control when the cache is restored and saved, use the `restore` and
 - uses: oven-sh/setup-bun@v2
 
 # setup-bun caches only the Bun executable. Cache downloaded packages separately.
-- uses: yoshi-taka/fast-cache-action/restore@v0.3.1
+- uses: yoshi-taka/fast-cache-action/restore@v0.4.0
   id: cache
   with:
     path: ~/.bun/install/cache
@@ -42,7 +42,7 @@ To control when the cache is restored and saved, use the `restore` and
 
 - run: bun install --frozen-lockfile
 
-- uses: yoshi-taka/fast-cache-action/save@v0.3.1
+- uses: yoshi-taka/fast-cache-action/save@v0.4.0
   if: steps.cache.outputs.cache-hit != 'true'
   with:
     path: ~/.bun/install/cache
@@ -80,8 +80,8 @@ recorded in the summary.
 In the [v0.3.0 release evaluation](bench/history/v0.3.0-release-eval.md),
 the Bun path cut median save time by **41.5%** and restore time by **30.8%**
 compared with `actions/cache` across 36 conditions on Linux x64/arm64, macOS
-and Windows. This matrix measures **v0.3.0**; the examples use **v0.3.1**,
-which fixed deferred hardlink ordering. Results vary with the workload,
+and Windows. This matrix measures **v0.3.0**; the examples use **v0.4.0**.
+Results vary with the workload,
 runner and cache service.
 
 A [separate restore benchmark](bench/history/v0.3-restore-coldstart.md) found
@@ -89,16 +89,16 @@ that large-cache extraction took 1.5–4× as long on the Node fallback as on Bu
 
 ## Inputs
 
-| Input                  | Required | Default | Description                                                                                                                                                                         |
-| ---------------------- | -------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `path`                 | yes      |         | Files, directories or wildcard patterns to cache and restore.                                                                                                                       |
-| `key`                  | yes      |         | Explicit key for the cache entry.                                                                                                                                                   |
-| `restore-keys`         | no       |         | Ordered multiline prefix keys to try when `key` has no exact hit.                                                                                                                   |
-| `upload-chunk-size`    | no       |         | On GitHub.com, accepted only for compatibility; ignored by both actions. |
-| `enableCrossOsArchive` | no       | `false` | Allow an archive saved on one operating system to be restored on another.                                                                                                           |
-| `fail-on-cache-miss`   | no       | `false` | Fail the workflow when no entry is found.                                                                                                                                           |
-| `lookup-only`          | no       | `false` | Check for an entry without downloading it. Does not change save behavior.                                                                                                           |
-| `save-always`          | no       | `false` | Deprecated and ignored by both actions. |
+| Input                  | Required | Default | Description                                                               |
+| ---------------------- | -------- | ------- | ------------------------------------------------------------------------- |
+| `path`                 | yes      |         | Files, directories or wildcard patterns to cache and restore.             |
+| `key`                  | yes      |         | Explicit key for the cache entry.                                         |
+| `restore-keys`         | no       |         | Ordered multiline prefix keys to try when `key` has no exact hit.         |
+| `upload-chunk-size`    | no       |         | On GitHub.com, accepted only for compatibility; ignored by both actions.  |
+| `enableCrossOsArchive` | no       | `false` | Allow an archive saved on one operating system to be restored on another. |
+| `fail-on-cache-miss`   | no       | `false` | Fail the workflow when no entry is found.                                 |
+| `lookup-only`          | no       | `false` | Check for an entry without downloading it. Does not change save behavior. |
+| `save-always`          | no       | `false` | Deprecated and ignored by both actions.                                   |
 
 The [`restore` sub-action](restore/action.yml) accepts `path`, `key`,
 `restore-keys`, `enableCrossOsArchive`, `fail-on-cache-miss` and
@@ -107,11 +107,11 @@ The [`restore` sub-action](restore/action.yml) accepts `path`, `key`,
 
 ## Outputs
 
-| Output              | Action         | Description                                                                           |
-| ------------------- | -------------- | ------------------------------------------------------------------------------------- |
+| Output              | Action           | Description                                                                           |
+| ------------------- | ---------------- | ------------------------------------------------------------------------------------- |
 | `cache-hit`         | Main, `/restore` | `true` for an exact `key` match, `false` for a `restore-keys` match, empty on a miss. |
-| `cache-primary-key` | `/restore` only  | Primary key used for the lookup. |
-| `cache-matched-key` | `/restore` only  | Key matched by the lookup, which may be a prefix match. |
+| `cache-primary-key` | `/restore` only  | Primary key used for the lookup.                                                      |
+| `cache-matched-key` | `/restore` only  | Key matched by the lookup, which may be a prefix match.                               |
 
 The main action exposes only `cache-hit`. The `/save` sub-action has no
 outputs.
