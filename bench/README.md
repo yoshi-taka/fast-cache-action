@@ -30,7 +30,8 @@ run; storage and cache service performance vary between runners.
 Re-measured in December 2026 by forking each target repository and running the
 measurement workflow on `ubuntu-latest` with Bun 1.5.0 installed
 (`setup-bun`), so these numbers are for the Bun runtime path. The
-Go/npm/pnpm/Cargo caches are populated once, then `actions/cache@v4` and
+Go/npm/pnpm/Cargo caches are populated once, then `actions/cache@v6.1.0` (the
+same pinned version as the repository's e2e workflow) and
 `fast-cache-action@main` save and restore the same paths in one job. Each
 repository was measured twice with the order swapped (`actions/cache` first,
 then fast-cache first); the table shows the mean of the two runs in seconds as
@@ -41,15 +42,15 @@ series without Bun (Node fallback) is superseded.
 
 | Repository                | Cache                                       | Restore (s) |    Save (s) |
 | ------------------------- | ------------------------------------------- | ----------: | ----------: |
-| `apache/superset`         | `~/.npm` + `superset-frontend/node_modules` |  12.5 → 7.5 |  10.0 → 7.0 |
-| `vercel/next.js`          | pnpm store                                  |   8.5 → 5.0 |   8.0 → 6.5 |
-| `rust-lang/rust-analyzer` | Cargo registry + `target`                   |   7.5 → 3.5 |   5.0 → 3.0 |
-| `grafana/grafana`         | Go module cache + build cache               | 61.0 → 40.0 | 58.0 → 54.0 |
+| `apache/superset`         | `~/.npm` + `superset-frontend/node_modules` |  12.5 → 9.0 |   9.5 → 7.5 |
+| `vercel/next.js`          | pnpm store                                  |  10.5 → 5.0 |   9.5 → 5.0 |
+| `rust-lang/rust-analyzer` | Cargo registry + `target`                   |   8.0 → 3.5 |  19.5 → 3.5 |
+| `grafana/grafana`         | Go module cache + build cache               | 93.0 → 54.0 | 71.0 → 59.0 |
 
 On the Bun path fast-cache is faster in every save and restore pair: restore
-gains are 34–53% and save gains 7–40%. Runner and cache-service variance is
-still large (Grafana upstream save was 78 and 38 s), so small differences are
-noise.
+gains are 28–56% and save gains 17–82%. Runner and cache-service variance is
+still large (Grafana upstream save was 106 and 36 s; rust-analyzer upstream
+save 5 and 34 s), so treat the small pairs as noise. n=2 per action.
 
 ### Save memory with smaller zstd jobs
 
