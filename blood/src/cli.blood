@@ -72,14 +72,19 @@ fn twirp_call(
     method: str,
     body: str,
     token: str,
-) -> str needs { http.Call } fails { http.ClientError, http.InvalidHeader } {
+    env: std.sys.EnvMap,
+) -> str needs { http.Call, std.sys.Stdio } fails { http.ClientError, http.InvalidHeader } {
     let req = http.ClientRequest.post("$base$TWIRP_PATH/$method")
         .with_header("Content-Type", "application/json")?
         .with_header("Accept", "application/json")?
         .with_bearer(token)?
         .with_json_body(body)
     let resp = http.Call.execute(req)?
-    resp.text()?
+    let text = resp.text()?
+    if !env_or(env, "BLOOD_DEBUG", "").is_empty() {
+        std.sys.Stdio.eprintln("debug: $method ${resp.status} $text")
+    }
+    text
 }
 
 /// The lookup body: the primary key plus any restore keys.
@@ -182,16 +187,16 @@ fn archive_entries(
     entries
 }
 
-fn save_cache(env: std.sys.EnvMap, key: str) needs { http.Call, std.sys.Fs } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.sys.IoError, tar.Error, std.compress.zstd.EncodeError, CacheError, PatternError, CacheConfigError } {
+fn save_cache(env: std.sys.EnvMap, key: str) needs { http.Call, std.sys.Fs, std.sys.Stdio } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.sys.IoError, tar.Error, std.compress.zstd.EncodeError, CacheError, PatternError, CacheConfigError } {
     let base = service_base(env, .V2)
     let token = get_runtime_token(env.get("ACTIONS_RUNTIME_TOKEN"))?
     let version = cache_version(env)
     let entries = archive_entries(env)?
-    let created = twirp_call(base, "CreateCacheEntry", "{\"key\":\"$key\",\"version\":\"$version\"}", token)?
+    let created = twirp_call(base, "CreateCacheEntry", "{\"key\":\"$key\",\"version\":\"$version\"}", token, env)?
     let upload_url = std.json.Cursor.new(std.bytes.of_str(created))
         .field("signed_upload_url")?.as_str()?
     let size = save_stream_v2(upload_url, workspace(env), entries, upload_limit(env))?
-    let finalized = twirp_call(base, "FinalizeCacheEntryUpload", "{\"key\":\"$key\",\"version\":\"$version\",\"size_bytes\":\"$size\"}", token)?
+    let finalized = twirp_call(base, "FinalizeCacheEntryUpload", "{\"key\":\"$key\",\"version\":\"$version\",\"size_bytes\":\"$size\"}", token, env)?
     let ok = std.json.Cursor.new(std.bytes.of_str(finalized)).field("ok")?.as_bool()?
     if !ok {
         fail CacheError { message: "finalize failed" }
@@ -199,14 +204,14 @@ fn save_cache(env: std.sys.EnvMap, key: str) needs { http.Call, std.sys.Fs } fai
 }
 
 /// Restore a cache entry into the workspace.
-fn restore_cache(env: std.sys.EnvMap, lookup_only: bool) -> RestoreOutcome needs { http.Call, std.sys.Fs } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.sys.IoError, tar.Error, std.compress.zstd.Error, CacheError, CacheConfigError } {
+fn restore_cache(env: std.sys.EnvMap, lookup_only: bool) -> RestoreOutcome needs { http.Call, std.sys.Fs, std.sys.Stdio } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.sys.IoError, tar.Error, std.compress.zstd.Error, CacheError, CacheConfigError } {
     let base = service_base(env, .V2)
     let token = get_runtime_token(env.get("ACTIONS_RUNTIME_TOKEN"))?
     let key = env_or(env, "INPUT_KEY", "")
     let restore_keys = input_lines(env_or(env, "INPUT_RESTORE-KEYS", ""))
     let version = cache_version(env)
     let body = entry_body(key, restore_keys, version)
-    let found = twirp_call(base, "GetCacheEntryDownloadURL", body, token)?
+    let found = twirp_call(base, "GetCacheEntryDownloadURL", body, token, env)?
     let cursor = std.json.Cursor.new(std.bytes.of_str(found))
     let ok = cursor.field("ok")?.as_bool()?
     if !ok {
