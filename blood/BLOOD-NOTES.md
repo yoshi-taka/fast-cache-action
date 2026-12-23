@@ -152,11 +152,19 @@ compiler's own wording where quoted.
   entries, so one huge file stays one frame.
 - **Child processes** are possible from app code: build
   `std.sys.Command { program, args, cwd, stdout: .Null, stderr: .Null, timeout_ns: 0 }`
-  and call `std.sys.Process.run` (shareable, in `Host`). One process per
-  frame is correct but slower than in-process (64 MiB restore: 0.99 s vs
-  0.22 s) because of process startup and writing the frames to scratch files
-  first. The original's speedup comes from *persistent* workers fed through a
-  ring buffer, which needs a worker protocol we have not built.
+  and call `std.sys.Process.run` (shareable, in `Host`). For long-lived
+  workers, `std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())` returns an
+  `IoChild` with `write_all`/`read_stdout_some`/`close_stdin`/`wait`, and
+  `std.sys.Process.self_path()` is the running binary.
+- **Persistent worker processes** (`restore_framed_workers`): one
+  `self extract-frames <root>` child per worker, fed length-prefixed frames
+  over stdin and acked over stdout - the original's worker shape without its
+  ring buffer. It is still slower here: 64 MiB restore 0.07 s in-process vs
+  0.20 s with 4 workers; 128 MiB 0.14 s vs 0.39 s. Child startup and pipe
+  round-trips outweigh the extraction, and `Fs` already serializes writes.
+  Process parallelism only pays for archives far larger than this disk can
+  hold; the 2x gap to Bun is the native zstd decoder and its async I/O, not
+  process count.
 - `blood test --release` runs the tests at -O3, but `dbg` is stripped in
   release builds - use asserts with value diffs or `std.sys.Stdio.eprintln`
   for measurement output.

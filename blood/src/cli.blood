@@ -242,7 +242,7 @@ fn save_cache_v1(env: std.sys.EnvMap, key: str) needs { http.Call, std.sys.Fs } 
 }
 
 /// Restore through the v1 protocol, streaming the download into the tree.
-fn restore_cache_v1(env: std.sys.EnvMap, lookup_only: bool) -> RestoreOutcome needs { http.Call, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.sys.IoError, CacheError, CacheConfigError } {
+fn restore_cache_v1(env: std.sys.EnvMap, lookup_only: bool) -> RestoreOutcome needs { http.Call, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { http.ClientError, http.InvalidHeader, std.json.Bad, CacheError, CacheConfigError } {
     let base = service_base(env, .V1)
     let token = get_runtime_token(env.get("ACTIONS_RUNTIME_TOKEN"))?
     let key = env_or(env, "INPUT_KEY", "")
@@ -260,10 +260,9 @@ fn restore_cache_v1(env: std.sys.EnvMap, lookup_only: bool) -> RestoreOutcome ne
         return outcome
     }
     let workers = optional_u64(env.get("FAST_CACHE_WORKERS")) ?? 1
-    let self_path = env_or(env, "FAST_CACHE_SELF", "")
+    let self_path = std.sys.Process.self_path() ?? ""
     if workers > 1 && !self_path.is_empty() {
-        let scratch = std.path.join(env_or(env, "TMPDIR", "/tmp"), "fca-frames")
-        restore_framed_processes(entry.location, workspace(env), workers, self_path, scratch)?
+        restore_framed_workers(entry.location, workspace(env), workers, self_path)?
     } else {
         restore_framed_v1(entry.location, workspace(env), workers)?
     }
@@ -347,6 +346,31 @@ fn do_save(env: std.sys.EnvMap, sub_action: bool) -> u8 needs { http.Call, std.s
     0
 }
 
+/// Worker loop: read length-prefixed frames from stdin, extract each, ack.
+fn extract_frames_stdin(root: str) -> u8 needs { std.sys.Host } {
+    let buffer = std.bytes.Bytes.new()
+    let need: Option<u64> = Option.None
+    loop {
+        if need is .None && buffer.len() >= 8 {
+            let len = std.bytes.load_u64_le(buffer.view_of(), 0)
+            buffer.consume(8)
+            need = .Some(len)
+        }
+        if need is .Some(len) && buffer.len() >= len {
+            let frame = buffer.view_range(0, len).to_vec()
+            buffer.consume(len)
+            extract_frame(frame, root)
+            std.sys.Stdio.write_out(b"x") ?? return 1
+            need = .None
+            continue
+        }
+        let got = std.sys.Stdio.read_in(mut buffer) ?? return 1
+        if got == 0 {
+            return 0
+        }
+    }
+}
+
 fn unknown_mode(value: str) -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("Unknown cache action mode: $value")
     2
@@ -365,11 +389,10 @@ fn dispatch(env: std.sys.EnvMap, mode: RunMode) -> u8 needs { http.Call, std.sys
 pub fn main() -> u8 needs { std.sys.Host } {
     let env = std.sys.Env.snapshot()
     let args = std.os.args()
-    // Child extractor: `self extract-frame <frame> <root>`.
-    if args.len() >= 3 && args[0] == "extract-frame" {
-        let frame = std.sys.Fs.read(args[1]) ?? return 1
-        extract_frame(frame, args[2].clone())
-        return 0
+    // Persistent worker: `self extract-frames <root>`, frames framed by a
+    // u64 little-endian length on stdin, one ack byte per frame on stdout.
+    if args.len() >= 2 && args[0] == "extract-frames" {
+        return extract_frames_stdin(args[1].clone())
     }
     let arg = if args.len() > 0 { Option<str>.Some(args[0].clone()) } else { Option<str>.None }
     let mode = mode_from_argv(arg, env.get("FAST_CACHE_MODE")) catch {
