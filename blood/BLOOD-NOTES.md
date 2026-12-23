@@ -221,9 +221,11 @@ What this port ran into, and what was filed on `anomalyco/blood`:
 - **Filed**: #2221 - large downloads/decodes fail on hidden defaults
   (`http max_response_bytes` 8 MiB, zstd `max_out` 64 MiB) with a generic
   error that does not name the limit or the option.
+- **Filed**: #2257 - `unwired_export` fires on every public fn of a library;
+  the global allow also silences it for the entry (feature request).
 - **Drafted, not filed**: `push_bounded` may leave input unconsumed and the
-  skill's example discards it; `std.hash` has no SHA-256; `unwired_export`
-  fires on every public fn of a library.
+  tuple is easy to discard. `std.hash` has no SHA-256 but `std.crypto.sha256`
+  covers it - not worth an issue.
 
 ## Verification workflow
 
