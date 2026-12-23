@@ -82,7 +82,7 @@ fn twirp_call(
     let resp = http.Call.execute(req)?
     let text = resp.text()?
     if !env_or(env, "BLOOD_DEBUG", "").is_empty() {
-        std.sys.Stdio.eprintln("debug: $method ${resp.status} $text")
+        std.sys.Stdio.eprintln("debug: $method ${resp.status} loc=${resp.headers.get("location") ?? ""} $text")
     }
     text
 }
@@ -365,6 +365,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
     let config = http.ClientReactorConfig.default()
         .with_allow_http(true)
         .with_allow_private_ips(true)
+    let redirect_config = http.RedirectConfig {}
     // A local TLS server's certificate can replace the host roots, so the
     // HTTPS transport is testable without touching the system trust store.
     if env.get("FAST_CACHE_TLS_ROOTS_PEM") is .Some(path) {
@@ -373,6 +374,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             std.tasks.PoolTasks,
             http.DnsLookup,
             http.Client.Reactor(config),
+            http.Client.Redirects(redirect_config),
             http.Call.FromClient,
         } {
             let pem = std.sys.Fs.read(path) ?? return 1
@@ -384,6 +386,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             std.tasks.PoolTasks,
             http.DnsLookup,
             http.Client.Reactor(config),
+            http.Client.Redirects(redirect_config),
             http.Call.FromClient,
         } {
             dispatch(env, mode)
