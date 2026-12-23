@@ -1,0 +1,113 @@
+name: Fork bench (tmpdskfs workspace)
+
+on:
+  push:
+    branches: [experiment/tmpdskfs-bench]
+    paths: [.github/workflows/fork-bench-tmpdskfs.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        fs: [ext4, tmpdskfs]
+    steps:
+      # Mount before checkout so the whole workspace lives on tmpdskfs.
+      - name: Mount tmpdskfs workspace
+        if: matrix.fs == 'tmpdskfs'
+        uses: yoshi-taka/tmpdskfs@main
+        with:
+          mount-point: ${{ github.workspace }}
+
+      - name: Check out the target
+        uses: actions/checkout@v4
+        with:
+          repository: rust-lang/rust-analyzer
+          ref: f7b00e7289dc3bf8fb2674932b902f5429c2246d
+          path: target
+          fetch-depth: 1
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Warm the cargo caches
+        working-directory: target
+        run: |
+          cargo fetch --locked
+          cargo build --locked -p rust-analyzer
+
+      - name: Measure actions/cache save
+        run: echo "START_NS=$(date +%s%N)" >> "$GITHUB_ENV"
+
+      - name: actions/cache save
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            target/target
+          key: fc-bench-upstream-${{ github.run_id }}-${{ matrix.fs }}
+
+      - name: Record actions/cache save
+        run: echo "actions_cache_save_ms=$(( ($(date +%s%N) - START_NS) / 1000000 ))" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Measure fast-cache save
+        run: echo "START_NS=$(date +%s%N)" >> "$GITHUB_ENV"
+
+      - name: fast-cache save
+        uses: yoshi-taka/fast-cache-action/save@main
+        with:
+          path: |
+            ~/.cargo/registry
+            target/target
+          key: fc-bench-fast-${{ github.run_id }}-${{ matrix.fs }}
+
+      - name: Record fast-cache save
+        run: echo "fast_cache_save_ms=$(( ($(date +%s%N) - START_NS) / 1000000 ))" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Wipe the caches
+        run: |
+          chmod -R u+w ~/.cargo/registry target/target 2>/dev/null || true
+          rm -rf ~/.cargo/registry target/target
+          sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'
+
+      - name: Measure actions/cache restore
+        run: echo "START_NS=$(date +%s%N)" >> "$GITHUB_ENV"
+
+      - name: actions/cache restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            target/target
+          key: fc-bench-upstream-${{ github.run_id }}-${{ matrix.fs }}
+
+      - name: Record actions/cache restore
+        run: echo "actions_cache_restore_ms=$(( ($(date +%s%N) - START_NS) / 1000000 ))" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Wipe the caches again
+        run: |
+          chmod -R u+w ~/.cargo/registry target/target 2>/dev/null || true
+          rm -rf ~/.cargo/registry target/target
+          sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'
+
+      - name: Measure fast-cache restore
+        run: echo "START_NS=$(date +%s%N)" >> "$GITHUB_ENV"
+
+      - name: fast-cache restore
+        uses: yoshi-taka/fast-cache-action/restore@main
+        with:
+          path: |
+            ~/.cargo/registry
+            target/target
+          key: fc-bench-fast-${{ github.run_id }}-${{ matrix.fs }}
+
+      - name: Record fast-cache restore
+        run: echo "fast_cache_restore_ms=$(( ($(date +%s%N) - START_NS) / 1000000 ))" | tee -a "$GITHUB_STEP_SUMMARY"
