@@ -34,7 +34,7 @@ jobs:
     env:
       FAST_CACHE_E2E_NO_SYMLINK: ${{ matrix.os == 'windows-latest' && '1' || '0' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
@@ -69,7 +69,7 @@ jobs:
     env:
       FAST_CACHE_E2E_NO_SYMLINK: ${{ matrix.os == 'windows-latest' && '1' || '0' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
@@ -117,7 +117,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
@@ -139,7 +139,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
@@ -167,7 +167,7 @@ jobs:
     env:
       FAST_CACHE_UPLOAD_BLOCK_SIZE: "4194304"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
@@ -192,7 +192,7 @@ jobs:
     env:
       FAST_CACHE_UPLOAD_BLOCK_SIZE: "4194304"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
@@ -219,7 +219,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
@@ -236,7 +236,7 @@ jobs:
           bun bench/gen-fixture.ts --files 12000 --out .
           python3 bench/race/manifest.py | tee "${RUNNER_TEMP}/tree.before"
       - name: Keep the manifest for the restore job
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: packaged-tree-manifest
           path: ${{ runner.temp }}/tree.before
@@ -251,7 +251,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
@@ -264,7 +264,7 @@ jobs:
           test "$(findmnt -no FSTYPE -T .)" = ext4
           test -s dist/save-only/index.js && test -s dist/restore-only/index.js
       - name: Fetch the manifest from the save job
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: packaged-tree-manifest
           path: ${{ runner.temp }}
