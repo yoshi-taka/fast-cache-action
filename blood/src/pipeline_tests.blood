@@ -1,0 +1,62 @@
+namespace fast_cache_core
+
+// Overlap evidence: the pipelined restore keeps downloading and decoding while
+// a worker parses and writes, so extraction hides under the network+decoder.
+// Needs the mock server: bun bench/mock-server.ts
+
+test "pipelined restore overlaps download with extraction" {
+    let config = http.ClientReactorConfig.default()
+        .with_allow_http(true)
+        .with_allow_private_ips(true)
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        http.LiteralLookup,
+        http.Client.Reactor(config),
+        http.Call.FromClient,
+    } {
+        let workspace = std.r#test.TempDir.with_prefix("fca-pipe-")?
+        defer std.r#test.TempDir.close_quiet(move workspace)
+        let root = std.path.join(workspace.path(), "tree")
+        std.sys.Fs.make_dir_all(std.path.join(root, "sub"))?
+        // Many small files: extraction is dominated by per-file work.
+        for i in 0..1000 {
+            let path = std.path.join(root, "sub/f$i.txt")
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 420)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, std.bytes.of_str(std.text.repeat("payload $i: the quick brown fox jumps over the lazy dog\n", 500))) ?? ()
+        }
+
+        let entries = walk_meta(root)?
+        let version = get_cache_version(["tree"], .Some(.ZstdWithoutLong), false, .Linux)
+        let base = "http://127.0.0.1:18731"
+        let created = twirp(base, "CreateCacheEntry", "{\"key\":\"pipe-key\",\"version\":\"$version\"}")?
+        let upload_url = std.json.Cursor.new(std.bytes.of_str(created))
+            .field("signed_upload_url")?.as_str()?
+        let size = save_stream_v2(upload_url, root, entries, 1024 * 1024)?
+        let finalized = twirp(base, "FinalizeCacheEntryUpload", "{\"key\":\"pipe-key\",\"version\":\"$version\",\"size_bytes\":\"$size\"}")?
+        assert std.json.Cursor.new(std.bytes.of_str(finalized)).field("ok")?.as_bool()?
+        let found = twirp(base, "GetCacheEntryDownloadURL", "{\"key\":\"pipe-key\",\"version\":\"$version\"}")?
+        let location = std.json.Cursor.new(std.bytes.of_str(found))
+            .field("signed_download_url")?.as_str()?
+
+        let out1 = std.path.join(workspace.path(), "out1")
+        std.sys.Fs.make_dir_all(out1)?
+        let t0 = std.perf.now_ns()
+        restore_stream_meta_v1(location, out1)?
+        let t1 = std.perf.now_ns()
+
+        let out2 = std.path.join(workspace.path(), "out2")
+        std.sys.Fs.make_dir_all(out2)?
+        restore_stream_pipelined(location, out2, 2)?
+        let t2 = std.perf.now_ns()
+
+        std.sys.Stdio.eprintln(
+            "sequential_ms ${(t1 - t0) / 1_000_000} pipelined_ms ${(t2 - t1) / 1_000_000}",
+        )
+        assert std.sys.Fs.read_text(std.path.join(out2, "sub/f0.txt"))? ==
+            std.sys.Fs.read_text(std.path.join(out1, "sub/f0.txt"))?
+        assert std.sys.Fs.read_text(std.path.join(out2, "sub/f999.txt"))? ==
+            std.sys.Fs.read_text(std.path.join(out1, "sub/f999.txt"))?
+    }
+}

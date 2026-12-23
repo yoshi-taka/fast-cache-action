@@ -165,6 +165,13 @@ compiler's own wording where quoted.
   Process parallelism only pays for archives far larger than this disk can
   hold; the 2x gap to Bun is the native zstd decoder and its async I/O, not
   process count.
+- **Overlapped restore pipeline** (`restore_stream_pipelined`, adopted for
+  the v2 CLI restore with depth 2): the main task downloads and decodes while
+  a forked task parses the tar and writes, connected by a bounded channel.
+  1000 small files: 128 ms sequential vs 112 ms pipelined; at ~27 MiB,
+  171 ms vs 142 ms (~17%). A fork closure cannot capture a live extractor
+  (`worker_violation`: parallel callbacks can only read captures), so the
+  worker creates its own state inside the fork.
 - `blood test --release` runs the tests at -O3, but `dbg` is stripped in
   release builds - use asserts with value diffs or `std.sys.Stdio.eprintln`
   for measurement output.

@@ -223,7 +223,7 @@ fn restore_cache(env: std.sys.EnvMap, lookup_only: bool) -> RestoreOutcome needs
         return outcome
     }
     let url = cursor.field("signed_download_url")?.as_str()?
-    restore_stream_meta_v1(url, workspace(env))?
+    restore_stream_pipelined(url, workspace(env), 2)?
     outcome
 }
 

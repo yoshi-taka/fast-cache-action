@@ -343,6 +343,83 @@ pub fn save_stream_overlapped_v1(
     uploaded
 }
 
+/// Restore with download/decode overlapped with extraction: the main task
+/// streams and decodes, a forked task parses the tar and writes files. The
+/// bounded channel is the backpressure between them.
+pub fn restore_stream_pipelined(
+    location: str,
+    root: str,
+    depth: u64,
+) -> u64 needs { http.Call, std.sys.Fs, std.tasks.Tasks } fails { http.ClientError, std.compress.zstd.Error, tar.Error, std.sys.IoError, CacheError } {
+    let ch = std.sync.Channel.new<Vec<u8>>(std.num.max(1, depth))
+    let failed = false
+    scope {
+        let worker = fork {
+            let extractor = TarExtractor.new_preserving(root)
+            let ok = true
+            loop {
+                let bytes = ch.recv() catch {
+                    _ => break,
+                }
+                TarExtractor.push(mut extractor, bytes) catch {
+                    _ => ok = false,
+                }
+            }
+            TarExtractor.finish(mut extractor) catch {
+                _ => ok = false,
+            }
+            ok
+        }
+        try {
+            let opened = http.Call.open(
+                http.ClientRequest.get(location).with_max_response_bytes(10 * 1024 * 1024 * 1024),
+            )?
+            let (status, _headers, body) = http.OpenedResponse.into_parts(move opened)
+            defer http.Call.close_body_quiet(move body)
+            if status != 200 {
+                fail CacheError { message: "download failed with $status" }
+            }
+            let dec = std.compress.zstd.Decoder.with_options(std.compress.zstd.DecodeOptions {
+                max_out: 10 * 1024 * 1024 * 1024,
+            })
+            let out: Vec<u8> = []
+            let done = false
+            while !done {
+                let chunk = http.Call.read_body(mut body, STREAM_CHUNK)?
+                let http.ClientBodyChunk { data, done: at_end } = move chunk
+                let offset: u64 = 0
+                while offset < data.len() {
+                    let (consumed, produced) = dec.push_bounded(data[offset..], STREAM_CHUNK, mut out)?
+                    offset += consumed
+                    if !out.is_empty() {
+                        let _ = std.sync.Channel.send(ch, move out)
+                        out = []
+                    }
+                    if consumed == 0 && produced == 0 {
+                        break
+                    }
+                }
+                done = at_end
+            }
+            dec.finish(mut out)?
+            if !out.is_empty() {
+                let _ = std.sync.Channel.send(ch, move out)
+            }
+        } catch {
+            _ => failed = true,
+        }
+        std.sync.Channel.close(ch)
+        if !std.tasks.Task.join_ok(move worker) {
+            failed = true
+        }
+    }
+    std.sync.Channel.release(move ch)
+    if failed {
+        fail CacheError { message: "pipelined restore failed" }
+    }
+    0
+}
+
 /// Stream a cache archive from `location` into `root`, restoring metadata.
 pub fn restore_stream_meta_v1(
     location: str,
