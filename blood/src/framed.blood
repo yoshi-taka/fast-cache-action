@@ -1,0 +1,188 @@
+namespace fast_cache_core
+
+// Framed archives: the tar stream is cut at entry boundaries into
+// independent zstd frames, each preceded by a zstd skippable frame that
+// carries its compressed length. A standard zstd decoder ignores the
+// headers; our restore decodes and extracts frames in parallel.
+
+/// Skippable-frame magic (0x184D2A50..0x184D2A5F are reserved for this).
+pub const FRAME_MAGIC: u32 = 0x184D2A5E
+/// Header bytes before each zstd frame: magic + payload size + length.
+pub const FRAME_HEADER: u64 = 16
+
+/// Compressed target per frame.
+pub const FRAME_TARGET: u64 = 8 * 1024 * 1024
+
+/// Compress `tar_bytes` as one zstd frame, prefix the length header, and
+/// hand it to the uploader.
+priv fn emit_frame(
+    mut uploader: ChunkUploader,
+    tar_bytes: Vec<u8>,
+) -> () needs { http.Call } fails { std.compress.zstd.EncodeError, http.ClientError, http.InvalidHeader, CacheError } {
+    let compressed: Vec<u8> = []
+    let enc = std.compress.zstd.Encoder.new()
+    enc.push(tar_bytes, mut compressed)
+    enc.finish(mut compressed)?
+    let part = std.bytes.Bytes.new()
+    part.push_u32_le(FRAME_MAGIC)
+    part.push_u32_le(8)
+    part.push_u64_le(compressed.len())
+    part.push_bytes(compressed)
+    ChunkUploader.push(mut uploader, part.view_of())?
+}
+
+/// Save `entries` as framed zstd into v1 chunk uploads. Returns the
+/// uploaded bytes. Frames end at entry boundaries, so each one extracts on
+/// its own.
+pub fn save_framed_v1(
+    base: str,
+    cache_id: u64,
+    root: str,
+    entries: Vec<TreeEntry>,
+    limit: u64,
+    token: str,
+    frame_target: u64,
+) -> u64 needs { std.sys.Fs, http.Call } fails { std.sys.IoError, tar.Error, std.compress.zstd.EncodeError, http.ClientError, http.InvalidHeader, CacheError } {
+    let uploader = ChunkUploader.v1(base, cache_id, limit, token)
+    let tar_out: Vec<u8> = []
+    let w = tar.Writer.for_format(tar.Format.Pax, tar.Options.standard())
+    for e in entries {
+        let header = match e.kind {
+            .Dir => tar.Header.dir(e.path),
+            .File => tar.Header.file(e.path, e.size),
+            .Symlink => tar.Header.symlink(e.path, e.link),
+            .Hardlink => tar.Header.hardlink(e.path, e.link),
+        }
+        header.mode = e.mode
+        header.mtime = e.mtime_ns / 1_000_000_000
+        header.mtime_nsec = (e.mtime_ns % 1_000_000_000).to_u32()
+        if e.kind is .File {
+            let path = std.path.join(root, e.path)
+            let fd = std.sys.Fs.open_os(std.path.OsPath.from_str(path), .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            w.begin_entry(header, mut tar_out)?
+            let done: u64 = 0
+            while done < e.size {
+                let want = std.num.min(e.size - done, STREAM_CHUNK)
+                let chunk = std.sys.Fs.read_exact_at(fd, done, want)?
+                done += chunk.len()
+                w.write_data(chunk, mut tar_out)?
+            }
+            w.end_entry(mut tar_out)?
+        } else {
+            w.write_entry(header, b"", mut tar_out)?
+        }
+        if tar_out.len() >= frame_target {
+            emit_frame(mut uploader, tar_out)?
+            tar_out.clear()
+        }
+    }
+    w.finish(mut tar_out)?
+    if !tar_out.is_empty() {
+        emit_frame(mut uploader, tar_out)?
+    }
+    ChunkUploader.finish(mut uploader)?
+    ChunkUploader.sent(uploader)
+}
+
+/// Decode one framed zstd frame and extract its entries under `root`.
+priv fn extract_frame(frame: Vec<u8>, root: str) needs { std.sys.Fs } {
+    let decoded: Vec<u8> = []
+    let dec = std.compress.zstd.Decoder.with_options(std.compress.zstd.DecodeOptions {
+        max_out: 10 * 1024 * 1024 * 1024,
+    })
+    dec.push(frame, mut decoded) catch {
+        _ => return,
+    }
+    let _ = dec.finish(mut decoded) catch {
+        _ => return,
+    }
+    let x = TarExtractor.new(root)
+    TarExtractor.push(mut x, decoded) catch {
+        _ => return,
+    }
+    TarExtractor.finish(mut x) catch {
+        _ => (),
+    }
+}
+
+/// Worker: extracts frames until the channel closes; returns the count.
+priv fn consume_frames(ch: std.sync.Channel<Vec<u8>>, root: str) -> u64 needs { std.sys.Fs } {
+    let count: u64 = 0
+    loop {
+        let frame = ch.recv() catch {
+            _ => break,
+        }
+        extract_frame(frame, root)
+        count += 1
+    }
+    count
+}
+
+/// Restore a framed archive with `workers` parallel decoders/extractors.
+/// Frames are cut at entry boundaries, so each worker writes whole entries;
+/// metadata for links and dirs is therefore not restored here.
+pub fn restore_framed_v1(
+    location: str,
+    root: str,
+    workers: u64,
+) -> u64 needs { http.Call, std.sys.Fs, std.tasks.Tasks } fails { CacheError } {
+    let ch = std.sync.Channel.new<Vec<u8>>(std.num.max(1, workers * 2))
+    let stream_failed = false
+    let count: u64 = 0
+    count = scope {
+        let tasks: Vec<std.tasks.Task<u64, std.tasks.NoError>> = []
+        for _ in 0..workers {
+            tasks.push(fork { consume_frames(ch, root) })
+        }
+        try {
+            let opened = http.Call.open(
+                http.ClientRequest.get(location).with_max_response_bytes(10 * 1024 * 1024 * 1024),
+            )?
+            let (status, _headers, body) = http.OpenedResponse.into_parts(move opened)
+            defer http.Call.close_body_quiet(move body)
+            if status != 200 {
+                fail CacheError { message: "download failed with $status" }
+            }
+            let buffer = std.bytes.Bytes.new()
+            let done = false
+            while !done {
+                let chunk = http.Call.read_body(mut body, STREAM_CHUNK)?
+                let http.ClientBodyChunk { data, done: at_end } = move chunk
+                buffer.push_bytes(data)
+                let parsing = true
+                while parsing {
+                    let view = buffer.view_of()
+                    if view.len() < FRAME_HEADER {
+                        break
+                    }
+                    let head = std.bytes.load_u64_le(view, 0)
+                    let len = std.bytes.load_u64_le(view, 8)
+                    if (head & 0xffff_ffff) != FRAME_MAGIC.to_u64() || (head >> 32) != 8 {
+                        fail CacheError { message: "bad frame header" }
+                    }
+                    if view.len() < FRAME_HEADER + len {
+                        break
+                    }
+                    let frame = buffer.view_range(FRAME_HEADER, FRAME_HEADER + len).to_vec()
+                    let _ = std.sync.Channel.send(ch, move frame)
+                    buffer.consume(FRAME_HEADER + len)
+                }
+                done = at_end
+            }
+        } catch {
+            _ => stream_failed = true,
+        }
+        std.sync.Channel.close(ch)
+        let total: u64 = 0
+        for t in move tasks {
+            total += std.tasks.Task.join_ok(move t)
+        }
+        total
+    }
+    std.sync.Channel.release(move ch)
+    if stream_failed {
+        fail CacheError { message: "frame stream failed" }
+    }
+    count
+}

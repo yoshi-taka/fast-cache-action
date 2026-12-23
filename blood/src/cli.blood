@@ -228,7 +228,7 @@ fn restore_cache(env: std.sys.EnvMap, lookup_only: bool) -> RestoreOutcome needs
 }
 
 /// Save through the v1 protocol: reserve, stream tar+zstd chunks, commit.
-fn save_cache_v1(env: std.sys.EnvMap, key: str) needs { http.Call, http.Client, std.sys.Fs, std.tasks.Tasks } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.sys.IoError, tar.Error, std.compress.zstd.EncodeError, CacheError, PatternError, CacheConfigError } {
+fn save_cache_v1(env: std.sys.EnvMap, key: str) needs { http.Call, http.Client, std.sys.Fs, std.tasks.Tasks } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.sys.IoError, CacheError, PatternError, CacheConfigError } {
     let base = service_base(env, .V1)
     let token = get_runtime_token(env.get("ACTIONS_RUNTIME_TOKEN"))?
     let version = cache_version(env)

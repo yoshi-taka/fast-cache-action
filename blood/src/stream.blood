@@ -262,7 +262,7 @@ pub fn save_stream_overlapped_v1(
     limit: u64,
     token: str,
     workers: u64,
-) -> u64 needs { std.sys.Fs, http.Client, std.tasks.Tasks } fails { std.sys.IoError, tar.Error, std.compress.zstd.EncodeError, CacheError } {
+) -> u64 needs { std.sys.Fs, http.Client, std.tasks.Tasks } fails { CacheError } {
     let ch = std.sync.Channel.new<UploadPart>(std.num.max(1, workers * 2))
     let uploaded: u64 = 0
     let failures: u64 = 0

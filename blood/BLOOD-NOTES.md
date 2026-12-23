@@ -140,6 +140,15 @@ compiler's own wording where quoted.
   pass it to forks by read borrow, join every task inside a `scope`, then
   `Channel.release(move ch)` after the scope - releasing while a fork's
   borrow is live is `live_view`.
+- **Framed parallel restore** (`src/framed.blood`): the tar stream is cut at
+  entry boundaries into independent zstd frames, each preceded by a zstd
+  skippable frame carrying its compressed length (standard decoders skip it).
+  `restore_framed_v1` parses frames from the body stream and extracts them in
+  `workers` forked tasks. It is correct but in-process workers show no
+  speedup (64 MiB: 345 ms with one worker, 332 ms with four): `std.sys.Fs`
+  writes serialize within one process. The original's gain comes from child
+  processes, not threads. A frame can only split between entries, so one
+  huge file stays one frame.
 - `blood test --release` runs the tests at -O3, but `dbg` is stripped in
   release builds - use asserts with value diffs or `std.sys.Stdio.eprintln`
   for measurement output.
