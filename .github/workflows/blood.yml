@@ -54,6 +54,7 @@ jobs:
       - name: Test, check and lint
         working-directory: blood
         run: |
+          blood pkg fetch
           blood test
           blood check
           blood lint
@@ -79,7 +80,9 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Build the binary the composite action selects
         working-directory: blood
-        run: blood build -o bin/fast-cache-linux-x86_64
+        run: |
+          blood pkg fetch
+          blood build -o bin/fast-cache-linux-x86_64
       - name: Start the local cache service
         run: |
           cd blood
