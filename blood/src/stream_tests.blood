@@ -71,6 +71,47 @@ test "v2 block ids match the original 16-hex-digit base64 form" {
     assert block_id(16) == "MDAwMDAwMDAwMDAwMDAxMA=="
 }
 
+test "a restore larger than the decoder default is not truncated" {
+    // The zstd decoder defaults to 64 MiB of output and the HTTP client to
+    // 8 MiB per response; a 70 MiB entry must still restore whole.
+    let config = http.ClientReactorConfig.default()
+        .with_allow_http(true)
+        .with_allow_private_ips(true)
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        http.LiteralLookup,
+        http.Client.Reactor(config),
+        http.Call.FromClient,
+    } {
+        let workspace = std.r#test.TempDir.with_prefix("fca-big-")?
+        defer std.r#test.TempDir.close_quiet(move workspace)
+        let root = std.path.join(workspace.path(), "tree")
+        std.sys.Fs.make_dir_all(root)?
+        let big = std.text.repeat("0123456789abcdef", 70 * 1024 * 1024 / 16)
+        std.sys.write_text(std.path.join(root, "big.txt"), big)?
+
+        let entries = walk_meta(root)?
+        let base = "http://127.0.0.1:18731"
+        let cache_id = reserve(base, "big-key", "v1", "test-token")?
+        let sent = save_stream_v1(base, cache_id, root, entries, 1024 * 1024, "test-token")?
+        assert commit(base, cache_id, sent, "test-token")? == 204
+        let hit = lookup(base, "big-key", "v1", "test-token")?
+        let location = match hit {
+            .Some(entry) => entry.location,
+            .None => {
+                assert false
+                ""
+            },
+        }
+        let out = std.path.join(workspace.path(), "out")
+        std.sys.Fs.make_dir_all(out)?
+        restore_stream_meta_v1(location, out)?
+        let restored = std.sys.Fs.read_text(std.path.join(out, "big.txt"))?
+        assert restored.len() == big.len()
+    }
+}
+
 test "streaming save uploads a large file in bounded chunks" {
     let config = http.ClientReactorConfig.default()
         .with_allow_http(true)

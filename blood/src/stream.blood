@@ -242,22 +242,34 @@ priv fn restore_stream_into(
     location: str,
     mut extractor: TarExtractor,
 ) needs { http.Call, std.sys.Fs } fails { http.ClientError, std.compress.zstd.Error, tar.Error, std.sys.IoError, CacheError } {
-    let opened = http.Call.open(http.ClientRequest.get(location))?
+    let opened = http.Call.open(
+        http.ClientRequest.get(location).with_max_response_bytes(10 * 1024 * 1024 * 1024),
+    )?
     let (status, _headers, body) = http.OpenedResponse.into_parts(move opened)
     defer http.Call.close_body_quiet(move body)
     if status != 200 {
         fail CacheError { message: "download failed with $status" }
     }
-    let dec = std.compress.zstd.Decoder.new()
+    // The cache limit is 10 GiB; the decoder's 64 MiB default is far too low.
+    let dec = std.compress.zstd.Decoder.with_options(std.compress.zstd.DecodeOptions {
+        max_out: 10 * 1024 * 1024 * 1024,
+    })
     let out: Vec<u8> = []
     let done = false
     while !done {
         let chunk = http.Call.read_body(mut body, STREAM_CHUNK)?
         let http.ClientBodyChunk { data, done: at_end } = move chunk
-        if !data.is_empty() {
-            let _ = dec.push_bounded(data, STREAM_CHUNK, mut out)?
+        let offset: u64 = 0
+        while offset < data.len() {
+            // push_bounded may leave input unconsumed; keep the rest for the
+            // next call instead of dropping it.
+            let (consumed, produced) = dec.push_bounded(data[offset..], STREAM_CHUNK, mut out)?
+            offset += consumed
             TarExtractor.push(mut extractor, out)?
             out.clear()
+            if consumed == 0 && produced == 0 {
+                break
+            }
         }
         done = at_end
     }
