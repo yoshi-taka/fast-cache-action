@@ -119,9 +119,11 @@ compiler's own wording where quoted.
   value, or swallow with a named catch). Workers reach only `shareable`
   services: `std.sys.Fs` is shareable, `std.os.Libc` is not.
 - **`std.sys.Fs.write` has a big per-call cost on the real filesystem.**
-  Extracting 4096 files (200 MiB) took 48 s with `Fs.write`, and 1.4 s with
-  `open_mode_os` + `write_all` + `close`. Batch writes into one fd when you
-  write many files.
+  Writing 100 4 KiB files took 1122 ms with `Fs.write`, but 31 ms with
+  `open_mode_os` + `write_all` + `close` and 31 ms with `write_atomic`.
+  Prefer `write_atomic` for whole-file writes and a held fd for streaming or
+  batched writes. Extracting 4096 files (200 MiB) dropped from 48 s to 1.4 s
+  by switching.
 - Restore breakdown on a 200 MiB entry (release, local mock): download
   ~180 ms, zstd decode ~170 ms, tar parse ~20 ms, extraction ~430 ms
   sequential / ~340 ms with parallel batch writes.
