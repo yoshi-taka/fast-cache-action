@@ -30,22 +30,29 @@ run; storage and cache service performance vary between runners.
 Re-measured in December 2026 by forking each target repository and running the
 measurement workflow on `ubuntu-latest`: the Go/npm/pnpm/Cargo caches are
 populated once, then `actions/cache@v4` and `fast-cache-action@main` save and
-restore the same paths in one job. Each repository was measured twice with the
-order swapped (`actions/cache` first, then fast-cache first); the table shows
-the average of the two runs in seconds as `actions/cache` →
-`fast-cache-action`. The cache directories are deleted and the page cache is
-dropped before every restore, so a restore never extracts over existing files
-or reads warm pages. Runner and cache-service variance is still large
-(Grafana upstream save was 64 and 69 s, fast save 77 and 109 s), so treat
-small differences as noise. Cache sizes are the compressed archive size
-reported by the action and differ from the older full-build measurements.
+restore the same paths in one job. Six to seven runs per action alternated the
+order (`actions/cache` first, then fast-cache first). The cache directories
+are deleted and the page cache is dropped before every restore, so a restore
+never extracts over existing files or reads warm pages. Times are means in
+seconds as `actions/cache` → `fast-cache-action`.
 
 | Repository                | Cache                                                | Restore (s) |    Save (s) |
 | ------------------------- | ---------------------------------------------------- | ----------: | ----------: |
-| `apache/superset`         | `~/.npm` + `superset-frontend/node_modules` (692 MB) | 10.5 → 11.0 |  9.0 → 11.0 |
-| `vercel/next.js`          | pnpm store (466 MB)                                  |   9.0 → 7.0 | 11.5 → 10.5 |
-| `rust-lang/rust-analyzer` | Cargo registry + `target` (390 MB)                   |   8.0 → 6.0 |   6.5 → 9.0 |
-| `grafana/grafana`         | Go module cache + build cache (3346 MB)              | 84.5 → 63.5 | 66.5 → 93.0 |
+| `apache/superset`         | `~/.npm` + `superset-frontend/node_modules` (692 MB) | 11.2 → 10.8 |  9.0 → 11.3 |
+| `vercel/next.js`          | pnpm store (466 MB)                                  |   8.0 → 6.5 |  9.2 → 10.2 |
+| `rust-lang/rust-analyzer` | Cargo registry + `target` (390 MB)                   |   7.7 → 8.2 |   6.3 → 8.5 |
+| `grafana/grafana`         | Go module cache + build cache (3346 MB)              | 78.6 → 56.7 | 93.7 → 91.7 |
+
+Restore wins most clearly on the large caches (Grafana −28%, Next.js −19%)
+and is within noise on Superset and rust-analyzer. Medians are similar:
+Superset restore 11.0 → 12.0, Next.js 8.0 → 6.0, rust-analyzer 8.0 → 7.0,
+Grafana 75.0 → 52.0. Save is slower for fast-cache in three repositories by
+mean (Superset +26%, rust-analyzer +35%, Next.js +11%), but a Grafana save
+profile shows 99.7% of its time in upload to the cache service, and per-run
+save times ranged from 54 to 232 s for `actions/cache` and 66 to 124 s for
+fast-cache. Treat the save column as inconclusive rather than a regression.
+Cache sizes are the compressed archive size reported by the action and differ
+from the older full-build measurements.
 
 ### Save memory with smaller zstd jobs
 
