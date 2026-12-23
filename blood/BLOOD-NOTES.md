@@ -218,10 +218,12 @@ What this port ran into, and what was filed on `anomalyco/blood`:
 - **Filed**: #2218 - `catch` cannot match an enum error type as a whole
   (`Parse { .. }` is `unsupported_pattern` for enums, unlike struct errors),
   so callers must enumerate every variant or fall back to `_`.
-- **Drafted, not filed**: the 8 MiB `max_response_bytes` and 64 MiB zstd
-  `max_out` defaults fail without pointing at the option; `push_bounded` may
-  leave input unconsumed and the skill's example discards it; `std.hash` has
-  no SHA-256; `unwired_export` fires on every public fn of a library.
+- **Filed**: #2221 - large downloads/decodes fail on hidden defaults
+  (`http max_response_bytes` 8 MiB, zstd `max_out` 64 MiB) with a generic
+  error that does not name the limit or the option.
+- **Drafted, not filed**: `push_bounded` may leave input unconsumed and the
+  skill's example discards it; `std.hash` has no SHA-256; `unwired_export`
+  fires on every public fn of a library.
 
 ## Verification workflow
 
