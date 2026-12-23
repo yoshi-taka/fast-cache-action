@@ -1,0 +1,5 @@
+name: Filesystem A/B cache benchmark
+description: Time the save/restore entry points on two filesystems through the runner's real cache service
+runs:
+  using: node24
+  main: fs-race.cjs

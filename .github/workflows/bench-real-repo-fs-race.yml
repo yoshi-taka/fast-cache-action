@@ -1,0 +1,106 @@
+name: Benchmark (tmpdskfs, real repository, cache service)
+
+on:
+  push:
+    branches: [experiment/tmpdskfs-bench]
+    paths: [.github/workflows/bench-real-repo-fs-race.yml]
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  race:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: superset
+          - name: nextjs
+          - name: rust-analyzer
+          - name: grafana
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    concurrency:
+      group: ${{ github.workflow }}-${{ matrix.name }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd time
+      - run: bun install --frozen-lockfile
+      - run: bun run build:native
+      - name: Prepare mount point
+        run: mkdir -p "$RUNNER_TEMP/ws"
+      - name: Mount tmpdskfs
+        id: ws
+        uses: yoshi-taka/tmpdskfs@main
+        with:
+          mount-point: ${{ runner.temp }}/ws
+          fallback: "false"
+      - name: Populate the real cache tree
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          SRC="$RUNNER_TEMP/src"
+          case "$NAME" in
+          superset)
+            git clone --depth 1 https://github.com/apache/superset.git "$SRC"
+            (cd "$SRC/superset-frontend" && npm ci --no-audit --no-fund)
+            TREE="$SRC/superset-frontend/node_modules"
+            ;;
+          nextjs)
+            git clone --depth 1 https://github.com/vercel/next.js.git "$SRC"
+            corepack enable
+            (cd "$SRC" && pnpm install --frozen-lockfile --ignore-scripts)
+            TREE="$(cd "$SRC" && pnpm store path)"
+            ;;
+          rust-analyzer)
+            git clone --depth 1 https://github.com/rust-lang/rust-analyzer.git "$SRC"
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            . "$HOME/.cargo/env"
+            (cd "$SRC" && cargo fetch --locked)
+            TREE="$HOME/.cargo/registry"
+            ;;
+          grafana)
+            git clone --depth 1 https://github.com/grafana/grafana.git "$SRC"
+            (cd "$SRC" && go mod download)
+            TREE="$(go env GOMODCACHE)"
+            ;;
+          esac
+          mv "$TREE" "$RUNNER_TEMP/cache-tree"
+          du -sh "$RUNNER_TEMP/cache-tree"
+      - name: Copy the tree to tmpdskfs
+        run: |
+          mkdir -p "$RUNNER_TEMP/ws/tree"
+          cp -a "$RUNNER_TEMP/cache-tree" "$RUNNER_TEMP/ws/tree/cache-tree"
+          du -sh "$RUNNER_TEMP/ws/tree/cache-tree"
+      - name: FS race (real cache service)
+        uses: ./bench/fs-race
+        env:
+          KEY_PREFIX: fs-race-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.name }}
+          TREE_EXT4: ${{ runner.temp }}/cache-tree
+          TREE_TMP: ${{ runner.temp }}/ws/tree/cache-tree
+          ROUNDS: "2"
+          ROWS_FILE: ${{ runner.temp }}/rows-${{ matrix.name }}.json
+          GH_TOKEN: ${{ github.token }}
+      - name: Upload rows
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fs-race-${{ matrix.name }}
+          path: ${{ runner.temp }}/rows-${{ matrix.name }}.json
+          if-no-files-found: ignore
+      - name: Unmount tmpdskfs
+        if: always() && steps.ws.outcome == 'success'
+        run: |
+          sudo umount "$RUNNER_TEMP/ws" || true
