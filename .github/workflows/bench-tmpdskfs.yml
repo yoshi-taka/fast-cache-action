@@ -11,6 +11,9 @@ on:
         description: Number of measured runs
         required: false
         default: "2"
+  push:
+    branches: [experiment/tmpdskfs-bench]
+    paths: [.github/workflows/bench-tmpdskfs.yml]
 
 permissions:
   contents: read
