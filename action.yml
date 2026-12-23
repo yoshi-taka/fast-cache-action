@@ -33,6 +33,10 @@ inputs:
     deprecationMessage: |
       save-always does not behave as intended and will be removed in a future release.
       Use a separate restore step followed by a save step instead.
+  tmpdskfs:
+    description: "When true, mount the first missing or empty directory in `path` on a tmpdskfs workspace (Linux runners, experimental)"
+    default: "false"
+    required: false
 outputs:
   cache-hit:
     description: "Boolean string that reports whether the primary key matched exactly"

@@ -6,6 +6,7 @@ import {
   NullStateProvider,
   StateProvider,
 } from "./runtime/lifecycle";
+import { mountTmpdskfs, releaseTmpdskfs } from "./runtime/tmpdskfs";
 
 export type RunMode = "restore" | "save" | "restore-only" | "save-only";
 
@@ -19,13 +20,13 @@ export async function runMain(mode: RunMode): Promise<number> {
   try {
     switch (mode) {
       case "restore":
-        await restoreImpl(new StateProvider(), false);
+        await restoreImpl(new StateProvider(), false, { mountTmpdskfs });
         break;
       case "restore-only":
         await restoreImpl(new NullStateProvider(), false);
         break;
       case "save":
-        await saveImpl(new StateProvider());
+        await saveImpl(new StateProvider(), { releaseTmpdskfs });
         break;
       case "save-only":
         await saveImpl(new NullStateProvider());

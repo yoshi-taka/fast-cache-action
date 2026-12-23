@@ -15,8 +15,7 @@ const labels = (process.env.LABELS ?? "ext4,tmpdskfs")
   .split(",")
   .map((label) => label.trim())
   .filter(Boolean);
-const NOOP_PARAM =
-  "/sys/module/tmpdskfs/parameters/tmpdskfs_fsync_noop";
+const NOOP_PARAM = "/sys/module/tmpdskfs/parameters/tmpdskfs_fsync_noop";
 function treeFor(label) {
   if (label === "ext4") return process.env.TREE_EXT4;
   if (label === "tmpdskfs" || label === "tmpdskfs-noop") {
@@ -40,10 +39,11 @@ function dropCaches() {
 }
 
 function entries(dir) {
-  const out = execFileSync("bash", [
-    "-c",
-    `find '${dir}' -mindepth 1 | wc -l`,
-  ], { encoding: "utf8" });
+  const out = execFileSync(
+    "bash",
+    ["-c", `find '${dir}' -mindepth 1 | wc -l`],
+    { encoding: "utf8" },
+  );
   return Number(out.trim());
 }
 
@@ -105,7 +105,8 @@ console.log("reference entries", reference);
 
 for (let round = 1; round <= rounds; round++) {
   const order = [...labels];
-  for (let i = 0; i < (round - 1) % labels.length; i++) order.push(order.shift());
+  for (let i = 0; i < (round - 1) % labels.length; i++)
+    order.push(order.shift());
   for (const label of order) {
     const tree = treeFor(label);
     const noop = label === "tmpdskfs-noop";

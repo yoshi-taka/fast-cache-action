@@ -55,11 +55,13 @@ type SaveCacheFn = (
 interface RestoreDependencies {
   isCacheFeatureAvailable?: () => boolean | Promise<boolean>;
   restoreCache?: RestoreCacheFn;
+  mountTmpdskfs?: (paths: string[]) => string | undefined;
 }
 
 interface SaveDependencies {
   isCacheFeatureAvailable?: () => boolean | Promise<boolean>;
   saveCache?: SaveCacheFn;
+  releaseTmpdskfs?: () => void;
 }
 
 /** Minimal state surface used by the lifecycle. */
@@ -201,6 +203,7 @@ async function lookup(
   const lookupOnly = getBooleanInput(InputLookupOnly);
   const failOnCacheMiss = getBooleanInput(InputFailOnCacheMiss);
   const crossOs = getBooleanInput(InputEnableCrossOsArchive);
+  if (!lookupOnly) deps.mountTmpdskfs?.(cachePaths);
   const matchedKey = await restore(
     cachePaths,
     primaryKey,
@@ -246,6 +249,8 @@ export async function saveImpl(
   } catch (error) {
     logSaveFailure(error);
     return -1;
+  } finally {
+    deps.releaseTmpdskfs?.();
   }
 }
 
