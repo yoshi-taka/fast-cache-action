@@ -194,6 +194,30 @@ compiler's own wording where quoted.
   content (10 decodes of 32 MiB: 63 ms vs 68 ms), so the native decoder is
   not where the 2x gap to Bun comes from.
 
+## Upstream issues
+
+What this port ran into, and what was filed on `anomalyco/blood`:
+
+- **Filed**: #2192 - a test propagating an error from a two-error union prints
+  `unknown (tag 1)` instead of the error's name.
+- **Filed**: #2196 - `std.sys.Fs.write` is durable (`fsync`) but undocumented.
+  Measured per 100 4 KiB files: `write` 1045 ms, `write_durable(.Stable)`
+  1066 ms, `write_durable(.Ordered)` 653 ms, `write_atomic` 49 ms,
+  `open` + `write_all` + `close` 35 ms. The name that sounds safest
+  (`write_atomic`) is the fast one, and `write` is the durable one - atomic
+  and durable are different things.
+- **Already upstream** (not filed again): #1171 (`match try f() { .. }` is a
+  syntax error) and #1744 (`blood test --release` strips `dbg` without the
+  warning).
+- **Drafted, not filed**: `ensures` rejects `contains`/`count` with
+  `totality_violation` while `len`/`starts_with` are accepted, although
+  `contains` is a public total fn (no `fails` row); `blood run FILE.blood`
+  does not see the package's dependencies; `catch` cannot name "any variant of
+  enum error E"; the 8 MiB `max_response_bytes` and 64 MiB zstd `max_out`
+  defaults fail without pointing at the option; `push_bounded` may leave input
+  unconsumed and the skill's example discards it; `std.hash` has no SHA-256;
+  `unwired_export` fires on every public fn of a library.
+
 ## Verification workflow
 
 - Inner loop: `blood test`. Finish gate: `blood check` + `blood lint`
