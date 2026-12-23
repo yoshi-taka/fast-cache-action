@@ -36,6 +36,7 @@ import {
   walkError,
   READ_NOFOLLOW,
   fileStream,
+  prefetchStream,
 } from "./shared";
 
 /**
@@ -377,6 +378,71 @@ export async function* createIterativeTarStream(
     return false;
   }
 
+  interface StagedEntry {
+    chunks: Uint8Array[];
+    large?: AsyncIterable<Uint8Array> & { destroy: () => void };
+    pad: number;
+    tail?: Uint8Array;
+  }
+  // One entry drains while the next large file is already being read. Two is
+  // enough to keep a read outstanding while the consumer compresses/uploads.
+  const MaxStaged = 2;
+  const staged: StagedEntry[] = [];
+
+  function stageEntry(tail?: Uint8Array): void {
+    staged.push({
+      chunks: pending.slice(),
+      large: pendingLarge ? prefetchStream(pendingLarge) : undefined,
+      pad: pendingLargePad,
+      tail,
+    });
+    pending.length = 0;
+    pendingLarge = undefined;
+    pendingLargePad = 0;
+  }
+
+  async function* drainStaged(stage: StagedEntry): AsyncGenerator<Uint8Array> {
+    for (const chunk of stage.chunks) {
+      yield chunk;
+    }
+    if (stage.large) {
+      for await (const chunk of stage.large) {
+        signal?.throwIfAborted();
+        yield chunk;
+      }
+    }
+    if (stage.pad) {
+      yield Buffer.alloc(stage.pad);
+    }
+    if (stage.tail) {
+      yield stage.tail;
+    }
+  }
+
+  async function* drainQueue(): AsyncGenerator<Uint8Array> {
+    let completed = false;
+    try {
+      while (staged.length >= MaxStaged) {
+        yield* drainStaged(staged.shift()!);
+      }
+      completed = true;
+    } finally {
+      // An aborted consumer returns through this path. Close any prefetch
+      // that was started but never drained.
+      if (!completed) {
+        for (const stage of staged.splice(0)) {
+          stage.large?.destroy();
+        }
+      }
+    }
+  }
+
+  async function* drainAll(): AsyncGenerator<Uint8Array> {
+    while (staged.length > 0) {
+      yield* drainStaged(staged.shift()!);
+    }
+  }
+
   const start = performance.now();
   const native = createNativeWalker(roots);
   metrics.setMeta("nativeWalk", native !== undefined);
@@ -436,6 +502,7 @@ export async function* createIterativeTarStream(
               throw new Error("Truncated native encode segment");
             }
             if (tag === 0) {
+              yield* drainAll();
               if (length) {
                 yield buffer.subarray(body, body + length);
               }
@@ -447,23 +514,8 @@ export async function* createIterativeTarStream(
                 const reason = entry.reason;
                 const started = timing ? performance.now() : 0;
                 processEntry(entry.path, entry);
-                for (const chunk of pending) {
-                  yield chunk;
-                }
-                if (pendingLarge) {
-                  for await (const chunk of pendingLarge) {
-                    yield chunk;
-                  }
-                  if (pendingLargePad) {
-                    yield Buffer.alloc(pendingLargePad);
-                  }
-                }
-                // Fallback entries encode through the shared
-                // slab, which must reach the stream before the
-                // next native segment.
-                if (used) {
-                  yield flush();
-                }
+                stageEntry(used ? flush() : undefined);
+                yield* drainQueue();
                 fallbackCount[reason] = (fallbackCount[reason] ?? 0) + 1;
                 fallbackBytes[reason] =
                   (fallbackBytes[reason] ?? 0) + entry.size;
@@ -596,15 +648,8 @@ export async function* createIterativeTarStream(
         ino: stat.ino,
         dev: stat.dev,
       });
-      for (const chunk of pending) {
-        yield chunk;
-      }
-      if (pendingLarge) {
-        yield* pendingLarge;
-        if (pendingLargePad) {
-          yield Buffer.alloc(pendingLargePad);
-        }
-      }
+      stageEntry();
+      yield* drainQueue();
       if (!descend) {
         continue;
       }
@@ -628,6 +673,7 @@ export async function* createIterativeTarStream(
       }
     }
   }
+  yield* drainAll();
   if (timing) {
     metrics.setMeta("nativeWalkFfiMs", ffiMs);
     metrics.setMeta("nativeWalkDecodeMs", decodeMs);

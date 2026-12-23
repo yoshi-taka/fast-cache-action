@@ -247,6 +247,84 @@ export function fileStream(
 }
 
 /**
+ * Read ahead from one file stream into a bounded queue. Node's read stream
+ * only issues the next read when the consumer asks for it, so while the
+ * compressor or uploader is busy the disk can sit idle; keeping a bounded
+ * queue filled leaves one read in flight.
+ */
+export function prefetchStream(
+  source: AsyncIterable<Uint8Array>,
+  limit = 2 * 1024 * 1024,
+): AsyncIterable<Uint8Array> & { destroy: () => void } {
+  const iterator = source[Symbol.asyncIterator]();
+  const queue: Uint8Array[] = [];
+  let queued = 0;
+  let done = false;
+  let failure: Error | undefined;
+  let wake: (() => void) | undefined;
+  let filling = false;
+
+  const notify = (): void => {
+    const resolve = wake;
+    wake = undefined;
+    resolve?.();
+  };
+  const fill = (): void => {
+    if (filling || done || failure) return;
+    filling = true;
+    void (async () => {
+      try {
+        while (queued < limit) {
+          const next = await iterator.next();
+          if (next.done) {
+            done = true;
+            break;
+          }
+          queue.push(next.value);
+          queued += next.value.byteLength;
+          notify();
+        }
+      } catch (error) {
+        failure = error as Error;
+      } finally {
+        filling = false;
+        notify();
+      }
+    })();
+  };
+  fill();
+
+  return {
+    async *[Symbol.asyncIterator]() {
+      try {
+        for (;;) {
+          const chunk = queue.shift();
+          if (chunk) {
+            queued -= chunk.byteLength;
+            fill();
+            yield chunk;
+            continue;
+          }
+          if (failure) throw failure;
+          if (done) return;
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+          });
+        }
+      } finally {
+        done = true;
+        await iterator.return?.();
+      }
+    },
+    destroy: () => {
+      done = true;
+      queue.length = 0;
+      void iterator.return?.();
+    },
+  };
+}
+
+/**
  * Coalesce small headers and file payloads into larger stream chunks. This
  * matters for node_modules-sized trees: one compressor write per 512-byte
  * header otherwise dominates.

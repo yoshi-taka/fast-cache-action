@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { link, mkdir, readFile, stat } from "node:fs/promises";
+import { link, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -431,5 +431,37 @@ test("the first frame can be sized below the average share", async () => {
     expect(plan!.groups[1]).toHaveLength(3);
   } finally {
     restore();
+  }
+});
+
+test("streams several large files through the staged read-ahead", async () => {
+  const workspace = await tempDir();
+  dirs.push(workspace);
+  const tree = path.join(workspace, "tree");
+  await mkdir(tree);
+  const expected: Buffer[] = [];
+  for (let i = 0; i < 5; i++) {
+    // Above the 256 KiB slab so every file takes the large stream path.
+    const data = Buffer.alloc(2 * 1024 * 1024 + i * 1024, i + 1);
+    expected.push(data);
+    await writeFile(path.join(tree, `large-${i}.bin`), data);
+  }
+  const chunks: Buffer[] = [];
+  for await (const chunk of createIterativeTarStream({
+    workspace,
+    roots: [tree],
+  })) {
+    chunks.push(Buffer.from(chunk));
+  }
+  const destination = path.join(workspace, "out");
+  await mkdir(destination);
+  const extractor = new TarExtractor({ destination });
+  await extractor.write(Buffer.concat(chunks));
+  await extractor.finish();
+  for (let i = 0; i < expected.length; i++) {
+    const restored = await readFile(
+      path.join(destination, "tree", `large-${i}.bin`),
+    );
+    expect(restored.equals(expected[i])).toBe(true);
   }
 });
