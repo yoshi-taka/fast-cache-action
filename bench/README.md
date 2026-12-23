@@ -27,21 +27,23 @@ run; storage and cache service performance vary between runners.
 
 ### Real repository benchmarks
 
-Re-measured in December 2026 by forking each target repository and running one
+Re-measured in December 2026 by forking each target repository and running the
 measurement workflow on `ubuntu-latest`: the Go/npm/pnpm/Cargo caches are
 populated once, then `actions/cache@v4` and `fast-cache-action@main` save and
-restore the same paths in one job. Times are single step durations in seconds,
-shown as `actions/cache` → `fast-cache-action`. The upstream action always runs
-first, so the second measurement gets a warmer page cache; treat the fast-cache
-restore gains as an upper bound. Cache sizes are the compressed archive size
-reported by the action and differ from the older full-build measurements.
+restore the same paths in one job. Each repository was measured twice with the
+order swapped (`actions/cache` first, then fast-cache first); the table shows
+the average of the two runs in seconds as `actions/cache` →
+`fast-cache-action`. Runner and cache-service variance is large (Grafana
+upstream save was 47 and 95 s), so treat single-digit differences as noise.
+Cache sizes are the compressed archive size reported by the action and differ
+from the older full-build measurements.
 
-| Repository                | Cache                                                | Restore (s) | Save (s) |
-| ------------------------- | ---------------------------------------------------- | ----------: | -------: |
-| `apache/superset`         | `~/.npm` + `superset-frontend/node_modules` (692 MB) |     14 → 14 |  13 → 13 |
-| `vercel/next.js`          | pnpm store (466 MB)                                  |      10 → 7 |  11 → 10 |
-| `rust-lang/rust-analyzer` | Cargo registry + `target` (390 MB)                   |      11 → 4 |    6 → 6 |
-| `grafana/grafana`         | Go module cache + build cache (3346 MB)              |     48 → 37 |  95 → 96 |
+| Repository                | Cache                                                | Restore (s) |     Save (s) |
+| ------------------------- | ---------------------------------------------------- | ----------: | -----------: |
+| `apache/superset`         | `~/.npm` + `superset-frontend/node_modules` (692 MB) | 26.0 → 14.5 |  11.0 → 13.5 |
+| `vercel/next.js`          | pnpm store (466 MB)                                  |  10.5 → 7.5 |   9.5 → 11.0 |
+| `rust-lang/rust-analyzer` | Cargo registry + `target` (390 MB)                   |  10.5 → 5.5 |    6.0 → 7.0 |
+| `grafana/grafana`         | Go module cache + build cache (3346 MB)              | 54.5 → 37.0 | 71.0 → 100.5 |
 
 ### Save memory with smaller zstd jobs
 
