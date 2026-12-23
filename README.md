@@ -4,11 +4,16 @@ A streaming replacement for [`actions/cache`](https://github.com/actions/cache)
 with the same `with:` options and outputs as `actions/cache@v6.1.0`, including
 the `/restore` and `/save` sub-actions. To switch, change the `uses:` reference
 and keep your existing options and keys. Cache entries are shared when the
-key and cache version match.
+key and cache version match. [Real-service tests](.github/workflows/e2e-cache.yml)
+verify that caches saved by either action can be restored by the other on
+Linux, macOS, and Windows (same OS).
 
 ## Quick start
 
-Cache dependencies and reuse them in later steps:
+After checking out your repository, cache npm downloads with the main
+action. `setup-bun` is optional for the cache action: it enables the faster
+Bun path. Skip it if Bun is already installed or if you want to use Node 24
+alone.
 
 ```yaml
 - uses: oven-sh/setup-bun@v2
@@ -21,33 +26,38 @@ Cache dependencies and reuse them in later steps:
       ${{ runner.os }}-npm-
 ```
 
-To restore and save at explicit points, use the `restore` and `save`
-sub-actions:
+To control when the cache is restored and saved, use the `restore` and
+`save` sub-actions. This example caches Bun's package downloads; it uses
+`setup-bun` to run `bun install` as well as to speed up the cache steps.
 
 ```yaml
 - uses: oven-sh/setup-bun@v2
 
+# setup-bun caches only the Bun executable. Cache downloaded packages separately.
 - uses: yoshi-taka/fast-cache-action/restore@v0.3.1
   id: cache
   with:
-    path: path/to/dependencies
-    key: ${{ runner.os }}-deps-${{ hashFiles('**/bun.lock') }}
+    path: ~/.bun/install/cache
+    key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}
 
-# ... install or build ...
+- run: bun install --frozen-lockfile
 
 - uses: yoshi-taka/fast-cache-action/save@v0.3.1
   if: steps.cache.outputs.cache-hit != 'true'
   with:
-    path: path/to/dependencies
+    path: ~/.bun/install/cache
     key: ${{ steps.cache.outputs.cache-primary-key }}
 ```
+
+When migrating, keep the corresponding entry point (main, `/restore`, or
+`/save`) and its existing inputs. To pin the version in your workflow, use
+[a workflow lockfile or a full commit SHA](#security-and-limitations).
 
 ### Runner requirements
 
 Linux, macOS and Windows are supported. Self-hosted runners need Actions
-Runner `2.327.1` or newer for the `node24` action runtime. The examples install
-Bun for the faster path. Skip `setup-bun` if `bun` is already on `PATH`. If
-you run without Bun, the cache still works using the runner's Node 24.
+Runner `2.327.1` or newer for the `node24` action runtime. The action uses
+Bun when it is on `PATH` and falls back to the runner's Node 24 otherwise.
 [Standalone binaries](docs/architecture.md#distribution) are available
 separately as release assets.
 
@@ -57,7 +67,9 @@ separately as release assets.
 **25–34% shorter cache restore times** than `actions/cache` on Apache
 Superset, rust-analyzer, and Grafana. Grafana's average restore fell from
 84.0 to 58.5 seconds, and rust-analyzer's from 28.9 to 18.9 seconds. Next.js
-restore times were similar in the same comparison.
+restore times were similar. These are averages over 2–6 measurements per
+action per repository; the action revisions and runner type were not
+recorded in the summary.
 
 - **Save:** packs, compresses and uploads data as it becomes available,
   overlapping work instead of waiting for a complete local archive.
@@ -68,7 +80,9 @@ restore times were similar in the same comparison.
 In the [v0.3.0 release evaluation](bench/history/v0.3.0-release-eval.md),
 the Bun path cut median save time by **41.5%** and restore time by **30.8%**
 compared with `actions/cache` across 36 conditions on Linux x64/arm64, macOS
-and Windows. Results vary with the workload, runner and cache service.
+and Windows. This matrix measures **v0.3.0**; the examples use **v0.3.1**,
+which fixed deferred hardlink ordering. Results vary with the workload,
+runner and cache service.
 
 A [separate restore benchmark](bench/history/v0.3-restore-coldstart.md) found
 that large-cache extraction took 1.5–4× as long on the Node fallback as on Bun.
@@ -80,11 +94,11 @@ that large-cache extraction took 1.5–4× as long on the Node fallback as on Bu
 | `path`                 | yes      |         | Files, directories or wildcard patterns to cache and restore.                                                                                                                       |
 | `key`                  | yes      |         | Explicit key for the cache entry.                                                                                                                                                   |
 | `restore-keys`         | no       |         | Ordered multiline prefix keys to try when `key` has no exact hit.                                                                                                                   |
-| `upload-chunk-size`    | no       |         | On GitHub.com, accepted only for compatibility and has no effect. Both this action and `actions/cache` choose their own upload block sizes.                                         |
+| `upload-chunk-size`    | no       |         | On GitHub.com, accepted only for compatibility; ignored by both actions. |
 | `enableCrossOsArchive` | no       | `false` | Allow an archive saved on one operating system to be restored on another.                                                                                                           |
 | `fail-on-cache-miss`   | no       | `false` | Fail the workflow when no entry is found.                                                                                                                                           |
 | `lookup-only`          | no       | `false` | Check for an entry without downloading it. Does not change save behavior.                                                                                                           |
-| `save-always`          | no       | `false` | Deprecated in both this action and `actions/cache`. Setting it does not make either action save after a failed job. Use `/save` with an explicit `if:` to control when saving runs. |
+| `save-always`          | no       | `false` | Deprecated and ignored by both actions. |
 
 The [`restore` sub-action](restore/action.yml) accepts `path`, `key`,
 `restore-keys`, `enableCrossOsArchive`, `fail-on-cache-miss` and
@@ -95,27 +109,32 @@ The [`restore` sub-action](restore/action.yml) accepts `path`, `key`,
 
 | Output              | Action         | Description                                                                           |
 | ------------------- | -------------- | ------------------------------------------------------------------------------------- |
-| `cache-hit`         | cache, restore | `true` for an exact `key` match, `false` for a `restore-keys` match, empty on a miss. |
-| `cache-primary-key` | restore        | Resolved key used for the lookup.                                                     |
-| `cache-matched-key` | restore        | Key of the restored entry, which may be a prefix match.                               |
+| `cache-hit`         | Main, `/restore` | `true` for an exact `key` match, `false` for a `restore-keys` match, empty on a miss. |
+| `cache-primary-key` | `/restore` only  | Primary key used for the lookup. |
+| `cache-matched-key` | `/restore` only  | Key matched by the lookup, which may be a prefix match. |
+
+The main action exposes only `cache-hit`. The `/save` sub-action has no
+outputs.
 
 ## Behavior
 
 - The main action restores in its main step and saves in a post step guarded
   by `success()`. A save is skipped when the primary key was an exact hit.
-- Runs without a branch or tag ref are skipped with a warning.
+- `save-always` does not change the automatic save condition. Use `/save`
+  with an explicit `if:` to control when a save runs.
+- If `GITHUB_REF` is unset or empty, both restore and save skip with a
+  warning. This applies to the main action and both sub-actions. A
+  `pull_request` merge ref counts as a ref.
 - Restoring with a read-only cache token is allowed. Saving with one logs a
   warning and completes successfully instead of failing the job.
 - Save failures (reservation, finalize, upload) are reported but do not fail
   the job.
-- `lookup-only: true` still sets `cache-hit` and the restore outputs.
+- `lookup-only: true` skips the download and reports the same lookup outputs.
 
 ## Compatibility
 
 Existing `actions/cache` entries are reusable when the key and cache version
-match. Use `enableCrossOsArchive: true` for cross-OS archives. Real-service
-tests verify same-OS exchanges with `actions/cache` in both directions on
-Linux, macOS and Windows.
+match. Use `enableCrossOsArchive: true` for cross-OS archives.
 
 ## Security and limitations
 
@@ -125,7 +144,8 @@ Linux, macOS and Windows.
   restore. See [restore safeguards](docs/architecture.md#security).
 - Sparse tar entries are rejected.
 - [Workflow dependency lockfiles](https://docs.github.com/actions/concepts/security/workflow-dependency-lockfiles)
-  can pin the tagged examples above in the repository that runs the workflow.
+  can pin the tagged examples in the repository that runs the workflow.
+  Without a lockfile, use a full commit SHA in `uses:` to pin the action.
 
 ## Documentation and benchmarks
 
