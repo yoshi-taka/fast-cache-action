@@ -1,0 +1,48 @@
+namespace fast_cache_core
+
+@derive(Copy, Eq, Show)
+pub enum RunMode {
+    Restore
+    Save
+    RestoreOnly
+    SaveOnly
+}
+
+pub fn RunMode.as_str(m: RunMode) -> str {
+    match m {
+        .Restore => "restore",
+        .Save => "save",
+        .RestoreOnly => "restore-only",
+        .SaveOnly => "save-only",
+    }
+}
+
+@derive(Eq, Show)
+pub struct UnknownMode {
+    pub value: str
+}
+
+pub fn UnknownMode.message(e: UnknownMode) -> str {
+    "Unknown cache action mode: ${e.value}"
+}
+
+/// argv[2] wins over FAST_CACHE_MODE; the default is restore.
+pub fn mode_from_argv(
+    arg: Option<str>,
+    env: Option<str>,
+) -> RunMode fails { UnknownMode } {
+    let value = arg ?? env ?? "restore"
+    if value == "restore" {
+        return .Restore
+    }
+    if value == "save" {
+        return .Save
+    }
+    if value == "restore-only" {
+        return .RestoreOnly
+    }
+    if value == "save-only" {
+        return .SaveOnly
+    }
+    fail UnknownMode { value: value.clone() }
+}

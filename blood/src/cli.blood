@@ -1,0 +1,369 @@
+namespace fast_cache_core
+
+// The ported action entry point, one process per step:
+//   restore: INPUT_PATH, INPUT_KEY, INPUT_RESTORE-KEYS -> GITHUB_OUTPUT cache-hit,
+//            GITHUB_STATE CACHE_KEY/CACHE_RESULT for the post step
+//   save:    the post step; reads STATE_CACHE_KEY/STATE_CACHE_RESULT and skips
+//            an exact hit, else reserves, streams and finalizes
+// zstd archives over std.sys.Host. The protocol follows the original:
+// v1 (`_apis/artifactcache`, streamed chunk uploads) on GHES or without the
+// v2 flag, the Twirp v2 service otherwise.
+//
+//   ACTIONS_RESULTS_URL=... GITHUB_WORKSPACE=... INPUT_PATH=... INPUT_KEY=... \
+//       blood run
+
+const TWIRP_PATH: str = "/twirp/github.actions.results.api.v1.CacheService"
+
+@derive(Eq, Show)
+pub struct CacheError {
+    pub message: str
+}
+
+/// A restore attempt: the matched key ("" on a miss) and whether it was exact.
+@derive(Eq, Show)
+pub struct RestoreOutcome {
+    pub matched: str
+    pub hit: bool
+}
+
+fn env_or(env: std.sys.EnvMap, name: str, fallback: str) -> str {
+    env.get(name) ?? fallback
+}
+
+/// Which cache service protocol the runner speaks.
+fn protocol(env: std.sys.EnvMap) -> CacheServiceVersion {
+    let ghes = is_ghes(env.get("GITHUB_SERVER_URL"))
+    let v2 = !(env.get("ACTIONS_CACHE_SERVICE_V2") ?? "").is_empty()
+    get_cache_service_version(ghes, v2)
+}
+
+fn service_base(env: std.sys.EnvMap, version: CacheServiceVersion) -> str {
+    let resolved = get_cache_service_url(
+        version,
+        env.get("ACTIONS_CACHE_URL"),
+        env.get("ACTIONS_RESULTS_URL"),
+    )
+    if resolved.is_empty() { "http://127.0.0.1:18731" } else { resolved }
+}
+
+fn workspace(env: std.sys.EnvMap) -> str {
+    env_or(env, "GITHUB_WORKSPACE", ".")
+}
+
+fn cross_os(env: std.sys.EnvMap) -> bool {
+    get_boolean_input(env_or(env, "INPUT_ENABLECROSSOSARCHIVE", ""))
+}
+
+/// Append `name=value` to the file named by `file_var` (GITHUB_OUTPUT or
+/// GITHUB_STATE), when the runner set it.
+fn write_kv(env: std.sys.EnvMap, file_var: str, name: str, value: str) needs { std.sys.Fs } {
+    let file = env_or(env, file_var, "")
+    if file.is_empty() {
+        return
+    }
+    let fd = std.sys.Fs.open_os(std.path.OsPath.from_str(file), .Append) ?? return
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str("$name=$value\n")) ?? ()
+}
+
+/// POST a Twirp method and return its JSON text.
+fn twirp_call(
+    base: str,
+    method: str,
+    body: str,
+) -> str needs { http.Call } fails { http.ClientError, http.InvalidHeader } {
+    let req = http.ClientRequest.post("$base$TWIRP_PATH/$method")
+        .with_header("Content-Type", "application/json")?
+        .with_header("Accept", "application/json")?
+        .with_json_body(body)
+    let resp = http.Call.execute(req)?
+    resp.text()?
+}
+
+/// The lookup body: the primary key plus any restore keys.
+fn entry_body(key: str, restore_keys: [str], version: str) -> str {
+    let body = "{\"key\":\"$key\",\"version\":\"$version\""
+    if restore_keys.len() > 0 {
+        body.push(",\"restore_keys\":[")
+        for i in 0..restore_keys.len() {
+            if i > 0 {
+                body.push(",")
+            }
+            body.push("\"${restore_keys[i]}\"")
+        }
+        body.push("]")
+    }
+    body.push("}")
+    body
+}
+
+/// Comma-joined primary and restore keys for the v1 lookup.
+fn keys_of(env: std.sys.EnvMap) -> str {
+    let keys = env_or(env, "INPUT_KEY", "")
+    for k in input_lines(env_or(env, "INPUT_RESTORE-KEYS", "")) {
+        keys.push(",")
+        keys.push(k)
+    }
+    keys
+}
+
+fn optional_u64(raw: Option<str>) -> Option<u64> {
+    let value = std.num.parse_u64((raw ?? "").trim()) catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .None,
+    }
+    .Some(value)
+}
+
+/// The upload part size: the `upload-chunk-size` input (bytes) or
+/// CACHE_UPLOAD_CHUNK_SIZE (MiB, capped at 128 MiB), default 32 MiB.
+fn upload_limit(env: std.sys.EnvMap) -> u64 {
+    upload_chunk_size(
+        optional_u64(env.get("INPUT_UPLOAD-CHUNK-SIZE")),
+        optional_u64(env.get("CACHE_UPLOAD_CHUNK_SIZE")),
+    )
+}
+
+/// The version hashes the `path` input lines, as the original does: save.ts
+/// and restore.ts pass the raw input array (`paths`), not the resolved names,
+/// to getCacheVersion.
+fn cache_version(env: std.sys.EnvMap) -> str {
+    let components: Vec<str> = []
+    for line in input_lines(env_or(env, "INPUT_PATH", "")) {
+        components.push(line.clone())
+    }
+    get_cache_version(components, .Some(.ZstdWithoutLong), cross_os(env), std.os.target())
+}
+
+/// Workspace-relative entries with metadata for every resolved input path.
+fn archive_entries(
+    env: std.sys.EnvMap,
+) -> Vec<TreeEntry> needs { std.sys.Fs } fails { std.sys.IoError, PatternError } {
+    let root = workspace(env)
+    let entries: Vec<TreeEntry> = []
+    for path in resolve_paths(env, root)? {
+        let rel = std.path.relative(root, path)
+        let st = std.sys.Fs.lstat(path)?
+        if st.kind is .Dir {
+            entries.push(TreeEntry {
+                path: rel.clone(),
+                kind: .Dir,
+                size: 0,
+                mode: st.mode.to_u32(),
+                mtime_ns: st.modified.ns,
+                link: "",
+            })
+            for e in walk_meta(path)? {
+                entries.push(TreeEntry {
+                    path: std.path.join(rel, e.path),
+                    kind: e.kind,
+                    size: e.size,
+                    mode: e.mode,
+                    mtime_ns: e.mtime_ns,
+                    link: if e.kind is .Hardlink {
+                        std.path.join(rel, e.link)
+                    } else {
+                        e.link.clone()
+                    },
+                })
+            }
+        } else {
+            entries.push(TreeEntry {
+                path: rel,
+                kind: .File,
+                size: st.len,
+                mode: st.mode.to_u32(),
+                mtime_ns: st.modified.ns,
+                link: "",
+            })
+        }
+    }
+    entries
+}
+
+fn save_cache(env: std.sys.EnvMap, key: str) needs { http.Call, std.sys.Fs } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.sys.IoError, tar.Error, std.compress.zstd.EncodeError, CacheError, PatternError } {
+    let base = service_base(env, .V2)
+    let version = cache_version(env)
+    let entries = archive_entries(env)?
+    let created = twirp_call(base, "CreateCacheEntry", "{\"key\":\"$key\",\"version\":\"$version\"}")?
+    let upload_url = std.json.Cursor.new(std.bytes.of_str(created))
+        .field("signed_upload_url")?.as_str()?
+    let size = save_stream_v2(upload_url, workspace(env), entries, upload_limit(env))?
+    let finalized = twirp_call(base, "FinalizeCacheEntryUpload", "{\"key\":\"$key\",\"version\":\"$version\",\"size_bytes\":\"$size\"}")?
+    let ok = std.json.Cursor.new(std.bytes.of_str(finalized)).field("ok")?.as_bool()?
+    if !ok {
+        fail CacheError { message: "finalize failed" }
+    }
+}
+
+/// Restore a cache entry into the workspace.
+fn restore_cache(env: std.sys.EnvMap, lookup_only: bool) -> RestoreOutcome needs { http.Call, std.sys.Fs } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.sys.IoError, tar.Error, std.compress.zstd.Error, CacheError } {
+    let base = service_base(env, .V2)
+    let key = env_or(env, "INPUT_KEY", "")
+    let restore_keys = input_lines(env_or(env, "INPUT_RESTORE-KEYS", ""))
+    let version = cache_version(env)
+    let body = entry_body(key, restore_keys, version)
+    let found = twirp_call(base, "GetCacheEntryDownloadURL", body)?
+    let cursor = std.json.Cursor.new(std.bytes.of_str(found))
+    let ok = cursor.field("ok")?.as_bool()?
+    if !ok {
+        return RestoreOutcome { matched: "", hit: false }
+    }
+    let matched = cursor.field("matched_key")?.as_str()?
+    let outcome = RestoreOutcome { matched: matched.clone(), hit: is_exact_key_match(key, matched) }
+    if lookup_only {
+        return outcome
+    }
+    let url = cursor.field("signed_download_url")?.as_str()?
+    restore_stream_meta_v1(url, workspace(env))?
+    outcome
+}
+
+/// Save through the v1 protocol: reserve, stream tar+zstd chunks, commit.
+fn save_cache_v1(env: std.sys.EnvMap, key: str) needs { http.Call, std.sys.Fs } fails { http.ClientError, http.InvalidHeader, std.json.Bad, std.sys.IoError, tar.Error, std.compress.zstd.EncodeError, CacheError, PatternError } {
+    let base = service_base(env, .V1)
+    let version = cache_version(env)
+    let entries = archive_entries(env)?
+    let cache_id = reserve(base, key, version)?
+    let sent = save_stream_v1(base, cache_id, workspace(env), entries, upload_limit(env))?
+    let status = commit(base, cache_id, sent)?
+    if status < 200 || status >= 300 {
+        fail CacheError { message: "commit failed with $status" }
+    }
+}
+
+/// Restore through the v1 protocol, streaming the download into the tree.
+fn restore_cache_v1(env: std.sys.EnvMap, lookup_only: bool) -> RestoreOutcome needs { http.Call, std.sys.Fs } fails { http.ClientError, std.json.Bad, std.compress.zstd.Error, tar.Error, std.sys.IoError, CacheError } {
+    let base = service_base(env, .V1)
+    let key = env_or(env, "INPUT_KEY", "")
+    let version = cache_version(env)
+    let hit = lookup(base, keys_of(env), version)?
+    let entry = match hit {
+        .Some(e) => e,
+        .None => return RestoreOutcome { matched: "", hit: false },
+    }
+    let outcome = RestoreOutcome {
+        matched: entry.key.clone(),
+        hit: is_exact_key_match(key, entry.key),
+    }
+    if lookup_only {
+        return outcome
+    }
+    restore_stream_meta_v1(entry.location, workspace(env))?
+    outcome
+}
+
+/// The restore step: publish outputs and the state the post step reads.
+fn do_restore(env: std.sys.EnvMap, sub_action: bool) -> u8 needs { http.Call, std.sys.Fs } {
+    let key = env_or(env, "INPUT_KEY", "")
+    if sub_action {
+        write_kv(env, "GITHUB_OUTPUT", "cache-primary-key", key)
+    } else {
+        write_kv(env, "GITHUB_STATE", "CACHE_KEY", key)
+    }
+    let lookup_only = get_boolean_input(env_or(env, "INPUT_LOOKUP-ONLY", ""))
+    let version = protocol(env)
+    let outcome = if version is .V2 {
+        restore_cache(env, lookup_only) catch {
+            _ => return 1,
+        }
+    } else {
+        restore_cache_v1(env, lookup_only) catch {
+            _ => return 1,
+        }
+    }
+    if outcome.matched.is_empty() {
+        if get_boolean_input(env_or(env, "INPUT_FAIL-ON-CACHE-MISS", "")) {
+            return 1
+        }
+        return 0
+    }
+    if sub_action {
+        write_kv(env, "GITHUB_OUTPUT", "cache-matched-key", outcome.matched)
+    } else {
+        write_kv(env, "GITHUB_STATE", "CACHE_RESULT", outcome.matched)
+    }
+    write_kv(env, "GITHUB_OUTPUT", "cache-hit", if outcome.hit { "true" } else { "false" })
+    0
+}
+
+/// The save (post) step: the restored key wins over the input, and an exact
+/// primary hit suppresses the save.
+fn do_save(env: std.sys.EnvMap, sub_action: bool) -> u8 needs { http.Call, std.sys.Fs } {
+    let key = if sub_action {
+        env_or(env, "INPUT_KEY", "")
+    } else {
+        let state_key = env_or(env, "STATE_CACHE_KEY", "")
+        if state_key.is_empty() { env_or(env, "INPUT_KEY", "") } else { state_key }
+    }
+    if key.is_empty() {
+        return 0
+    }
+    if !sub_action {
+        let matched = env_or(env, "STATE_CACHE_RESULT", "")
+        if !matched.is_empty() && is_exact_key_match(key, matched) {
+            return 0
+        }
+    }
+    let version = protocol(env)
+    if version is .V2 {
+        save_cache(env, key) catch {
+            _ => return 1,
+        }
+    } else {
+        save_cache_v1(env, key) catch {
+            _ => return 1,
+        }
+    }
+    0
+}
+
+fn unknown_mode(value: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Unknown cache action mode: $value")
+    2
+}
+
+/// Runs the mode under an already provided HTTP client.
+fn dispatch(env: std.sys.EnvMap, mode: RunMode) -> u8 needs { http.Call, std.sys.Fs } {
+    match mode {
+        .Restore => do_restore(env, false),
+        .RestoreOnly => do_restore(env, true),
+        .Save => do_save(env, false),
+        .SaveOnly => do_save(env, true),
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let env = std.sys.Env.snapshot()
+    let args = std.os.args()
+    let arg = if args.len() > 0 { Option<str>.Some(args[0].clone()) } else { Option<str>.None }
+    let mode = mode_from_argv(arg, env.get("FAST_CACHE_MODE")) catch {
+        UnknownMode { value } => return unknown_mode(value),
+    }
+    let config = http.ClientReactorConfig.default()
+        .with_allow_http(true)
+        .with_allow_private_ips(true)
+    // A local TLS server's certificate can replace the host roots, so the
+    // HTTPS transport is testable without touching the system trust store.
+    if env.get("FAST_CACHE_TLS_ROOTS_PEM") is .Some(path) {
+        provide {
+            std.sys.TlsRoots.Test,
+            std.tasks.PoolTasks,
+            http.DnsLookup,
+            http.Client.Reactor(config),
+            http.Call.FromClient,
+        } {
+            let pem = std.sys.Fs.read(path) ?? return 1
+            std.sys.TlsRoots.Test.set_pem(pem)
+            dispatch(env, mode)
+        }
+    } else {
+        provide {
+            std.tasks.PoolTasks,
+            http.DnsLookup,
+            http.Client.Reactor(config),
+            http.Call.FromClient,
+        } {
+            dispatch(env, mode)
+        }
+    }
+}

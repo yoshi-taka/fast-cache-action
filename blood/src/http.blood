@@ -1,0 +1,55 @@
+namespace fast_cache_core
+
+@derive(Copy, Eq, Show)
+pub enum UrlError {
+    MissingServiceUrl
+}
+
+pub fn UrlError.message(e: UrlError) -> str {
+    match e {
+        .MissingServiceUrl => "Cache Service Url not found, unable to restore cache.",
+    }
+}
+
+/// Appends `suffix` to `base`, adding exactly one slash.
+pub fn join_base(base: str, suffix: str) -> str ensures { r => r.ends_with(suffix) } {
+    if base.ends_with("/") { "$base$suffix" } else { "$base/$suffix" }
+}
+
+/// The legacy v1 endpoint: `_apis/artifactcache/<resource>`.
+pub fn api_url(base: str, resource: str) -> str fails { UrlError } {
+    if base.is_empty() {
+        fail UrlError.MissingServiceUrl
+    }
+    join_base(base, "_apis/artifactcache/$resource")
+}
+
+/// The v2 endpoint: `new URL("/twirp/<service>/<method>", base).href`.
+/// Resolving an absolute path drops any path already on `base`, as in the
+/// original.
+pub fn twirp_url(
+    base: str,
+    service: str,
+    method: str,
+) -> str fails { UrlError } {
+    if base.is_empty() {
+        fail UrlError.MissingServiceUrl
+    }
+    let resolved = std.url.resolve(base, "/twirp/$service/$method") catch {
+        _ => fail UrlError.MissingServiceUrl,
+    }
+    resolved.href()
+}
+
+/// Whether a response status is worth retrying.
+pub fn retryable(status: u64) -> bool {
+    status == 429 || status >= 500
+}
+
+/// `parseInt(entry_id ?? "0", 10)` from the v2 finalize response, clamped to
+/// a non-negative integer.
+pub fn parse_entry_id(raw: Option<str>) -> u64 {
+    std.num.parse_u64((raw ?? "0").trim()) catch {
+        std.Malformed { .. } | std.Overflow { .. } => 0,
+    }
+}

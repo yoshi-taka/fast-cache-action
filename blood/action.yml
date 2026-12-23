@@ -1,0 +1,58 @@
+name: "Fast Cache (Blood) - restore"
+description: "Restore a cache entry with the Blood implementation of fast-cache-action"
+author: "fast-cache-action contributors"
+
+# Composite action: the Blood build is a native binary per platform. GitHub
+# composite actions cannot have post steps, so saving is the separate
+# `save/action.yml` action (run it with an explicit `if:`), mirroring the
+# repository's /restore and /save sub-actions.
+
+inputs:
+  path:
+    description: "Files, directories, or wildcard patterns to restore"
+    required: true
+  key:
+    description: "Explicit key used to restore the cache entry"
+    required: true
+  restore-keys:
+    description: "Ordered multiline list of prefix keys to try when no entry matches `key`"
+    required: false
+  enableCrossOsArchive:
+    description: "When true, allow an archive written on one operating system to be restored on another"
+    default: "false"
+    required: false
+  fail-on-cache-miss:
+    description: "Fail the workflow when no cache entry is found"
+    default: "false"
+    required: false
+  lookup-only:
+    description: "Check whether an entry exists without downloading it"
+    default: "false"
+    required: false
+
+outputs:
+  cache-hit:
+    description: "true for an exact key match, false for a restore-keys match, unset on a miss"
+    value: ${{ steps.restore.outputs.cache-hit }}
+  cache-primary-key:
+    description: "Primary key used for the lookup"
+    value: ${{ steps.restore.outputs.cache-primary-key }}
+  cache-matched-key:
+    description: "Key matched by the lookup, which may be a prefix match"
+    value: ${{ steps.restore.outputs.cache-matched-key }}
+
+runs:
+  using: "composite"
+  steps:
+    - id: restore
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_KEY: ${{ inputs.key }}
+        INPUT_RESTORE-KEYS: ${{ inputs.restore-keys }}
+        INPUT_ENABLECROSSOSARCHIVE: ${{ inputs.enableCrossOsArchive }}
+        INPUT_FAIL-ON-CACHE-MISS: ${{ inputs.fail-on-cache-miss }}
+        INPUT_LOOKUP-ONLY: ${{ inputs.lookup-only }}
+      run: |
+        bin="$(bash "${{ github.action_path }}/bin/select-bin.sh")"
+        "${{ github.action_path }}/bin/$bin" restore-only

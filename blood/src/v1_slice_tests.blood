@@ -1,0 +1,50 @@
+namespace fast_cache_core
+
+// The v1 vertical slice: walk a tree, tar + gzip it, reserve/upload/commit it
+// over HTTP, then look it up, download it and extract it again.
+// Needs the mock server: bun bench/mock-server.ts
+
+test "v1 save and restore round-trip over HTTP" {
+    let config = http.ClientReactorConfig.default()
+        .with_allow_http(true)
+        .with_allow_private_ips(true)
+    provide {
+        std.sys.MemFs,
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Empty,
+        std.tasks.PoolTasks,
+        http.LiteralLookup,
+        http.Client.Reactor(config),
+        http.Call.FromClient,
+    } {
+        std.sys.Fs.make_dir_all("/w/sub")?
+        std.sys.write_text("/w/a.txt", "hello")?
+        std.sys.write_text("/w/sub/b.txt", "world")?
+
+        let entries = walk_relative("/w")?
+        let archive = build_tar(entries, "/w")?
+        let gz = std.compress.gzip.compress(archive)
+
+        let base = "http://127.0.0.1:18731"
+        let cache_id = reserve(base, "slice-key", "v1")?
+        assert upload(base, cache_id, gz)? == 204
+        assert commit(base, cache_id, gz.len())? == 204
+
+        let hit = lookup(base, "slice-key", "v1")?
+        let entry = match hit {
+            .Some(e) => e,
+            .None => {
+                assert false
+                V1Entry { key: "", location: "" }
+            },
+        }
+        let downloaded = download(entry.location)?
+        let unzipped = std.compress.gzip.decompress(downloaded, std.compress.gzip.DEFAULT_MAX_OUT)?
+        extract_tar(unzipped, "/restored")?
+        assert std.sys.Fs.read_text("/restored/a.txt")? == "hello"
+        assert std.sys.Fs.read_text("/restored/sub/b.txt")? == "world"
+    }
+}

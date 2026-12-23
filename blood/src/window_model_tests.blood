@@ -1,0 +1,105 @@
+namespace fast_cache_core
+
+// Model checking with pkg/verify: the adaptive range window is a finite
+// state machine (the limit), driven by classes of observed timings.
+
+/// The current window limit.
+@derive(Eq, Hash, Copy)
+pub struct WindowState {
+    pub limit: u64
+}
+
+/// One class of observed timings.
+@derive(Eq, Hash, Copy)
+pub enum WindowAct {
+    SlowBlock
+    SlowConsumer
+    Balanced
+}
+
+fn window_actions(mut out: Vec<WindowAct>) {
+    out.push(WindowAct.SlowBlock)
+    out.push(WindowAct.SlowConsumer)
+    out.push(WindowAct.Balanced)
+}
+
+fn window_timings(a: WindowAct) -> (u64, u64) {
+    match a {
+        .SlowBlock => (5, 200),
+        .SlowConsumer => (500, 20),
+        .Balanced => (30, 30),
+    }
+}
+
+fn window_check(max: u64, s: WindowState, mut broken: Vec<verify.FailureId>) {
+    if s.limit < 2 || s.limit > max {
+        broken.push(
+            verify.FailureId.invariant("window", verify.FailureKind.Custom("out-of-bounds")),
+        )
+    }
+}
+
+/// The real `adapt_window` step over a window bounded by `max`.
+@derive(Copy)
+pub struct WindowModel {
+    pub max: u64
+}
+
+impl verify.Model<WindowState, WindowAct> for WindowModel {
+    fn init(m: Self, mut out: Vec<WindowState>) {
+        out.push(WindowState { limit: 2 })
+        out.push(WindowState { limit: m.max / 2 })
+        out.push(WindowState { limit: m.max })
+    }
+    fn actions(_m: Self, _s: WindowState, mut out: Vec<WindowAct>) {
+        window_actions(mut out)
+    }
+    fn step(m: Self, s: WindowState, a: WindowAct) -> Option<WindowState> {
+        let (consumer_ms, block_ms) = window_timings(a)
+        .Some(WindowState { limit: adapt_window(s.limit, m.max, consumer_ms, block_ms) })
+    }
+    fn check(m: Self, s: WindowState, mut broken: Vec<verify.FailureId>) {
+        window_check(m.max, s, mut broken)
+    }
+}
+
+/// The same machine without the lower clamp in the shrink step, to show the
+/// check above is not vacuous.
+@derive(Copy)
+pub struct BrokenWindowModel {
+    pub max: u64
+}
+
+impl verify.Model<WindowState, WindowAct> for BrokenWindowModel {
+    fn init(_m: Self, mut out: Vec<WindowState>) {
+        out.push(WindowState { limit: 2 })
+    }
+    fn actions(_m: Self, _s: WindowState, mut out: Vec<WindowAct>) {
+        window_actions(mut out)
+    }
+    fn step(_m: Self, s: WindowState, a: WindowAct) -> Option<WindowState> {
+        let next = match a {
+            .SlowBlock => s.limit + 1,
+            .SlowConsumer => if s.limit == 0 { 0 } else { s.limit - 1 },
+            .Balanced => s.limit,
+        }
+        .Some(WindowState { limit: next })
+    }
+    fn check(m: Self, s: WindowState, mut broken: Vec<verify.FailureId>) {
+        window_check(m.max, s, mut broken)
+    }
+}
+
+test "every reachable window keeps 2 <= limit <= max" {
+    let found = verify.spec<WindowModel, WindowState, WindowAct>(
+        WindowModel { max: 16 },
+    ).try_explore(.{ name: "window" })
+    found.verdict.assert_proved()
+}
+
+test "the window model is not vacuous: dropping the floor is caught" {
+    let found = verify.spec<BrokenWindowModel, WindowState, WindowAct>(
+        BrokenWindowModel { max: 16 },
+    ).try_explore(.{ name: "window-broken" })
+    assert found.verdict is verify.Proof.Violated { .. }
+}

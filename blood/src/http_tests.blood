@@ -1,0 +1,42 @@
+namespace fast_cache_core
+
+test "join_base adds exactly one slash" {
+    assert join_base("http://x", "a") == "http://x/a"
+    assert join_base("http://x/", "a") == "http://x/a"
+    assert join_base("", "a") == "/a"
+}
+
+test "v1 api url" {
+    assert api_url("http://x/", "cache?keys=k&version=v")? ==
+        "http://x/_apis/artifactcache/cache?keys=k&version=v"
+    assert (try api_url("", "cache")) is .Err(.MissingServiceUrl)
+    assert UrlError.MissingServiceUrl.message() ==
+        "Cache Service Url not found, unable to restore cache."
+}
+
+test "v2 twirp url resolves like new URL(absolute path, base)" {
+    assert twirp_url("http://127.0.0.1:1234", "svc.Name", "GetThing")? ==
+        "http://127.0.0.1:1234/twirp/svc.Name/GetThing"
+    // An absolute path drops any path already on the base.
+    assert twirp_url("http://host/base/path/", "svc", "M")? ==
+        "http://host/twirp/svc/M"
+    assert (try twirp_url("", "svc", "M")) is .Err(.MissingServiceUrl)
+}
+
+test "entry id parsing" {
+    assert parse_entry_id(.None) == 0
+    assert parse_entry_id(.Some("42")) == 42
+    assert parse_entry_id(.Some("junk")) == 0
+    assert parse_entry_id(.Some("")) == 0
+}
+
+test "retryable statuses" {
+    assert retryable(429)
+    assert retryable(500)
+    assert retryable(502)
+    assert retryable(503)
+    assert retryable(504)
+    assert !retryable(200)
+    assert !retryable(403)
+    assert !retryable(404)
+}

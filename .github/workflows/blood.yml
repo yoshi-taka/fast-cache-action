@@ -1,0 +1,144 @@
+name: Blood
+
+on:
+  push:
+    branches: [blood-port]
+    paths:
+      - "blood/**"
+      - ".github/workflows/blood.yml"
+  pull_request:
+    paths:
+      - "blood/**"
+      - ".github/workflows/blood.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  blood:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - name: Install Blood
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Start the local cache service with a TLS certificate
+        run: |
+          mkdir -p /tmp/fca-tls
+          cd /tmp/fca-tls
+          printf '[req]\ndistinguished_name=dn\nx509_extensions=san\nprompt=no\n[dn]\nCN=localhost\n[san]\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n' > openssl.cnf
+          openssl req -x509 -newkey rsa:2048 -keyout key.pem -out cert.pem -days 2 -nodes -config openssl.cnf
+          cd "$GITHUB_WORKSPACE/blood"
+          nohup bun bench/mock-server.ts > /tmp/mock.log 2>&1 &
+          for i in $(seq 1 50); do
+            if curl -sf http://127.0.0.1:18731/hello > /dev/null; then exit 0; fi
+            sleep 0.2
+          done
+          cat /tmp/mock.log
+          exit 1
+      - name: Test, check and lint
+        working-directory: blood
+        run: |
+          blood test
+          blood check
+          blood lint
+      - name: Build the platform binary
+        working-directory: blood
+        run: |
+          bin="$(bash bin/select-bin.sh)"
+          blood build -o "bin/$bin"
+          ls -la "bin/$bin"
+
+  composite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - name: Install Blood
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Build the binary the composite action selects
+        working-directory: blood
+        run: blood build -o bin/fast-cache-linux-x86_64
+      - name: Start the local cache service
+        run: |
+          cd blood
+          nohup bun bench/mock-server.ts > /tmp/mock.log 2>&1 &
+          for i in $(seq 1 50); do
+            if curl -sf http://127.0.0.1:18731/hello > /dev/null; then exit 0; fi
+            sleep 0.2
+          done
+          cat /tmp/mock.log
+          exit 1
+      - name: Prepare a tree
+        run: mkdir -p tree/sub && echo hello > tree/a.txt && echo world > tree/sub/b.txt
+      - id: miss
+        uses: ./blood
+        env:
+          ACTIONS_CACHE_URL: http://127.0.0.1:18731
+        with:
+          path: tree
+          key: ci-composite-key
+      - name: A miss leaves cache-hit unset
+        run: test -z "${{ steps.miss.outputs.cache-hit }}"
+      - uses: ./blood/save
+        env:
+          ACTIONS_CACHE_URL: http://127.0.0.1:18731
+        with:
+          path: tree
+          key: ci-composite-key
+      - name: Delete the tree
+        run: rm -rf tree
+      - id: hit
+        uses: ./blood
+        env:
+          ACTIONS_CACHE_URL: http://127.0.0.1:18731
+        with:
+          path: tree
+          key: ci-composite-key
+      - name: The composite action restored the tree
+        run: |
+          test "${{ steps.hit.outputs.cache-hit }}" = "true"
+          test "$(cat tree/a.txt)" = "hello"
+          test "$(cat tree/sub/b.txt)" = "world"
+
+  windows:
+    # Blood's Windows support is experimental; keep the result visible
+    # without gating the workflow on it.
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood (experimental on Windows)
+        shell: pwsh
+        run: |
+          curl.exe -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.ps1
+          pwsh -File install.ps1 -Version latest
+          "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Version and check
+        working-directory: blood
+        shell: pwsh
+        run: |
+          blood --version
+          blood check

@@ -1,0 +1,46 @@
+namespace fast_cache_core
+
+// Metadata round-trip: a tree with an executable file, a symlink, a hardlink
+// and a fixed mtime must come back with all of it intact.
+
+test "metadata round-trips: symlink, hardlink, executable mode, mtime" {
+    provide { std.sys.Host } {
+        let workspace = std.r#test.TempDir.with_prefix("fca-meta-")?
+        defer std.r#test.TempDir.close_quiet(move workspace)
+        let src = std.path.join(workspace.path(), "tree")
+        std.sys.Fs.make_dir_all(src)?
+
+        let exe = std.path.join(src, "run.sh")
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(exe), .ReadWriteCreate, 493)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str("#!/bin/sh\n"))?
+        let when = std.time.parse_rfc3339("2024-01-02T03:04:05Z")?
+        std.sys.Fs.set_times_nofollow(exe, .Omit, .At { value: when })?
+        std.sys.Fs.symlink("run.sh", std.path.join(src, "run-link"))?
+        std.sys.Fs.link_os(
+            std.path.OsPath.from_str(exe),
+            std.path.OsPath.from_str(std.path.join(src, "run-hard")),
+        )?
+
+        let entries = walk_meta(src)?
+        let archive = build_tar_meta(mut entries, src)?
+
+        let dst = std.path.join(workspace.path(), "out")
+        std.sys.Fs.make_dir_all(dst)?
+        extract_tar_meta(archive, dst)?
+
+        let restored_exe = std.sys.Fs.lstat(std.path.join(dst, "run.sh"))?
+        assert (restored_exe.mode.to_u64() & 511) == 493
+        assert restored_exe.modified == when
+        assert std.sys.Fs.read_text(std.path.join(dst, "run.sh"))? == "#!/bin/sh\n"
+
+        let link = std.sys.Fs.lstat(std.path.join(dst, "run-link"))?
+        assert link.kind is .Symlink
+        assert std.sys.Fs.read_link(std.path.join(dst, "run-link"))? == "run.sh"
+
+        let hard = std.sys.Fs.lstat(std.path.join(dst, "run-hard"))?
+        assert hard.kind is .File
+        assert std.sys.Stat.file_id(hard) == std.sys.Stat.file_id(restored_exe)
+        assert std.sys.Fs.read_text(std.path.join(dst, "run-hard"))? == "#!/bin/sh\n"
+    }
+}

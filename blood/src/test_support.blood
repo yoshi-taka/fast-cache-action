@@ -1,0 +1,18 @@
+namespace fast_cache_core
+
+/// An EnvMap built from pairs, standing in for the runner environment.
+pub fn test_env(pairs: [(str, str)]) -> std.sys.EnvMap {
+    std.sys.EnvMap.from(pairs) ?? std.sys.EnvMap.empty()
+}
+
+/// `sha256(components joined with "|")` in hex: what upstream computes.
+pub fn expected_version(components: [str]) -> str {
+    let joined = ""
+    for i in 0..components.len() {
+        if i > 0 {
+            joined.push("|")
+        }
+        joined.push(components[i].clone())
+    }
+    hex_lower(std.crypto.sha256(std.bytes.of_str(joined)))
+}

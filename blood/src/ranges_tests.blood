@@ -1,0 +1,149 @@
+namespace fast_cache_core
+
+test "parses a Content-Range header" {
+    let r = parse_content_range(.Some("bytes 0-127/1024"))?
+    assert r.start == 0 && r.end == 127 && r.total == 1024
+    let padded = parse_content_range(.Some("  bytes 128-255/1024  "))?
+    assert padded.start == 128 && padded.end == 255
+}
+
+test "rejects a missing or malformed Content-Range" {
+    assert (try parse_content_range(.None)) is .Err(.Missing)
+    assert (try parse_content_range(.Some("bytes 0-127/*"))) is .Err(.NonNumeric)
+    assert (try parse_content_range(.Some("0-127/1024"))) is .Err(.Malformed)
+    assert (try parse_content_range(.Some("bytes 0-127"))) is .Err(.Malformed)
+    assert (try parse_content_range(.Some("bytes 0--127/1024"))) is .Err(.Malformed)
+}
+
+test "rejects an inconsistent Content-Range" {
+    assert (try parse_content_range(.Some("bytes 127-0/1024"))) is .Err(.Invalid { .. })
+    // The end is inclusive, so total must be greater than end.
+    assert (try parse_content_range(.Some("bytes 0-1023/1023"))) is .Err(.Invalid { .. })
+    assert (try parse_content_range(.Some("bytes 0-1023/1024"))) is .Ok(_)
+}
+
+test "messages mirror the original errors" {
+    assert RangeError.Missing.message() ==
+        "Range response has a missing Content-Range header"
+    assert RangeError.Invalid { start: 0, end: 10, total: 10 }.message() ==
+        "Range response has an invalid Content-Range 0-10/10"
+}
+
+test "formatting a valid range round-trips" (seed: u64, mut random: std.Tape) {
+    let start = random.pick(1_000_000_000)
+    let end = start + random.pick(1_000_000_000)
+    let total = end + 1 + random.pick(1_000_000_000)
+    let header = "bytes ${start}-${end}/${total}"
+    let range = parse_content_range(.Some(header))?
+    assert range.start == start
+    assert range.end == end
+    assert range.total == total
+}
+
+test "random header bodies never trap and parse consistently" (seed: u64, mut random: std.Tape) {
+    let start = random.pick(1000)
+    let end = random.pick(1000)
+    let total = random.pick(1000)
+    let text = if random.bool() {
+        "bytes ${start}-${end}/${total}"
+    } else {
+        "bytes ${random.ascii(20)}-${random.ascii(5)}/${random.ascii(8)}"
+    }
+    let parsed = try parse_content_range(.Some(text))
+    match parsed {
+        .Ok(range) => {
+            assert range.start <= range.end
+            assert range.end < range.total
+        }
+        // With a present header only these failures are reachable.
+        .Err(error) => assert error is .Malformed | .NonNumeric | .Invalid { .. },
+    }
+}
+
+test "the adaptive window grows when starved and shrinks when the consumer is the bottleneck" {
+    assert adapt_window(8, 16, 5, 200) == 9
+    assert adapt_window(8, 16, 500, 20) == 7
+    assert adapt_window(2, 16, 500, 20) == 2
+    assert adapt_window(16, 16, 5, 200) == 16
+    assert adapt_window(8, 16, 30, 30) == 8
+}
+
+test "range policy: explicit 2/4/8 on Linux Bun, Azure HTTPS hosts only" {
+    assert parse_download_concurrency(.None) == 1
+    assert parse_download_concurrency(.Some("1")) == 1
+    assert parse_download_concurrency(.Some("2")) == 2
+    assert parse_download_concurrency(.Some("4")) == 4
+    assert parse_download_concurrency(.Some("8")) == 8
+    assert parse_download_concurrency(.Some("3")) == 3
+    assert parse_download_concurrency(.Some("16")) == 16
+    assert parse_download_concurrency(.Some("32")) == 32
+    assert parse_download_concurrency(.Some("33")) == 1
+    assert parse_download_concurrency(.Some("nope")) == 1
+    assert range_block_bytes(8, .None) == 8 * MIB
+    assert range_block_bytes(4, .None) == 4 * MIB
+    assert range_block_bytes(2, .None) == 4 * MIB
+    assert range_block_bytes(2, .Some(64 * 1024)) == 64 * 1024
+    assert range_block_bytes(2, .Some(1024)) == 4 * MIB
+    assert range_block_bytes(2, .Some(129 * MIB)) == 4 * MIB
+    assert parse_block_bytes(.Some("1048576")) is .Some(1048576)
+    assert parse_block_bytes(.Some("nope")) is .None
+    assert parse_block_bytes(.None) is .None
+}
+
+test "parallel download defaults on GitHub-hosted Linux, macOS and Windows" {
+    let hosted = test_env([
+        ("GITHUB_ACTIONS", "true"),
+        ("RUNNER_ENVIRONMENT", "github-hosted"),
+    ])
+    assert download_concurrency(hosted, .Linux) == 16
+    assert download_concurrency(
+        test_env([
+            ("GITHUB_ACTIONS", "true"),
+            ("RUNNER_ENVIRONMENT", "github-hosted"),
+            ("FAST_CACHE_DOWNLOAD_CONCURRENCY", "8"),
+        ]),
+        .Linux,
+    ) == 8
+    assert download_concurrency(
+        test_env([
+            ("GITHUB_ACTIONS", "true"),
+            ("RUNNER_ENVIRONMENT", "github-hosted"),
+            ("FAST_CACHE_DOWNLOAD_CONCURRENCY", "1"),
+        ]),
+        .Linux,
+    ) == 1
+    assert download_concurrency(hosted, .MacOs) == 8
+    assert download_concurrency(
+        test_env([
+            ("GITHUB_ACTIONS", "true"),
+            ("RUNNER_ENVIRONMENT", "github-hosted"),
+            ("FAST_CACHE_DOWNLOAD_CONCURRENCY", "2"),
+        ]),
+        .MacOs,
+    ) == 2
+    assert download_concurrency(hosted, .Windows) == 8
+    assert download_concurrency(
+        test_env([
+            ("GITHUB_ACTIONS", "true"),
+            ("RUNNER_ENVIRONMENT", "github-hosted"),
+            ("FAST_CACHE_DOWNLOAD_CONCURRENCY", "4"),
+        ]),
+        .Windows,
+    ) == 4
+    let self_hosted = test_env([
+        ("GITHUB_ACTIONS", "true"),
+        ("RUNNER_ENVIRONMENT", "self-hosted"),
+    ])
+    assert download_concurrency(self_hosted, .MacOs) == 1
+    assert download_concurrency(self_hosted, .Linux) == 1
+    assert download_concurrency(self_hosted, .Windows) == 1
+    assert download_concurrency(test_env([]), .Linux) == 1
+}
+
+test "Azure blob detection needs HTTPS and the exact host suffix" {
+    assert is_azure_blob_url("https://account.blob.core.windows.net/cache?sv=1")
+    assert !is_azure_blob_url("http://account.blob.core.windows.net/cache")
+    assert !is_azure_blob_url("https://account.blob.core.windows.net.evil.test/cache")
+    assert !is_azure_blob_url("https://example.test/cache")
+    assert !is_azure_blob_url("not a url")
+}

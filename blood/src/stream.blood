@@ -1,0 +1,281 @@
+namespace fast_cache_core
+
+// Streaming save: file data is read in STREAM_CHUNK pieces, written into the
+// tar, compressed, and uploaded as soon as a piece is ready, so memory stays
+// bounded instead of holding the whole archive.
+//
+// Two upload shapes share the pipeline: v1 PATCHes chunks at an offset, and
+// v2 (Azure block blob) PUTs numbered blocks and commits a blocklist.
+
+/// Bytes read from a file and uploaded per step.
+pub const STREAM_CHUNK: u64 = 256 * 1024
+
+/// PATCH one chunk at `offset`; an empty chunk is a no-op 204.
+pub fn upload_at(
+    base: str,
+    cache_id: u64,
+    offset: u64,
+    data: [u8],
+) -> u16 needs { http.Call } fails { http.ClientError, http.InvalidHeader } {
+    if data.len() == 0 {
+        return 204
+    }
+    let req = http.ClientRequest.patch("$base/_apis/artifactcache/caches/$cache_id")
+        .with_header("Content-Type", "application/octet-stream")?
+        .with_header("Content-Range", "bytes $offset-${offset + data.len() - 1}/*")?
+        .with_bytes_body(data.to_vec())
+    let resp = http.Call.execute(req)?
+    resp.status
+}
+
+/// Appends query parameters to a URL, using `&` when one is already present.
+fn with_query(base: str, query: str) -> str {
+    if base.contains("?") { "$base&$query" } else { "$base?$query" }
+}
+
+/// The Azure block id for block `index`: base64 of 16 lowercase hex digits,
+/// the same value the original sends.
+pub fn block_id(index: u64) -> str {
+    let hex = std.bytes.Bytes.new()
+    hex.push_hex(index, 16, .Lower)
+    std.enc.base64_str(hex.view_of(), .Standard)
+}
+
+/// Where streamed chunks go: v1 offsets or v2 blocks. Compressed data is
+/// buffered up to `limit` bytes before each upload, like the original sinks.
+pub struct ChunkUploader {
+    base: str,
+    cache_id: u64,
+    v2: bool,
+    sent: u64,
+    block_ids: Vec<str>,
+    pending: std.bytes.Bytes,
+    limit: u64,
+}
+
+pub fn ChunkUploader.v1(base: str, cache_id: u64, limit: u64) -> ChunkUploader {
+    ChunkUploader {
+        base: base.clone(),
+        cache_id,
+        v2: false,
+        sent: 0,
+        block_ids: [],
+        pending: std.bytes.Bytes.new(),
+        limit: std.num.max(1, limit),
+    }
+}
+
+pub fn ChunkUploader.v2(upload_url: str, limit: u64) -> ChunkUploader {
+    ChunkUploader {
+        base: upload_url.clone(),
+        cache_id: 0,
+        v2: true,
+        sent: 0,
+        block_ids: [],
+        pending: std.bytes.Bytes.new(),
+        limit: std.num.max(1, limit),
+    }
+}
+
+pub fn ChunkUploader.sent(u: ChunkUploader) -> u64 {
+    u.sent
+}
+
+/// Upload whatever is buffered. v1 PATCHes it at the running offset; v2 PUTs
+/// it as the next block and remembers the id for the blocklist commit.
+priv fn ChunkUploader.flush(
+    mut u: ChunkUploader,
+) needs { http.Call } fails { http.ClientError, http.InvalidHeader, CacheError } {
+    if u.pending.len() == 0 {
+        return
+    }
+    if u.v2 {
+        let id = block_id(u.block_ids.len())
+        let url = with_query(u.base, "comp=block&blockid=$id")
+        let req = http.ClientRequest.put(url)
+            .with_header("Content-Type", "application/octet-stream")?
+            .with_bytes_body(u.pending.view_of().to_vec())
+        let resp = http.Call.execute(req)?
+        if resp.status < 200 || resp.status >= 300 {
+            fail CacheError { message: "block upload failed with ${resp.status}" }
+        }
+        u.block_ids.push(id)
+    } else {
+        let status = upload_at(u.base, u.cache_id, u.sent, u.pending.view_of())?
+        if status != 204 {
+            fail CacheError { message: "chunk upload failed with $status" }
+        }
+    }
+    u.sent += u.pending.len()
+    u.pending.clear()
+}
+
+/// Buffer one compressed chunk, uploading once `limit` bytes are pending.
+pub fn ChunkUploader.push(
+    mut u: ChunkUploader,
+    data: [u8],
+) needs { http.Call } fails { http.ClientError, http.InvalidHeader, CacheError } {
+    if data.is_empty() {
+        return
+    }
+    u.pending.push_bytes(data)
+    if u.pending.len() >= u.limit {
+        ChunkUploader.flush(mut u)?
+    }
+}
+
+/// Upload the tail and, for v2, commit the uploaded blocks as one blocklist.
+pub fn ChunkUploader.finish(
+    mut u: ChunkUploader,
+) needs { http.Call } fails { http.ClientError, http.InvalidHeader, CacheError } {
+    ChunkUploader.flush(mut u)?
+    if !u.v2 {
+        return
+    }
+    let xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?><BlockList>"
+    for id in u.block_ids {
+        xml.push("<Latest>")
+        xml.push(id)
+        xml.push("</Latest>")
+    }
+    xml.push("</BlockList>")
+    let req = http.ClientRequest.put(with_query(u.base, "comp=blocklist"))
+        .with_header("Content-Type", "application/xml")?
+        .with_text_body(xml)
+    let resp = http.Call.execute(req)?
+    if resp.status < 200 || resp.status >= 300 {
+        fail CacheError { message: "blocklist commit failed with ${resp.status}" }
+    }
+}
+
+/// The shared pipeline: tar each entry under `root` into `tar_out`, compress
+/// it, and hand every compressed chunk to `uploader`. Buffers are flushed and
+/// cleared after every chunk, so only one STREAM_CHUNK of file data (plus
+/// framing) is live at a time.
+priv fn save_stream(
+    root: str,
+    entries: Vec<TreeEntry>,
+    mut uploader: ChunkUploader,
+) -> u64 needs { std.sys.Fs, http.Call } fails { std.sys.IoError, tar.Error, std.compress.zstd.EncodeError, http.ClientError, http.InvalidHeader, CacheError } {
+    let tar_out: Vec<u8> = []
+    let compressed: Vec<u8> = []
+    let enc = std.compress.zstd.Encoder.new()
+    let w = tar.Writer.for_format(tar.Format.Pax, tar.Options.standard())
+    for e in entries {
+        let header = match e.kind {
+            .Dir => tar.Header.dir(e.path),
+            .File => tar.Header.file(e.path, e.size),
+            .Symlink => tar.Header.symlink(e.path, e.link),
+            .Hardlink => tar.Header.hardlink(e.path, e.link),
+        }
+        header.mode = e.mode
+        header.mtime = e.mtime_ns / 1_000_000_000
+        header.mtime_nsec = (e.mtime_ns % 1_000_000_000).to_u32()
+        if e.kind is .File {
+            let path = std.path.join(root, e.path)
+            let fd = std.sys.Fs.open_os(std.path.OsPath.from_str(path), .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            w.begin_entry(header, mut tar_out)?
+            let done: u64 = 0
+            while done < e.size {
+                let want = std.num.min(e.size - done, STREAM_CHUNK)
+                let chunk = std.sys.Fs.read_exact_at(fd, done, want)?
+                done += chunk.len()
+                w.write_data(chunk, mut tar_out)?
+                enc.push(tar_out, mut compressed)
+                tar_out.clear()
+                ChunkUploader.push(mut uploader, compressed)?
+                compressed.clear()
+            }
+            w.end_entry(mut tar_out)?
+        } else {
+            w.write_entry(header, b"", mut tar_out)?
+        }
+        enc.push(tar_out, mut compressed)
+        tar_out.clear()
+        ChunkUploader.push(mut uploader, compressed)?
+        compressed.clear()
+    }
+    w.finish(mut tar_out)?
+    enc.push(tar_out, mut compressed)
+    tar_out.clear()
+    enc.finish(mut compressed)?
+    ChunkUploader.push(mut uploader, compressed)?
+    ChunkUploader.sent(uploader)
+}
+
+/// Stream entries through the v1 chunk protocol; returns uploaded bytes.
+pub fn save_stream_v1(
+    base: str,
+    cache_id: u64,
+    root: str,
+    entries: Vec<TreeEntry>,
+    limit: u64,
+) -> u64 needs { std.sys.Fs, http.Call } fails { std.sys.IoError, tar.Error, std.compress.zstd.EncodeError, http.ClientError, http.InvalidHeader, CacheError } {
+    let uploader = ChunkUploader.v1(base, cache_id, limit)
+    save_stream(root, entries, mut uploader)?
+    ChunkUploader.finish(mut uploader)?
+    ChunkUploader.sent(uploader)
+}
+
+/// Stream entries through the v2 block-blob protocol (blocks, then the
+/// blocklist commit); returns uploaded bytes.
+pub fn save_stream_v2(
+    upload_url: str,
+    root: str,
+    entries: Vec<TreeEntry>,
+    limit: u64,
+) -> u64 needs { std.sys.Fs, http.Call } fails { std.sys.IoError, tar.Error, std.compress.zstd.EncodeError, http.ClientError, http.InvalidHeader, CacheError } {
+    let uploader = ChunkUploader.v2(upload_url, limit)
+    save_stream(root, entries, mut uploader)?
+    ChunkUploader.finish(mut uploader)?
+    ChunkUploader.sent(uploader)
+}
+
+/// Stream a cache archive from `location` into `root`, restoring metadata.
+pub fn restore_stream_meta_v1(
+    location: str,
+    root: str,
+) needs { http.Call, std.sys.Fs } fails { http.ClientError, std.compress.zstd.Error, tar.Error, std.sys.IoError, CacheError } {
+    let extractor = TarExtractor.new_preserving(root)
+    restore_stream_into(location, mut extractor)?
+}
+
+/// Stream a cache archive from `location` into `root`: response body chunks
+/// go through the zstd decoder into the tar extractor, holding at most one
+/// bounded chunk per stage.
+pub fn restore_stream_v1(
+    location: str,
+    root: str,
+) needs { http.Call, std.sys.Fs } fails { http.ClientError, std.compress.zstd.Error, tar.Error, std.sys.IoError, CacheError } {
+    let extractor = TarExtractor.new(root)
+    restore_stream_into(location, mut extractor)?
+}
+
+priv fn restore_stream_into(
+    location: str,
+    mut extractor: TarExtractor,
+) needs { http.Call, std.sys.Fs } fails { http.ClientError, std.compress.zstd.Error, tar.Error, std.sys.IoError, CacheError } {
+    let opened = http.Call.open(http.ClientRequest.get(location))?
+    let (status, _headers, body) = http.OpenedResponse.into_parts(move opened)
+    defer http.Call.close_body_quiet(move body)
+    if status != 200 {
+        fail CacheError { message: "download failed with $status" }
+    }
+    let dec = std.compress.zstd.Decoder.new()
+    let out: Vec<u8> = []
+    let done = false
+    while !done {
+        let chunk = http.Call.read_body(mut body, STREAM_CHUNK)?
+        let http.ClientBodyChunk { data, done: at_end } = move chunk
+        if !data.is_empty() {
+            let _ = dec.push_bounded(data, STREAM_CHUNK, mut out)?
+            TarExtractor.push(mut extractor, out)?
+            out.clear()
+        }
+        done = at_end
+    }
+    dec.finish(mut out)?
+    TarExtractor.push(mut extractor, out)?
+    TarExtractor.finish(mut extractor)?
+}

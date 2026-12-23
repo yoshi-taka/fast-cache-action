@@ -1,0 +1,109 @@
+namespace fast_cache_core
+
+// Micro-benchmarks for the ported core logic. Run with `blood bench`.
+
+pub fn bench_cache_version(mut b: std.perf.Bencher) -> u64 {
+    let paths = ["node_modules", "dist"]
+    let acc: u64 = 0
+    while b.step() {
+        let digest = get_cache_version(paths, .Some(.ZstdWithoutLong), false, .Linux)
+        acc = acc.wrapping_add(digest.byte(acc % 32).to_u64())
+    }
+    acc
+}
+
+pub fn bench_content_range(mut b: std.perf.Bencher) -> u64 {
+    let headers = [
+        "bytes 0-131071/134217728",
+        "bytes 128-255/1024",
+        "bytes 1024-2047/8192",
+    ]
+    let acc: u64 = 0
+    while b.step() {
+        let header = headers[acc % 3].clone()
+        let parsed = try parse_content_range(.Some(header))
+        let range = match parsed {
+            .Ok(r) => r,
+            .Err(_) => ContentRange { start: 0, end: 0, total: 1 },
+        }
+        acc = acc.wrapping_add(range.end - range.start)
+    }
+    acc
+}
+
+pub fn bench_download_concurrency(mut b: std.perf.Bencher) -> u64 {
+    let env = std.sys.EnvMap.from([
+        ("GITHUB_ACTIONS", "true"),
+        ("RUNNER_ENVIRONMENT", "github-hosted"),
+    ]) ?? std.sys.EnvMap.empty()
+    let acc: u64 = 0
+    while b.step() {
+        let platform = if acc % 2 == 0 { std.os.Os.Linux } else { std.os.Os.MacOs }
+        acc = acc.wrapping_add(download_concurrency(env, platform))
+    }
+    acc
+}
+
+pub fn bench_adapt_window(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 8
+    while b.step() {
+        acc = adapt_window(acc, 16, acc % 7, (acc % 3) * 60)
+    }
+    acc
+}
+
+pub fn bench_escape_data(mut b: std.perf.Bencher) -> u64 {
+    let texts = ["path/to/file: 50%\r\nline two, more text", "plain text", "x:y,z"]
+    let acc: u64 = 0
+    while b.step() {
+        acc = acc.wrapping_add(escape_data(texts[acc % 3]).len())
+    }
+    acc
+}
+
+pub fn bench_input_lines(mut b: std.perf.Bencher) -> u64 {
+    let texts = [
+        "path/to/tree\nother/dir\n\n! keep/this \nthird",
+        "one",
+        "  spaced  \n  lines  ",
+    ]
+    let acc: u64 = 0
+    while b.step() {
+        acc = acc.wrapping_add(input_lines(texts[acc % 3]).len())
+    }
+    acc
+}
+
+pub fn bench_range_block_bytes(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        acc = acc.wrapping_add(range_block_bytes((acc % 10) + 1, .None))
+    }
+    acc
+}
+
+pub fn bench_parse_download_concurrency(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        acc = acc.wrapping_add(parse_download_concurrency(.Some("16")))
+    }
+    acc
+}
+
+pub fn bench_join_base(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        acc = acc.wrapping_add(join_base("https://example.test/base/", "suffix").len())
+    }
+    acc
+}
+
+pub fn bench_is_cache_readable(mut b: std.perf.Bencher) -> u64 {
+    let modes = ["none", "read", "write", "write-only", ""]
+    let acc: u64 = 0
+    while b.step() {
+        let mode = modes[acc % 5]
+        acc = acc.wrapping_add(if is_cache_readable(mode) { 1 } else { 0 })
+    }
+    acc
+}

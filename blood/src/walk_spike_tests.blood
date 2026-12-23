@@ -1,0 +1,19 @@
+namespace fast_cache_core
+
+// Walking spike: can we read directory listings from app code?
+
+test "list entries and read their fields" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w/sub")?
+        std.sys.write_text("/w/a.txt", "x")?
+        let entries = std.sys.Fs.list("/w")?
+        assert entries.len() == 2
+        let names: Vec<str> = []
+        for e in entries {
+            names.push(e.name.clone())
+        }
+        names.sort()
+        assert names[0] == "a.txt"
+        assert names[1] == "sub"
+    }
+}

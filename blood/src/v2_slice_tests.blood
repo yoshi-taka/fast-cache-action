@@ -1,0 +1,73 @@
+namespace fast_cache_core
+
+// The v2 vertical slice: the modern GitHub cache service (Twirp over JSON),
+// zstd compression, and the real filesystem through std.sys.Host.
+// Needs the mock server: bun bench/mock-server.ts
+
+/// POST a Twirp method and return its JSON text.
+priv fn twirp(
+    base: str,
+    method: str,
+    body: str,
+) -> str needs { http.Call } fails { http.ClientError, http.InvalidHeader } {
+    let req = http.ClientRequest.post("$base/twirp/github.actions.results.api.v1.CacheService/$method")
+        .with_header("Content-Type", "application/json")?
+        .with_header("Accept", "application/json")?
+        .with_json_body(body)
+    let resp = http.Call.execute(req)?
+    resp.text()?
+}
+
+test "v2 Twirp save and restore round-trip on the real filesystem" {
+    let config = http.ClientReactorConfig.default()
+        .with_allow_http(true)
+        .with_allow_private_ips(true)
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        http.LiteralLookup,
+        http.Client.Reactor(config),
+        http.Call.FromClient,
+    } {
+        let workspace = std.r#test.TempDir.with_prefix("fca-v2-ws-")?
+        defer std.r#test.TempDir.close_quiet(move workspace)
+        let restored = std.r#test.TempDir.with_prefix("fca-v2-rs-")?
+        defer std.r#test.TempDir.close_quiet(move restored)
+
+        let root = workspace.path()
+        let tree = std.path.join(root, "tree")
+        std.sys.Fs.make_dir_all(std.path.join(tree, "sub"))?
+        std.sys.write_text(std.path.join(tree, "a.txt"), "hello")?
+        std.sys.write_text(std.path.join(tree, "sub/b.txt"), "world")?
+
+        let entries = walk_relative(tree)?
+        let archive = build_tar(entries, tree)?
+        let compressed: Vec<u8> = []
+        let enc = std.compress.zstd.Encoder.new()
+        enc.push(archive, mut compressed)
+        enc.finish(mut compressed)?
+        let size = compressed.len()
+
+        let version = get_cache_version(["tree"], .Some(.ZstdWithoutLong), false, .Linux)
+        let base = "http://127.0.0.1:18731"
+        let created = twirp(base, "CreateCacheEntry", "{\"key\":\"v2-slice\",\"version\":\"$version\"}")?
+        let upload_url = std.json.Cursor.new(std.bytes.of_str(created))
+            .field("signed_upload_url")?.as_str()?
+        let put = http.ClientRequest.put(upload_url).with_bytes_body(compressed)
+        assert http.Call.execute(put)?.status == 201
+        let finalized = twirp(base, "FinalizeCacheEntryUpload", "{\"key\":\"v2-slice\",\"version\":\"$version\",\"size_bytes\":\"$size\"}")?
+        assert std.json.Cursor.new(std.bytes.of_str(finalized)).field("ok")?.as_bool()?
+        let found = twirp(base, "GetCacheEntryDownloadURL", "{\"key\":\"v2-slice\",\"version\":\"$version\"}")?
+        let download_url = std.json.Cursor.new(std.bytes.of_str(found))
+            .field("signed_download_url")?.as_str()?
+        let resp = http.Call.execute(http.ClientRequest.get(download_url))?
+        let downloaded = resp.bytes().to_vec()
+        let unzipped: Vec<u8> = []
+        let dec = std.compress.zstd.Decoder.new()
+        dec.push(downloaded, mut unzipped)?
+        dec.finish(mut unzipped)?
+        extract_tar(unzipped, restored.path())?
+        assert std.sys.Fs.read_text(std.path.join(restored.path(), "a.txt"))? == "hello"
+        assert std.sys.Fs.read_text(std.path.join(restored.path(), "sub/b.txt"))? == "world"
+    }
+}

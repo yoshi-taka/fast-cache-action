@@ -1,0 +1,75 @@
+namespace fast_cache_core
+
+/// The string hashed into the cache version, mirroring @actions/cache.
+/// Components are joined with "|": every path, the compression method when
+/// known, "windows-only" on Windows without cross-OS archives, then the salt.
+priv fn version_input(
+    paths: [str],
+    compression: Option<CompressionMethod>,
+    enable_cross_os_archive: bool,
+    platform: std.os.Os,
+) -> str {
+    let out = ""
+    for i in 0..paths.len() {
+        if i > 0 {
+            out.push("|")
+        }
+        out.push(paths[i].clone())
+    }
+    if compression is .Some(method) {
+        out.push("|")
+        out.push(method.as_str())
+    }
+    if platform == .Windows && !enable_cross_os_archive {
+        out.push("|windows-only")
+    }
+    out.push("|")
+    out.push(VERSION_SALT)
+    out
+}
+
+/// Lowercase hex for a byte array, e.g. a SHA-256 digest.
+priv fn hex_lower(bytes: [u8]) -> str ensures { r => r.len() == bytes.len() * 2 } {
+    let out = std.bytes.Bytes.new()
+    for b in bytes {
+        out.push_hex(b.to_u64(), 2, .Lower)
+    }
+    out.to_str() ?? ""
+}
+
+/// Cache version algorithm from @actions/cache. This value is part of the
+/// service lookup key; any difference is a cache miss.
+pub fn get_cache_version(
+    paths: [str],
+    compression: Option<CompressionMethod>,
+    enable_cross_os_archive: bool,
+    platform: std.os.Os,
+) -> str ensures { r => r.len() == 64 } {
+    let input = version_input(paths, compression, enable_cross_os_archive, platform)
+    hex_lower(std.crypto.sha256(std.bytes.of_str(input)))
+}
+
+/// The FAST_CACHE_COMPRESSION override, when it names a known method.
+pub fn compression_override(raw: Option<str>) -> Option<CompressionMethod> {
+    let value = std.text.ascii_lower_str((raw ?? "").trim())
+    if value == "gzip" {
+        return .Some(.Gzip)
+    }
+    if value == "zstd" || value == "zstd-without-long" {
+        return .Some(.ZstdWithoutLong)
+    }
+    .None
+}
+
+/// Upstream chooses zstd when a `zstd` executable is on PATH, otherwise gzip.
+/// We never execute it, we only reproduce the same version decision so that
+/// caches written by either implementation remain mutually readable.
+pub fn detect_compression_method(
+    env: std.sys.EnvMap,
+    zstd_on_path: bool,
+) -> CompressionMethod {
+    if compression_override(env.get("FAST_CACHE_COMPRESSION")) is .Some(method) {
+        return method
+    }
+    if zstd_on_path { .ZstdWithoutLong } else { .Gzip }
+}

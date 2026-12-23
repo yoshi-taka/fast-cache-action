@@ -1,0 +1,50 @@
+namespace fast_cache_core
+
+/// Validation failures whose messages are part of the observable contract.
+@derive(Eq, Show)
+pub enum ValidationError {
+    PathsRequired
+    KeyTooLong { key: str }
+    KeyHasComma { key: str }
+}
+
+pub fn ValidationError.message(e: ValidationError) -> str {
+    match e {
+        .PathsRequired => "Path Validation Error: At least one directory or file path is required",
+        .KeyTooLong { key } => "Key Validation Error: $key cannot be larger than 512 characters.",
+        .KeyHasComma { key } => "Key Validation Error: $key cannot contain commas.",
+    }
+}
+
+pub fn check_paths(paths: [str]) fails { ValidationError } {
+    if paths.len() == 0 {
+        fail ValidationError.PathsRequired
+    }
+}
+
+pub fn check_key(key: str) fails { ValidationError } {
+    if key.len() > 512 {
+        fail ValidationError.KeyTooLong { key: key.clone() }
+    }
+    if key.contains(",") {
+        fail ValidationError.KeyHasComma { key: key.clone() }
+    }
+}
+
+/// Chunk size in bytes: CACHE_UPLOAD_CHUNK_SIZE (MiB) wins when positive,
+/// capped at 128 MiB; otherwise the explicit value or 32 MiB, at least 1.
+pub fn upload_chunk_size(explicit: Option<u64>, env_mib: Option<u64>) -> u64 ensures { r => r >= 1 } {
+    let size = match env_mib {
+        .Some(v) if v > 0 => if v >= 128 { 128 * MIB } else { v * MIB },
+        _ => explicit ?? 32 * MIB,
+    }
+    std.num.max(1, size)
+}
+
+/// CACHE_UPLOAD_CONCURRENCY when positive, capped at 64; else 8.
+pub fn upload_concurrency(env: Option<u64>) -> u64 ensures { r => r >= 1 && r <= 64 } {
+    match env {
+        .Some(v) if v > 0 => std.num.min(64, v),
+        _ => 8,
+    }
+}

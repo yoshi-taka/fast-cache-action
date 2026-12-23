@@ -1,0 +1,126 @@
+namespace fast_cache_core
+
+// Streaming save evidence: a multi-MiB file is uploaded in bounded chunks and
+// the service reassembles it byte-for-byte.
+// Needs the mock server: bun bench/mock-server.ts
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct UploadStats {
+    pub parts: u64
+    pub maxPart: u64
+}
+
+/// Pseudorandom (LCG) bytes, poorly compressible on purpose.
+fn noisy_bytes(count: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let state: u64 = 12345
+    for _ in 0..count {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        out.push((state >> 33).to_u8())
+    }
+    out
+}
+
+test "v2 block streaming uploads blocks and commits the blocklist" {
+    let config = http.ClientReactorConfig.default()
+        .with_allow_http(true)
+        .with_allow_private_ips(true)
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        http.LiteralLookup,
+        http.Client.Reactor(config),
+        http.Call.FromClient,
+    } {
+        let workspace = std.r#test.TempDir.with_prefix("fca-v2s-")?
+        defer std.r#test.TempDir.close_quiet(move workspace)
+        let root = std.path.join(workspace.path(), "tree")
+        std.sys.Fs.make_dir_all(root)?
+        let big = noisy_bytes(2 * 1024 * 1024)
+        std.sys.Fs.write(std.path.join(root, "big.bin"), big)?
+        std.sys.write_text(std.path.join(root, "a.txt"), "hello")?
+
+        let entries = walk_meta(root)?
+        let version = get_cache_version(["tree"], .Some(.ZstdWithoutLong), false, .Linux)
+        let base = "http://127.0.0.1:18731"
+        let created = twirp(base, "CreateCacheEntry", "{\"key\":\"v2-stream\",\"version\":\"$version\"}")?
+        let upload_url = std.json.Cursor.new(std.bytes.of_str(created))
+            .field("signed_upload_url")?.as_str()?
+        let size = save_stream_v2(upload_url, root, entries, 512 * 1024)?
+        let finalized = twirp(base, "FinalizeCacheEntryUpload", "{\"key\":\"v2-stream\",\"version\":\"$version\",\"size_bytes\":\"$size\"}")?
+        assert std.json.Cursor.new(std.bytes.of_str(finalized)).field("ok")?.as_bool()?
+
+        let found = twirp(base, "GetCacheEntryDownloadURL", "{\"key\":\"v2-stream\",\"version\":\"$version\"}")?
+        let download_url = std.json.Cursor.new(std.bytes.of_str(found))
+            .field("signed_download_url")?.as_str()?
+        let out = std.path.join(workspace.path(), "out")
+        std.sys.Fs.make_dir_all(out)?
+        restore_stream_meta_v1(download_url, out)?
+        assert std.sys.Fs.read_text(std.path.join(out, "a.txt"))? == "hello"
+        let restored = std.sys.Fs.read(std.path.join(out, "big.bin"))?
+        assert restored.len() == big.len()
+        assert restored == big
+    }
+}
+
+test "v2 block ids match the original 16-hex-digit base64 form" {
+    // Buffer.from("0000000000000000", "ascii").toString("base64")
+    assert block_id(0) == "MDAwMDAwMDAwMDAwMDAwMA=="
+    // Buffer.from("0000000000000001", "ascii").toString("base64")
+    assert block_id(1) == "MDAwMDAwMDAwMDAwMDAwMQ=="
+    assert block_id(16) == "MDAwMDAwMDAwMDAwMDAxMA=="
+}
+
+test "streaming save uploads a large file in bounded chunks" {
+    let config = http.ClientReactorConfig.default()
+        .with_allow_http(true)
+        .with_allow_private_ips(true)
+    provide {
+        std.sys.Host,
+        std.tasks.PoolTasks,
+        http.LiteralLookup,
+        http.Client.Reactor(config),
+        http.Call.FromClient,
+    } {
+        let workspace = std.r#test.TempDir.with_prefix("fca-stream-")?
+        defer std.r#test.TempDir.close_quiet(move workspace)
+        let root = std.path.join(workspace.path(), "tree")
+        std.sys.Fs.make_dir_all(root)?
+        let big = noisy_bytes(3 * 1024 * 1024)
+        std.sys.Fs.write(std.path.join(root, "big.bin"), big)?
+        std.sys.write_text(std.path.join(root, "a.txt"), "hello")?
+        assert std.sys.Fs.lstat(std.path.join(root, "big.bin"))?.len == big.len()
+
+        let entries = walk_meta(root)?
+        let base = "http://127.0.0.1:18731"
+        let cache_id = reserve(base, "stream-key", "v1")?
+        let sent = save_stream_v1(base, cache_id, root, entries, 512 * 1024)?
+        assert sent > 2 * 1024 * 1024
+        assert commit(base, cache_id, sent)? == 204
+
+        // The service saw many parts, none larger than one chunk plus framing.
+        let stats_text = http.Call.execute(
+            http.ClientRequest.get("$base/stats/$cache_id"),
+        )?.text()?
+        let stats = std.json.decode<UploadStats>(stats_text)?
+        assert stats.parts > 4
+        assert stats.maxPart <= 512 * 1024 + STREAM_CHUNK + 64 * 1024
+
+        // And the reassembled archive restores the exact file.
+        let hit = lookup(base, "stream-key", "v1")?
+        let location = match hit {
+            .Some(entry) => entry.location,
+            .None => {
+                assert false
+                ""
+            },
+        }
+        let out = std.path.join(workspace.path(), "out")
+        std.sys.Fs.make_dir_all(out)?
+        restore_stream_meta_v1(location, out)?
+        let restored = std.sys.Fs.read(std.path.join(out, "big.bin"))?
+        assert restored.len() == big.len()
+        assert restored == big
+        assert std.sys.Fs.read_text(std.path.join(out, "a.txt"))? == "hello"
+    }
+}

@@ -1,0 +1,89 @@
+namespace fast_cache_core
+
+// Archive core spikes: tar writer/reader, gzip, std.sys.Fs, and the combined
+// vertical slice the action needs (minus walking and streaming).
+
+test "tar reader parses a written archive" {
+    let archive: Vec<u8> = []
+    let w = tar.Writer.for_format(tar.Format.Pax, tar.Options.standard())
+    w.write_entry(tar.Header.file("a.txt", 5), std.bytes.of_str("hello"), mut archive)?
+    w.finish(mut archive)?
+
+    let r = tar.Reader.new()
+    r.push(archive)
+    r.finish()
+    let first = try r.next()
+    assert first is .Ok(.Entry { .. })
+    let second = try r.next()
+    assert second is .Ok(.Data { .. })
+    let third = try r.next()
+    assert third is .Ok(.EntryEnd)
+    let fourth = try r.next()
+    assert fourth is .Ok(.End)
+}
+
+test "gzip round-trips bytes" {
+    let input: Vec<u8> = []
+    input.push_str("hello hello hello")
+    let gz = std.compress.gzip.compress(input)
+    assert !gz.is_empty()
+    let out = std.compress.gzip.decompress(gz, std.compress.gzip.DEFAULT_MAX_OUT)?
+    assert out.len() == input.len()
+}
+
+test "MemFs writes and reads" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/out/sub")?
+        std.sys.Fs.write("/out/a.txt", std.bytes.of_str("hi"))?
+        assert std.sys.Fs.read_text("/out/a.txt")? == "hi"
+    }
+}
+
+test "tar + gzip round-trips files through MemFs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src/sub")?
+        std.sys.write_text("/src/a.txt", "hello")?
+        std.sys.write_text("/src/sub/b.txt", "world")?
+
+        let archive: Vec<u8> = []
+        let w = tar.Writer.for_format(tar.Format.Pax, tar.Options.standard())
+        w.write_entry(tar.Header.dir("sub"), b"", mut archive)?
+        w.write_entry(tar.Header.file("a.txt", 5), std.bytes.of_str("hello"), mut archive)?
+        w.write_entry(tar.Header.file("sub/b.txt", 5), std.bytes.of_str("world"), mut archive)?
+        w.finish(mut archive)?
+
+        let gz = std.compress.gzip.compress(archive)
+        let restored = std.compress.gzip.decompress(gz, std.compress.gzip.DEFAULT_MAX_OUT)?
+        assert restored.len() == archive.len()
+
+        let r = tar.Reader.new()
+        r.push(restored)
+        r.finish()
+        let current = ""
+        let saw_end = false
+        loop {
+            match r.next()? {
+                .Entry { header } => {
+                    if header.kind is .Directory {
+                        std.sys.Fs.make_dir_all("/out/${header.path}")?
+                    } else {
+                        current = header.path.clone()
+                    }
+                },
+                .Data { at, len } => {
+                    let chunk = tar.Reader.buffer(r)[at..(at + len)].to_vec()
+                    std.sys.Fs.write("/out/$current", chunk)?
+                },
+                .EntryEnd => {},
+                .End => {
+                    saw_end = true
+                    break
+                },
+                .NeedMore => break,
+            }
+        }
+        assert saw_end
+        assert std.sys.Fs.read_text("/out/a.txt")? == "hello"
+        assert std.sys.Fs.read_text("/out/sub/b.txt")? == "world"
+    }
+}

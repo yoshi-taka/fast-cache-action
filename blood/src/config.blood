@@ -1,0 +1,146 @@
+namespace fast_cache_core
+
+/// Which cache service protocol the runner speaks.
+@derive(Copy, Eq, Show)
+pub enum CacheServiceVersion {
+    V1
+    V2
+}
+
+pub fn CacheServiceVersion.as_str(v: CacheServiceVersion) -> str {
+    match v {
+        .V1 => "v1",
+        .V2 => "v2",
+    }
+}
+
+/// The lowercased hostname of an absolute URL, or "" when it has none.
+/// Mirrors WHATWG `URL.hostname`: scheme and port are dropped, the host is
+/// already lowercased by the parser, and IPv6 hosts keep their brackets.
+pub fn url_hostname(value: str) -> str {
+    let parsed = std.url.parse(value.trim()) catch { std.Malformed { .. } => return "" }
+    let origin = parsed.origin()
+    if origin == "null" {
+        return ""
+    }
+    let scheme_end = origin.find("://") ?? 0
+    let rest = origin[(scheme_end + 3)..]
+    let host_end = if rest.starts_with("[") {
+        std.num.min((rest.find("]") ?? rest.len()) + 1, rest.len())
+    } else {
+        rest.find(":") ?? rest.len()
+    }
+    rest[..host_end].clone()
+}
+
+/// True when GITHUB_SERVER_URL points at a GitHub Enterprise Server host
+/// (not github.com, *.ghe.com or *.localhost).
+pub fn is_ghes(server_url: Option<str>) -> bool {
+    let server = match server_url {
+        .Some(v) => v,
+        .None => return false,
+    }
+    let host = url_hostname(server)
+    if host == "" || host == "github.com" {
+        return false
+    }
+    if host.ends_with(".ghe.com") || host.ends_with(".localhost") {
+        return false
+    }
+    true
+}
+
+pub fn get_cache_service_version(
+    ghes: bool,
+    v2_flag: bool,
+) -> CacheServiceVersion {
+    if ghes {
+        return .V1
+    }
+    if v2_flag { .V2 } else { .V1 }
+}
+
+priv fn non_empty(value: Option<str>) -> Option<str> {
+    match value {
+        .Some(text) => if text.is_empty() { .None } else { .Some(text.clone()) },
+        .None => .None,
+    }
+}
+
+pub fn get_cache_service_url(
+    version: CacheServiceVersion,
+    cache_url: Option<str>,
+    results_url: Option<str>,
+) -> str {
+    match version {
+        .V2 => non_empty(results_url) ?? "",
+        .V1 => non_empty(cache_url) ?? non_empty(results_url) ?? "",
+    }
+}
+
+/// True on a GitHub-hosted runner for `platform`.
+pub fn hosted_runner(env: std.sys.EnvMap, platform: std.os.Os) -> bool {
+    (env.get("GITHUB_ACTIONS") ?? "") == "true" &&
+        (env.get("RUNNER_ENVIRONMENT") ?? "") == "github-hosted" &&
+        (platform == .Linux || platform == .MacOs || platform == .Windows)
+}
+
+pub fn hosted_linux_runner(env: std.sys.EnvMap, platform: std.os.Os) -> bool {
+    platform == .Linux && hosted_runner(env, platform)
+}
+
+pub fn hosted_mac_runner(env: std.sys.EnvMap, platform: std.os.Os) -> bool {
+    platform == .MacOs && hosted_runner(env, platform)
+}
+
+pub fn hosted_windows_runner(env: std.sys.EnvMap, platform: std.os.Os) -> bool {
+    platform == .Windows && hosted_runner(env, platform)
+}
+
+pub fn is_feature_available(
+    version: CacheServiceVersion,
+    cache_url: Option<str>,
+    results_url: Option<str>,
+) -> bool {
+    match version {
+        .V2 => !(results_url ?? "").is_empty(),
+        .V1 => !(cache_url ?? "").is_empty(),
+    }
+}
+
+/// ACTIONS_CACHE_MODE, trimmed and lowercased.
+pub fn get_cache_mode(env: std.sys.EnvMap) -> str {
+    std.text.ascii_lower_str((env.get("ACTIONS_CACHE_MODE") ?? "").trim())
+}
+
+priv fn is_known_cache_mode(mode: str) -> bool {
+    mode == "none" || mode == "read" || mode == "write" || mode == "write-only"
+}
+
+pub fn is_cache_readable(mode: str) -> bool {
+    if !is_known_cache_mode(mode) {
+        return true
+    }
+    mode == "read" || mode == "write"
+}
+
+pub fn is_cache_writable(mode: str) -> bool {
+    if !is_known_cache_mode(mode) {
+        return true
+    }
+    mode == "write" || mode == "write-only"
+}
+
+@derive(Copy, Eq, Show)
+pub enum CacheConfigError {
+    MissingRuntimeToken
+}
+
+pub fn get_runtime_token(
+    token: Option<str>,
+) -> str fails { CacheConfigError } {
+    match token {
+        .Some(value) => value.clone(),
+        .None => fail CacheConfigError.MissingRuntimeToken,
+    }
+}

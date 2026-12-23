@@ -1,0 +1,151 @@
+namespace fast_cache_core
+
+// Bounded parallel ranged downloads for Azure Blob restores.
+//
+// The portable core of the range logic: header parsing, the adaptive window,
+// block sizing and concurrency policy. Network streaming stays in TypeScript.
+
+pub const MIB: u64 = 1024 * 1024
+/// Requested plus buffered payload is capped at this.
+pub const MAX_WINDOW_BYTES: u64 = 256 * MIB
+pub const MAX_CONCURRENCY: u64 = 32
+
+/// A parallel-download width accepted by the range policy.
+pub type Concurrency = u64 where self >= 1 && self <= MAX_CONCURRENCY
+
+@derive(Copy, Eq, Show)
+pub struct ContentRange {
+    pub start: u64
+    pub end: u64
+    pub total: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum RangeError {
+    Missing
+    Malformed
+    NonNumeric
+    Invalid { start: u64, end: u64, total: u64 }
+}
+
+pub fn RangeError.message(e: RangeError) -> str {
+    match e {
+        .Missing => "Range response has a missing Content-Range header",
+        .Malformed => "Range response has a missing or malformed Content-Range header",
+        .NonNumeric => "Range response has a non-numeric Content-Range header",
+        .Invalid { start, end, total } => "Range response has an invalid Content-Range ${start}-${end}/${total}",
+    }
+}
+
+priv fn parse_part(text: str) -> u64 fails { RangeError } {
+    let trimmed = text.trim()
+    if trimmed.is_empty() {
+        fail RangeError.Malformed
+    }
+    std.num.parse_u64(trimmed) catch { _ => fail RangeError.NonNumeric }
+}
+
+/// Parses `bytes START-END/TOTAL`, as in an Azure Blob range response.
+pub fn parse_content_range(
+    value: Option<str>,
+) -> ContentRange fails { RangeError } ensures { r => r.start <= r.end && r.end < r.total } {
+    let raw = match value {
+        .Some(v) => v.trim(),
+        .None => fail RangeError.Missing,
+    }
+    if !raw.starts_with("bytes") {
+        fail RangeError.Malformed
+    }
+    let rest = raw["bytes".len()..].trim()
+    let parts = rest.split("/")
+    if parts.len() != 2 {
+        fail RangeError.Malformed
+    }
+    let span = parts[0].split("-")
+    if span.len() != 2 {
+        fail RangeError.Malformed
+    }
+    let start = parse_part(span[0])?
+    let end = parse_part(span[1])?
+    let total = parse_part(parts[1])?
+    if end < start || total <= end {
+        fail RangeError.Invalid { start, end, total }
+    }
+    ContentRange { start, end, total }
+}
+
+/// One step of the adaptive window. If the consumer had to wait for a block it
+/// is starved and the window grows; if the consumer takes much longer than the
+/// download did, more in-flight ranges would only pile up and the window
+/// shrinks. Bounded to [2, max].
+pub fn adapt_window(
+    limit: u64,
+    max: u64,
+    consumer_ms: u64,
+    block_ms: u64,
+) -> u64 requires limit >= 2 && limit <= max ensures { r => r >= 2 && r <= max } {
+    if block_ms > 50 {
+        return std.num.min(max, limit + 1)
+    }
+    if consumer_ms > 100 && consumer_ms > block_ms * 2 {
+        return std.num.max(2, limit - 1)
+    }
+    limit
+}
+
+/// The configured block size when it is sane, else 8 MiB at high concurrency
+/// and 4 MiB for smaller windows.
+pub fn range_block_bytes(concurrency: u64, configured: Option<u64>) -> u64 ensures { r => r >= 64 * 1024 && r <= 128 * MIB } {
+    if configured is .Some(value) && value >= 64 * 1024 && value <= 128 * MIB {
+        return value
+    }
+    if concurrency >= 8 { 8 * MIB } else { 4 * MIB }
+}
+
+/// FAST_CACHE_RANGE_BLOCK_BYTES as a number, when it parses.
+pub fn parse_block_bytes(raw: Option<str>) -> Option<u64> {
+    let value = std.num.parse_u64((raw ?? "").trim()) catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .None,
+    }
+    .Some(value)
+}
+
+/// An explicit FAST_CACHE_DOWNLOAD_CONCURRENCY value, bounded to [1, 32].
+pub fn parse_download_concurrency(raw: Option<str>) -> Concurrency {
+    let text = (raw ?? "").trim()
+    let value = std.num.parse_u64(text) catch {
+        std.Malformed { .. } | std.Overflow { .. } => 0,
+    }
+    if value >= 1 && value <= MAX_CONCURRENCY { Concurrency(value) } else { 1 }
+}
+
+/// An explicit FAST_CACHE_DOWNLOAD_CONCURRENCY wins. GitHub-hosted Linux
+/// runners use sixteen requests; macOS and Windows runners use eight.
+/// Elsewhere one GET.
+pub fn download_concurrency(
+    env: std.sys.EnvMap,
+    platform: std.os.Os,
+) -> u64 ensures { r => r >= 1 && r <= MAX_CONCURRENCY } {
+    if env.get("FAST_CACHE_DOWNLOAD_CONCURRENCY") is .Some(raw) {
+        return parse_download_concurrency(.Some(raw))
+    }
+    if hosted_linux_runner(env, platform) {
+        return 16
+    }
+    if hosted_mac_runner(env, platform) {
+        return 8
+    }
+    if hosted_windows_runner(env, platform) {
+        return 8
+    }
+    1
+}
+
+/// The cache service hands out signed Azure Blob URLs; other hosts stay single.
+pub fn is_azure_blob_url(value: str) -> bool {
+    let parsed = std.url.parse(value.trim()) catch { std.Malformed { .. } => return false }
+    if !parsed.origin().starts_with("https://") {
+        return false
+    }
+    url_hostname(value).ends_with(".blob.core.windows.net")
+}

@@ -1,0 +1,317 @@
+namespace fast_cache_core
+
+// Archive helpers shared by the entry point and the tests.
+
+/// Absolute paths under `dir`, with a dir flag. Children come before their
+/// parent directory; extraction creates parents on demand.
+pub fn walk_tree(
+    dir: str,
+    mut out: Vec<(str, bool)>,
+) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(dir)? {
+        let child = std.path.join(dir, e.name)
+        let is_dir = e.kind is .Dir
+        if is_dir {
+            walk_tree(child, mut out)?
+        }
+        out.push((child, is_dir))
+    }
+}
+
+/// Paths under `root` relative to it, ready for tar entries.
+pub fn walk_relative(
+    root: str,
+) -> Vec<(str, bool)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let absolute: Vec<(str, bool)> = []
+    walk_tree(root, mut absolute)?
+    let relative: Vec<(str, bool)> = []
+    for e in absolute {
+        relative.push((std.path.relative(root, e.0), e.1))
+    }
+    relative
+}
+
+/// The kind of a tree entry as the archive sees it.
+@derive(Copy, Eq, Show)
+pub enum EntryKind {
+    Dir
+    File
+    Symlink
+    Hardlink
+}
+
+/// One tree entry with the metadata a cache archive must preserve.
+@derive(Eq, Show)
+pub struct TreeEntry {
+    pub path: str
+    pub kind: EntryKind
+    pub size: u64
+    pub mode: u32
+    /// Nanoseconds since the epoch.
+    pub mtime_ns: i64
+    /// Symlink target, or the first path of a hardlinked file.
+    pub link: str
+}
+
+/// `root`'s tree with metadata. A regular file whose inode was seen before
+/// becomes a hardlink to the first path.
+pub fn walk_meta(
+    root: str,
+) -> Vec<TreeEntry> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<TreeEntry> = []
+    let seen: Map<u64, str> = Map.new()
+    walk_meta_in(root, root, mut out, mut seen)?
+    out
+}
+
+priv fn walk_meta_in(
+    root: str,
+    dir: str,
+    mut out: Vec<TreeEntry>,
+    mut seen: Map<u64, str>,
+) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(dir)? {
+        let full = std.path.join(dir, e.name)
+        let st = std.sys.Fs.lstat(full)?
+        let rel = std.path.relative(root, full)
+        let mode = st.mode.to_u32()
+        let mtime_ns = st.modified.ns
+        match st.kind {
+            .Dir => {
+                out.push(TreeEntry {
+                    path: rel.clone(), kind: .Dir, size: 0, mode, mtime_ns, link: "",
+                })
+                walk_meta_in(root, full, mut out, mut seen)?
+            },
+            .Symlink => out.push(TreeEntry {
+                path: rel,
+                kind: .Symlink,
+                size: 0,
+                mode,
+                mtime_ns,
+                link: std.sys.Fs.read_link(full)?,
+            }),
+            .File => {
+                let first = seen.lookup(st.inode)
+                if first is .Some(target) {
+                    out.push(TreeEntry {
+                        path: rel, kind: .Hardlink, size: st.len, mode, mtime_ns, link: target,
+                    })
+                } else {
+                    seen.insert(st.inode, rel.clone())
+                    out.push(TreeEntry {
+                        path: rel, kind: .File, size: st.len, mode, mtime_ns, link: "",
+                    })
+                }
+            },
+            .Other => {},
+        }
+    }
+}
+
+/// A tar of `entries` under `base`, directories first, metadata preserved.
+pub fn build_tar_meta(
+    mut entries: Vec<TreeEntry>,
+    base: str,
+) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError, tar.Error } {
+    entries.sort_by { a, b =>
+        let a_dir: u64 = if a.kind is .Dir { 0 } else { 1 }
+        let b_dir: u64 = if b.kind is .Dir { 0 } else { 1 }
+        if a_dir != b_dir { a_dir.cmp(b_dir) } else { std.text.cmp(a.path, b.path) }
+    }
+    let out: Vec<u8> = []
+    let w = tar.Writer.for_format(tar.Format.Pax, tar.Options.standard())
+    for e in entries {
+        let header = match e.kind {
+            .Dir => tar.Header.dir(e.path),
+            .File => tar.Header.file(e.path, e.size),
+            .Symlink => tar.Header.symlink(e.path, e.link),
+            .Hardlink => tar.Header.hardlink(e.path, e.link),
+        }
+        header.mode = e.mode
+        header.mtime = e.mtime_ns / 1_000_000_000
+        header.mtime_nsec = (e.mtime_ns % 1_000_000_000).to_u32()
+        let data: Vec<u8> = if e.kind is .File {
+            std.sys.Fs.read(std.path.join(base, e.path))?
+        } else {
+            []
+        }
+        w.write_entry(header, data, mut out)?
+    }
+    w.finish(mut out)?
+    out
+}
+
+/// A tar of `entries` under `base`, paths relative to it.
+pub fn build_tar(
+    entries: Vec<(str, bool)>,
+    base: str,
+) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError, tar.Error } {
+    let out: Vec<u8> = []
+    let w = tar.Writer.for_format(tar.Format.Pax, tar.Options.standard())
+    for e in entries {
+        if e.1 {
+            w.write_entry(tar.Header.dir(e.0), b"", mut out)?
+        } else {
+            let data = std.sys.Fs.read(std.path.join(base, e.0))?
+            w.write_entry(tar.Header.file(e.0, data.len()), data, mut out)?
+        }
+    }
+    w.finish(mut out)?
+    out
+}
+
+/// Seconds and nanoseconds of a header timestamp as nanoseconds since the
+/// epoch.
+priv fn header_mtime_ns(h: tar.Header) -> i64 {
+    h.mtime * 1_000_000_000 + h.mtime_nsec.to_i64()
+}
+
+/// Push-based tar extractor: feed archive bytes, entries land under `root`.
+/// Holds one tar block plus the current entry's data, never the archive.
+/// With `preserve`, modes, mtimes, symlinks and hardlinks are restored.
+pub struct TarExtractor {
+    reader: tar.Reader,
+    root: str,
+    current: str,
+    pending: std.bytes.Bytes,
+    preserve: bool,
+    mode: u32,
+    mtime_ns: i64,
+    /// Directory mtimes applied at finish, after children change them.
+    dirs: Vec<(str, i64)>,
+    /// Hardlinks created at finish, when every target exists.
+    links: Vec<(str, str)>,
+}
+
+pub fn TarExtractor.new(root: str) -> TarExtractor {
+    TarExtractor.new_with(root, false)
+}
+
+pub fn TarExtractor.new_preserving(root: str) -> TarExtractor {
+    TarExtractor.new_with(root, true)
+}
+
+priv fn TarExtractor.new_with(root: str, preserve: bool) -> TarExtractor {
+    TarExtractor {
+        reader: tar.Reader.new(),
+        root: root.clone(),
+        current: "",
+        pending: std.bytes.Bytes.new(),
+        preserve,
+        mode: 0,
+        mtime_ns: 0,
+        dirs: [],
+        links: [],
+    }
+}
+
+/// Feed more archive bytes and drain every complete entry.
+pub fn TarExtractor.push(
+    mut x: TarExtractor,
+    chunk: [u8],
+) needs { std.sys.Fs } fails { std.sys.IoError, tar.Error } {
+    tar.Reader.push(mut x.reader, chunk)
+    TarExtractor.drain(mut x)?
+}
+
+/// Signal end of input, drain the rest, and apply deferred metadata.
+pub fn TarExtractor.finish(
+    mut x: TarExtractor,
+) needs { std.sys.Fs } fails { std.sys.IoError, tar.Error } {
+    tar.Reader.finish(mut x.reader)
+    TarExtractor.drain(mut x)?
+    // Directory mtimes last: writing children changed them.
+    for d in x.dirs {
+        std.sys.Fs.set_times_nofollow(d.0, .Omit, .At { value: std.time.Timestamp { ns: d.1 } })?
+    }
+    // Hardlinks last: their targets exist by now.
+    for l in x.links {
+        std.sys.Fs.link_os(std.path.OsPath.from_str(l.1), std.path.OsPath.from_str(l.0))?
+    }
+}
+
+priv fn TarExtractor.drain(
+    mut x: TarExtractor,
+) needs { std.sys.Fs } fails { std.sys.IoError, tar.Error } {
+    loop {
+        match tar.Reader.next(mut x.reader)? {
+            .Entry { header } => {
+                let full = std.path.join(x.root, header.path)
+                match header.kind {
+                    .Directory => {
+                        std.sys.Fs.make_dir_all(full)?
+                        if x.preserve {
+                            x.dirs.push((full, header_mtime_ns(header)))
+                        }
+                        x.current = ""
+                    },
+                    .Symlink => {
+                        if x.preserve {
+                            std.sys.Fs.symlink(header.link, full)?
+                        }
+                        x.current = ""
+                    },
+                    .Hardlink => {
+                        if x.preserve {
+                            x.links.push((full, std.path.join(x.root, header.link)))
+                        }
+                        x.current = ""
+                    },
+                    _ => {
+                        x.current = full
+                        x.mode = header.mode
+                        x.mtime_ns = header_mtime_ns(header)
+                        std.sys.Fs.make_dir_all(std.path.parent(x.current) ?? x.root)?
+                        x.pending.clear()
+                    },
+                }
+            },
+            .Data { at, len } => x.pending.push_bytes(tar.Reader.buffer(x.reader)[at..(at + len)]),
+            .EntryEnd => {
+                if !x.current.is_empty() {
+                    if x.preserve {
+                        let fd = std.sys.Fs.open_mode_os(
+                            std.path.OsPath.from_str(x.current),
+                            .ReadWriteCreate,
+                            x.mode,
+                        )?
+                        defer std.sys.Fs.close_quiet(move fd)
+                        std.sys.Fs.write_all(fd, x.pending.view_of())?
+                        std.sys.Fs.set_times_nofollow(
+                            x.current,
+                            .Omit,
+                            .At { value: std.time.Timestamp { ns: x.mtime_ns } },
+                        )?
+                    } else {
+                        std.sys.Fs.write(x.current, x.pending.view_of().to_vec())?
+                    }
+                    x.current = ""
+                    x.pending.clear()
+                }
+            },
+            .End => break,
+            .NeedMore => break,
+        }
+    }
+}
+
+/// Extracts a whole tar under `root`.
+pub fn extract_tar(
+    data: [u8],
+    root: str,
+) needs { std.sys.Fs } fails { std.sys.IoError, tar.Error } {
+    let x = TarExtractor.new(root)
+    TarExtractor.push(mut x, data)?
+    TarExtractor.finish(mut x)?
+}
+
+/// Extracts a whole tar under `root`, restoring modes, mtimes and links.
+pub fn extract_tar_meta(
+    data: [u8],
+    root: str,
+) needs { std.sys.Fs } fails { std.sys.IoError, tar.Error } {
+    let x = TarExtractor.new_preserving(root)
+    TarExtractor.push(mut x, data)?
+    TarExtractor.finish(mut x)?
+}

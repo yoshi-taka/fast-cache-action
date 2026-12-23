@@ -1,0 +1,50 @@
+namespace fast_cache_core
+
+test "matches the upstream cache version algorithm" {
+    let paths = ["node_modules", "dist"]
+    assert get_cache_version(paths, .Some(.ZstdWithoutLong), false, .Linux) ==
+        expected_version(["node_modules", "dist", "zstd-without-long", "1.0"])
+    assert get_cache_version(paths, .Some(.Gzip), false, .Linux) ==
+        expected_version(["node_modules", "dist", "gzip", "1.0"])
+}
+
+test "adds windows-only on Windows unless cross-os is enabled" {
+    assert get_cache_version(["node_modules"], .Some(.ZstdWithoutLong), false, .Windows) ==
+        expected_version(["node_modules", "zstd-without-long", "windows-only", "1.0"])
+    assert get_cache_version(["node_modules"], .Some(.ZstdWithoutLong), true, .Windows) ==
+        expected_version(["node_modules", "zstd-without-long", "1.0"])
+}
+
+test "an absent compression method is not included" {
+    assert get_cache_version(["a"], .None, false, .Linux) ==
+        expected_version(["a", "1.0"])
+}
+
+test "compression override is honoured" {
+    assert compression_override(.Some("gzip")) is .Some(.Gzip)
+    assert compression_override(.Some("zstd")) is .Some(.ZstdWithoutLong)
+    assert compression_override(.Some(" ZSTD-Without-Long ")) is .Some(.ZstdWithoutLong)
+    assert compression_override(.Some("brotli")) is .None
+    assert compression_override(.None) is .None
+}
+
+test "detect compression method prefers the override, then zstd on PATH" {
+    let empty = test_env([])
+    assert detect_compression_method(empty, false) is .Gzip
+    assert detect_compression_method(empty, true) is .ZstdWithoutLong
+    let gzip = test_env([("FAST_CACHE_COMPRESSION", "gzip")])
+    assert detect_compression_method(gzip, true) is .Gzip
+    let zstd = test_env([("FAST_CACHE_COMPRESSION", "zstd")])
+    assert detect_compression_method(zstd, false) is .ZstdWithoutLong
+    let unknown = test_env([("FAST_CACHE_COMPRESSION", "brotli")])
+    assert detect_compression_method(unknown, true) is .ZstdWithoutLong
+}
+
+test "matches known upstream version hashes" {
+    assert get_cache_version(["node_modules"], .Some(.ZstdWithoutLong), false, .Linux) ==
+        "7fcda33c1e1d849a13bcc06f49b9ab64efc01ca9dabe4d7a8d0d387feef4fc88"
+    assert get_cache_version(["node_modules"], .Some(.ZstdWithoutLong), false, .Windows) ==
+        "809ada9ac328ef09e7a0035d561946e904cc9cb3e1af153caf2fb96ccee78675"
+    assert get_cache_version(["path/to/cache"], .Some(.Gzip), false, .Linux) ==
+        "a923f2b503cb268cbcc22563c290db8fb8c1231beb07e81c640323a47490b493"
+}

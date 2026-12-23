@@ -1,0 +1,282 @@
+namespace fast_cache_core
+
+// Path resolution with @actions/glob-compatible semantics, ported from
+// src/archive/paths.ts:
+//  - patterns are newline separated, `#` starts a comment, `!` negates
+//  - `~` expands to the user's home directory
+//  - hidden files are included (dot: true)
+//  - symbolic links are followed while matching, never traversed
+//  - a literal directory is returned as a single root and tar recurses it
+
+@derive(Eq, Show)
+pub struct PatternError {
+    pub pattern: str
+}
+
+pub fn PatternError.message(e: PatternError) -> str {
+    "Invalid pattern '${e.pattern}'. Relative pathing '.' and '..' is not allowed."
+}
+
+/// True when the pattern contains a glob metacharacter.
+pub fn has_magic(value: str) -> bool {
+    value.contains("*") || value.contains("?") || value.contains("[")
+}
+
+/// Strips any number of `!` markers, each followed by whitespace, and
+/// reports whether an odd number of them negates the pattern.
+pub fn split_pattern(raw: str) -> (bool, str) {
+    let text = raw.trim()
+    let at: u64 = 0
+    let negate = false
+    loop {
+        let rest = text[at..].trim_start()
+        if rest.is_empty() || rest.byte(0) != '!' {
+            return (negate, rest.clone())
+        }
+        negate = !negate
+        at = text.len() - rest.len() + 1
+    }
+}
+
+priv fn expand_home(value: str, home: str) -> str {
+    if value == "~" {
+        return home.clone()
+    }
+    if value.starts_with("~/") || value.starts_with("~\\") {
+        return std.path.join(home, value[2..].clone())
+    }
+    value.clone()
+}
+
+/// Trims, expands `~`, and rejects `.`/`..` path segments (a leading `./`
+/// is harmless and allowed), like the original.
+pub fn normalize_pattern(pattern: str, home: str) -> str fails { PatternError } {
+    let value = pattern.trim()
+    if value.is_empty() {
+        return value
+    }
+    value = expand_home(value, home)
+    let segments = value.replace("\\", "/").split("/")
+    for i in 0..segments.len() {
+        if segments[i] == ".." || (segments[i] == "." && i != 0) {
+            fail PatternError { pattern: pattern.clone() }
+        }
+    }
+    value
+}
+
+/// `@actions/glob`-style match: `*` and `?` stay within one path segment,
+/// `**` crosses segments (`**/` may match zero), `[...]` is a character
+/// class (`[!...]`/`[^...]` negate it).
+pub fn glob_match(pattern: str, value: str) -> bool {
+    match_at(pattern.replace("\\", "/"), 0, value.replace("\\", "/"), 0)
+}
+
+priv fn match_at(pattern: str, pi: u64, value: str, vi: u64) -> bool {
+    if pi >= pattern.len() {
+        return vi >= value.len()
+    }
+    let c = pattern.byte(pi)
+    if c == '*' {
+        if pi + 1 < pattern.len() && pattern.byte(pi + 1) == '*' {
+            let after = pi + 2
+            if after < pattern.len() && pattern.byte(after) == '/' {
+                // `**/` matches zero or more whole segments.
+                if match_at(pattern, after + 1, value, vi) {
+                    return true
+                }
+                for k in vi..value.len() {
+                    if value.byte(k) == '/' && match_at(pattern, after + 1, value, k + 1) {
+                        return true
+                    }
+                }
+                return false
+            }
+            for k in vi..=value.len() {
+                if match_at(pattern, after, value, k) {
+                    return true
+                }
+            }
+            return false
+        }
+        // `*` stops at a segment boundary.
+        for k in vi..=value.len() {
+            if match_at(pattern, pi + 1, value, k) {
+                return true
+            }
+            if k < value.len() && value.byte(k) == '/' {
+                return false
+            }
+        }
+        return false
+    }
+    if c == '?' {
+        return vi < value.len() && value.byte(vi) != '/' &&
+            match_at(pattern, pi + 1, value, vi + 1)
+    }
+    if c == '[' {
+        // Find the closing bracket the way the original does: an optional
+        // `!`/`^`, a `]` directly after it is literal, then the first `]`.
+        let end = pi + 1
+        if end < pattern.len() && (pattern.byte(end) == '!' || pattern.byte(end) == '^') {
+            end += 1
+        }
+        if end < pattern.len() && pattern.byte(end) == ']' {
+            end += 1
+        }
+        while end < pattern.len() && pattern.byte(end) != ']' {
+            end += 1
+        }
+        if end >= pattern.len() {
+            // An unterminated `[` is a literal.
+            return vi < value.len() && value.byte(vi) == '[' &&
+                match_at(pattern, pi + 1, value, vi + 1)
+        }
+        if vi >= value.len() {
+            return false
+        }
+        let negated = pattern.byte(pi + 1) == '!'
+        let body_start = if negated { pi + 2 } else { pi + 1 }
+        if !class_matches(pattern[body_start..end], negated, value.byte(vi)) {
+            return false
+        }
+        return match_at(pattern, end + 1, value, vi + 1)
+    }
+    vi < value.len() && value.byte(vi) == c && match_at(pattern, pi + 1, value, vi + 1)
+}
+
+priv fn class_matches(body: str, negated: bool, ch: u8) -> bool {
+    let hit = false
+    let i: u64 = 0
+    while i < body.len() {
+        if i + 2 < body.len() && body.byte(i + 1) == '-' {
+            if ch >= body.byte(i) && ch <= body.byte(i + 2) {
+                hit = true
+            }
+            i += 3
+        } else {
+            if ch == body.byte(i) {
+                hit = true
+            }
+            i += 1
+        }
+    }
+    if negated { !hit } else { hit }
+}
+
+/// The literal directory prefix of an absolute pattern and the rest.
+priv fn literal_prefix(absolute: str) -> (str, str) {
+    let parts = absolute.split("/")
+    let root = ""
+    let last: u64 = 0
+    for i in 1..parts.len() {
+        if has_magic(parts[i]) {
+            break
+        }
+        root.push("/")
+        root.push(parts[i].clone())
+        last = i
+    }
+    let rest = ""
+    for i in (last + 1)..parts.len() {
+        if i > last + 1 {
+            rest.push("/")
+        }
+        rest.push(parts[i].clone())
+    }
+    (if root.is_empty() { "/" } else { root }, rest)
+}
+
+/// True when a path or a symlink target exists.
+priv fn exists_following(path: str) -> bool needs { std.sys.Fs } {
+    let _ = std.sys.Fs.stat(path) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    true
+}
+
+/// Expand one absolute pattern into existing absolute paths.
+priv fn expand_pattern(absolute: str) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    let (root, rest) = literal_prefix(absolute)
+    if rest.is_empty() {
+        if exists_following(root) {
+            found.push(root)
+        }
+        return found
+    }
+    let root_stat = std.sys.Fs.stat(root) catch {
+        std.sys.IoError { .. } => return found,
+    }
+    if !(root_stat.kind is .Dir) {
+        return found
+    }
+    let walked: Vec<(str, bool)> = []
+    walk_tree(root, mut walked) ?? return found
+    for e in walked {
+        let rel = std.path.relative(root, e.0)
+        if glob_match(rest, rel) && exists_following(e.0) {
+            found.push(e.0.clone())
+        }
+    }
+    // An explicit trailing globstar matches the directory before it too.
+    if rest.ends_with("**") && (rest.len() == 2 || rest.byte(rest.len() - 3) == '/') {
+        found.push(root.clone())
+    }
+    found
+}
+
+/// Expand the action's `path` patterns into absolute filesystem roots,
+/// sorted and deduplicated.
+pub fn resolve_paths(
+    env: std.sys.EnvMap,
+    workspace: str,
+) -> Vec<str> needs { std.sys.Fs } fails { PatternError } {
+    let home = env.get("HOME") ?? ""
+    let positives: Vec<str> = []
+    let negatives: Vec<str> = []
+    for raw in input_lines(env.get("INPUT_PATH") ?? "") {
+        if raw.is_empty() || raw.starts_with("#") {
+            continue
+        }
+        let (negate, value) = split_pattern(raw)
+        if value.is_empty() {
+            continue
+        }
+        let normalized = normalize_pattern(value, home)?
+        let absolute = if normalized.starts_with("/") {
+            normalized
+        } else {
+            std.path.join(workspace, normalized)
+        }
+        if negate {
+            negatives.push(absolute)
+        } else {
+            positives.push(absolute)
+        }
+    }
+    let matched: Vec<str> = []
+    for absolute in positives {
+        for item in expand_pattern(absolute) {
+            matched.push(item.clone())
+        }
+    }
+    matched.sort()
+    let filtered: Vec<str> = []
+    for candidate in matched {
+        if filtered.len() > 0 && filtered[filtered.len() - 1] == candidate {
+            continue
+        }
+        let excluded = for negative in negatives {
+            if glob_match(negative, candidate) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !excluded {
+            filtered.push(candidate.clone())
+        }
+    }
+    filtered
+}

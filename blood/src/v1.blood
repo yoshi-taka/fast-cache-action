@@ -1,0 +1,74 @@
+namespace fast_cache_core
+
+// Legacy `_apis/artifactcache` client (v1), shared by the CLI and the tests.
+
+/// A cache entry as the v1 service reports it.
+@derive(Eq, Show)
+pub struct V1Entry {
+    pub key: str
+    pub location: str
+}
+
+/// POST a new cache reservation and return its id.
+pub fn reserve(
+    base: str,
+    key: str,
+    version: str,
+) -> u64 needs { http.Call } fails { http.ClientError, std.json.Bad } {
+    let req = http.ClientRequest.post("$base/_apis/artifactcache/caches")
+        .with_json_body("{\"key\":\"$key\",\"version\":\"$version\"}")
+    let resp = http.Call.execute(req)?
+    let text = resp.text()?
+    std.json.Cursor.new(std.bytes.of_str(text)).field("cacheId")?.as_u64()?
+}
+
+/// PATCH one chunk and return the response status.
+pub fn upload(
+    base: str,
+    cache_id: u64,
+    data: [u8],
+) -> u16 needs { http.Call } fails { http.ClientError, http.InvalidHeader } {
+    let req = http.ClientRequest.patch("$base/_apis/artifactcache/caches/$cache_id")
+        .with_header("Content-Type", "application/octet-stream")?
+        .with_header("Content-Range", "bytes 0-${data.len() - 1}/*")?
+        .with_bytes_body(data.to_vec())
+    let resp = http.Call.execute(req)?
+    resp.status
+}
+
+/// Commit the reservation and return the response status.
+pub fn commit(
+    base: str,
+    cache_id: u64,
+    size: u64,
+) -> u16 needs { http.Call } fails { http.ClientError } {
+    let req = http.ClientRequest.post("$base/_apis/artifactcache/caches/$cache_id")
+        .with_json_body("{\"size\":$size}")
+    let resp = http.Call.execute(req)?
+    resp.status
+}
+
+/// Look an entry up by key prefix; a 204 is a miss.
+pub fn lookup(
+    base: str,
+    keys: str,
+    version: str,
+) -> Option<V1Entry> needs { http.Call } fails { http.ClientError, std.json.Bad } {
+    let req = http.ClientRequest.get("$base/_apis/artifactcache/cache?keys=$keys&version=$version")
+    let resp = http.Call.execute(req)?
+    if resp.status == 204 {
+        return .None
+    }
+    let text = resp.text()?
+    let cursor = std.json.Cursor.new(std.bytes.of_str(text))
+    .Some(V1Entry {
+        key: cursor.field("cacheKey")?.as_str()?,
+        location: cursor.field("archiveLocation")?.as_str()?,
+    })
+}
+
+/// GET a signed URL and return its bytes.
+pub fn download(location: str) -> Vec<u8> needs { http.Call } fails { http.ClientError } {
+    let resp = http.Call.execute(http.ClientRequest.get(location))?
+    resp.bytes().to_vec()
+}

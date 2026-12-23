@@ -1,0 +1,22 @@
+namespace fast_cache_core
+
+/// Wire names participate in cache version hashing, so keep them stable.
+@derive(Copy, Eq, Show)
+pub enum CompressionMethod {
+    Gzip
+    ZstdWithoutLong
+}
+
+pub fn CompressionMethod.as_str(m: CompressionMethod) -> str {
+    match m {
+        .Gzip => "gzip",
+        .ZstdWithoutLong => "zstd-without-long",
+    }
+}
+
+/// Cache version salt; part of the lookup key since @actions/cache 1.0.
+pub const VERSION_SALT: str = "1.0"
+
+pub const USER_AGENT: str = "@actions/cache-6.2.0"
+
+pub const TWIRP_SERVICE: str = "github.actions.results.api.v1.CacheService"

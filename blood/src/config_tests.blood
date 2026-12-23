@@ -1,0 +1,84 @@
+namespace fast_cache_core
+
+test "hostname parsing drops scheme, port and case" {
+    assert url_hostname("https://github.com") == "github.com"
+    assert url_hostname("HTTPS://GITHUB.COM/path?q=1") == "github.com"
+    assert url_hostname("http://user:pass@Example.COM:8080/x") == "example.com"
+    assert url_hostname("https://[::1]:8080/x") == "[::1]"
+    assert url_hostname("not a url") == ""
+}
+
+test "GHES detection" {
+    assert !is_ghes(.None)
+    assert !is_ghes(.Some("https://github.com"))
+    assert !is_ghes(.Some("https://GitHub.com/"))
+    assert !is_ghes(.Some("https://company.ghe.com"))
+    assert !is_ghes(.Some("https://github.localhost"))
+    assert is_ghes(.Some("https://ghe.example.com"))
+    assert is_ghes(.Some("https://github.com.evil.test"))
+}
+
+test "cache service version: GHES forces v1, else the v2 flag decides" {
+    assert get_cache_service_version(true, true) is .V1
+    assert get_cache_service_version(false, true) is .V2
+    assert get_cache_service_version(false, false) is .V1
+    assert CacheServiceVersion.V1.as_str() == "v1"
+    assert CacheServiceVersion.V2.as_str() == "v2"
+}
+
+test "cache service URL follows the service version and non-empty values" {
+    assert get_cache_service_url(.V2, .Some("http://cache"), .Some("http://results")) ==
+        "http://results"
+    assert get_cache_service_url(.V2, .Some("http://cache"), .None) == ""
+    assert get_cache_service_url(.V2, .None, .Some("")) == ""
+    assert get_cache_service_url(.V1, .Some("http://cache"), .Some("http://results")) ==
+        "http://cache"
+    assert get_cache_service_url(.V1, .None, .Some("http://results")) ==
+        "http://results"
+    assert get_cache_service_url(.V1, .Some(""), .Some("http://results")) ==
+        "http://results"
+    assert get_cache_service_url(.V1, .None, .None) == ""
+}
+
+test "hosted runner detection is platform-specific" {
+    let hosted = test_env([
+        ("GITHUB_ACTIONS", "true"),
+        ("RUNNER_ENVIRONMENT", "github-hosted"),
+    ])
+    assert hosted_linux_runner(hosted, .Linux)
+    assert !hosted_linux_runner(hosted, .MacOs)
+    assert hosted_mac_runner(hosted, .MacOs)
+    assert !hosted_mac_runner(hosted, .Windows)
+    assert hosted_windows_runner(hosted, .Windows)
+    assert !hosted_windows_runner(hosted, .Linux)
+    let self_hosted = test_env([
+        ("GITHUB_ACTIONS", "true"),
+        ("RUNNER_ENVIRONMENT", "self-hosted"),
+    ])
+    assert !hosted_runner(self_hosted, .Linux)
+    assert !hosted_runner(test_env([]), .Linux)
+}
+
+test "feature availability needs the URL of the active service version" {
+    assert is_feature_available(.V2, .Some("http://cache"), .Some("http://results"))
+    assert !is_feature_available(.V2, .Some("http://cache"), .None)
+    assert is_feature_available(.V1, .Some("http://cache"), .None)
+    assert !is_feature_available(.V1, .None, .Some("http://results"))
+    assert !is_feature_available(.V1, .Some(""), .None)
+}
+
+test "cache mode gates reads and writes" {
+    assert get_cache_mode(test_env([])) == ""
+    assert get_cache_mode(test_env([("ACTIONS_CACHE_MODE", " READ ")])) == "read"
+    assert !is_cache_readable("none") && !is_cache_writable("none")
+    assert is_cache_readable("read") && !is_cache_writable("read")
+    assert is_cache_readable("write") && is_cache_writable("write")
+    assert !is_cache_readable("write-only") && is_cache_writable("write-only")
+    assert is_cache_readable("") && is_cache_writable("")
+    assert is_cache_readable("something-new") && is_cache_writable("something-new")
+}
+
+test "runtime token is required" {
+    assert get_runtime_token(.Some("token"))? == "token"
+    assert (try get_runtime_token(.None)) is .Err(.MissingRuntimeToken)
+}

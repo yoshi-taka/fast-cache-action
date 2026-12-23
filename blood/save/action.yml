@@ -1,0 +1,30 @@
+name: "Fast Cache (Blood) - save"
+description: "Save a cache entry with the Blood implementation of fast-cache-action"
+author: "fast-cache-action contributors"
+
+# Composite action: no post step, so this runs as its own step, like the
+# repository's /save sub-action.
+
+inputs:
+  path:
+    description: "Files, directories, or wildcard patterns to save"
+    required: true
+  key:
+    description: "Explicit key used to save the cache entry"
+    required: true
+  enableCrossOsArchive:
+    description: "When true, allow the archive to be restored on another operating system"
+    default: "false"
+    required: false
+
+runs:
+  using: "composite"
+  steps:
+    - shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_KEY: ${{ inputs.key }}
+        INPUT_ENABLECROSSOSARCHIVE: ${{ inputs.enableCrossOsArchive }}
+      run: |
+        bin="$(bash "${{ github.action_path }}/../bin/select-bin.sh")"
+        "${{ github.action_path }}/../bin/$bin" save-only

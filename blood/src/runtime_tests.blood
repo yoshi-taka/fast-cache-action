@@ -1,0 +1,37 @@
+namespace fast_cache_core
+
+test "input names are uppercased with underscores" {
+    assert input_name("path") == "INPUT_PATH"
+    assert input_name("restore keys") == "INPUT_RESTORE_KEYS"
+}
+
+test "workflow command escaping" {
+    assert escape_data("50%") == "50%25"
+    assert escape_data("a\nb\rc") == "a%0Ab%0Dc"
+    assert escape_property("a:b,c%") == "a%3Ab%2Cc%25"
+    assert escape_property("plain") == "plain"
+}
+
+test "multiline input keeps ! markers and drops empties" {
+    let lines = input_lines("a\n b \n\n! c\n!x")
+    assert lines.len() == 4
+    assert lines[0] == "a"
+    assert lines[1] == "b"
+    assert lines[2] == "!c"
+    assert lines[3] == "!x"
+    assert input_lines("").len() == 0
+}
+
+test "boolean inputs are case-insensitive" {
+    assert get_boolean_input("true")
+    assert get_boolean_input("TRUE")
+    assert !get_boolean_input("false")
+    assert !get_boolean_input("")
+}
+
+test "exact key match ignores case, keeps accents" {
+    assert is_exact_key_match("Key-1", "key-1")
+    assert !is_exact_key_match("key-1", "key-2")
+    // Documented limitation: only ASCII case is folded.
+    assert !is_exact_key_match("café", "CAFÉ")
+}

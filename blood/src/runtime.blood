@@ -1,0 +1,45 @@
+namespace fast_cache_core
+
+/// `INPUT_<NAME>`: spaces become underscores and letters are uppercased.
+pub fn input_name(name: str) -> str ensures { r => r.starts_with("INPUT_") } {
+    "INPUT_${std.text.ascii_upper_str(name.replace(" ", "_"))}"
+}
+
+/// Workflow-command data escaping: %, CR and LF.
+pub fn escape_data(value: str) -> str ensures { r => r.len() >= value.len() } {
+    value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+}
+
+/// Workflow-command property escaping: data plus : and ,.
+pub fn escape_property(value: str) -> str ensures { r => r.len() >= value.len() } {
+    escape_data(value).replace(":", "%3A").replace(",", "%2C")
+}
+
+/// A multiline action input: one trimmed entry per line, a leading `!`
+/// marker kept with its remainder trimmed, and empty entries dropped.
+pub fn input_lines(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in raw.split("\n") {
+        let item = if line.starts_with("!") {
+            "!${line[1..].trim()}"
+        } else {
+            line.trim()
+        }
+        if !item.is_empty() {
+            out.push(item)
+        }
+    }
+    out
+}
+
+/// Actions booleans are case-insensitive; anything but "true" is false.
+pub fn get_boolean_input(raw: str) -> bool {
+    std.text.ascii_lower_str(raw) == "true"
+}
+
+/// Like `localeCompare(.., { sensitivity: "accent" }) == 0`: compares
+/// accents but ignores case. This port folds ASCII case only, so non-ASCII
+/// case distinctions count as different keys.
+pub fn is_exact_key_match(primary_key: str, matched_key: str) -> bool {
+    std.text.ascii_lower_str(matched_key) == std.text.ascii_lower_str(primary_key)
+}

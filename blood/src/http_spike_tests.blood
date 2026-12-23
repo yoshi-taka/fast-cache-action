@@ -1,0 +1,63 @@
+namespace fast_cache_core
+
+// HTTP client spike: the cache action talks to the service over HTTP, so the
+// client request/response path must work in Blood. Loopback runs it in-process
+// against a tiny App, with no sockets.
+
+pub layer SpikeApp: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/hello", 1)?
+    }
+    fn handle(mut _req: http.Request) -> http.Response {
+        http.Response.text(200, "world")
+    }
+}
+
+test "http client GETs a local server over a real socket" {
+    let config = http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true)
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup, http.Client.Reactor(config), http.Call.FromClient } {
+        let called = try http.Call.execute(
+            http.ClientRequest.get("http://127.0.0.1:18731/hello"),
+        )
+        match called {
+            .Ok(resp) => {
+                assert resp.status == 200
+                assert resp.text()? == "world"
+            },
+            // Show the client error in the assert diff.
+            .Err(err) => assert http.ClientError.describe(err) == "",
+        }
+    }
+}
+
+test "https client GETs a local TLS server with a provided root" {
+    let config = http.ClientReactorConfig.default().with_allow_private_ips(true)
+    provide {
+        std.sys.SystemFs,
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Test,
+        std.tasks.PoolTasks,
+        http.LiteralLookup,
+        http.Client.Reactor(config),
+        http.Call.FromClient,
+    } {
+        let pem = std.sys.Fs.read("/tmp/fca-tls/cert.pem")?
+        std.sys.TlsRoots.Test.set_pem(pem)
+        let resp = http.Call.execute(
+            http.ClientRequest.get("https://127.0.0.1:18732/hello"),
+        )?
+        assert resp.status == 200
+        assert resp.text()? == "world"
+    }
+}
+
+test "http client round-trips through Loopback" {
+    provide { SpikeApp, http.Call.Loopback } {
+        let resp = http.Call.execute(http.ClientRequest.get("http://local/hello"))?
+        assert resp.status == 200
+        assert resp.text()? == "world"
+    }
+}

@@ -1,0 +1,21 @@
+namespace fast_cache_core
+
+test "mode: argv wins over env, restore is the default" {
+    assert mode_from_argv(.Some("save"), .Some("restore"))? is .Save
+    assert mode_from_argv(.None, .Some("save-only"))? is .SaveOnly
+    assert mode_from_argv(.None, .None)? is .Restore
+    assert mode_from_argv(.Some("restore-only"), .None)? is .RestoreOnly
+}
+
+test "mode: unknown values fail with the original message" {
+    assert (try mode_from_argv(.Some("bogus"), .None)) is .Err(UnknownMode { .. })
+    assert UnknownMode { value: "bogus" }.message() ==
+        "Unknown cache action mode: bogus"
+}
+
+test "mode names round-trip" {
+    assert RunMode.Restore.as_str() == "restore"
+    assert RunMode.Save.as_str() == "save"
+    assert RunMode.RestoreOnly.as_str() == "restore-only"
+    assert RunMode.SaveOnly.as_str() == "save-only"
+}

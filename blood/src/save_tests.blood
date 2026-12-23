@@ -1,0 +1,35 @@
+namespace fast_cache_core
+
+test "paths must not be empty" {
+    assert (try check_paths([""])) is .Ok(_)
+    assert (try check_paths([])) is .Err(.PathsRequired)
+}
+
+test "keys are at most 512 bytes and comma-free" {
+    assert (try check_key("")) is .Ok(_)
+    let max = std.text.repeat("a", 512)
+    assert (try check_key(max)) is .Ok(_)
+    let long = std.text.repeat("a", 513)
+    assert (try check_key(long)) is .Err(.KeyTooLong { .. })
+    assert (try check_key("a,b")) is .Err(.KeyHasComma { .. })
+    assert ValidationError.KeyHasComma { key: "a,b" }.message() ==
+        "Key Validation Error: a,b cannot contain commas."
+    assert ValidationError.PathsRequired.message() ==
+        "Path Validation Error: At least one directory or file path is required"
+}
+
+test "upload chunk size: env MiB wins, capped at 128 MiB" {
+    assert upload_chunk_size(.None, .None) == 32 * MIB
+    assert upload_chunk_size(.Some(5 * MIB), .None) == 5 * MIB
+    assert upload_chunk_size(.Some(5 * MIB), .Some(2)) == 2 * MIB
+    assert upload_chunk_size(.None, .Some(0)) == 32 * MIB
+    assert upload_chunk_size(.None, .Some(200)) == 128 * MIB
+    assert upload_chunk_size(.Some(0), .None) == 1
+}
+
+test "upload concurrency: env wins up to 64, else 8" {
+    assert upload_concurrency(.None) == 8
+    assert upload_concurrency(.Some(0)) == 8
+    assert upload_concurrency(.Some(2)) == 2
+    assert upload_concurrency(.Some(100)) == 64
+}

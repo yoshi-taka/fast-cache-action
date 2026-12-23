@@ -1,0 +1,87 @@
+namespace fast_cache_core
+
+// Glob path resolution: matcher semantics checked against Bun.Glob, plus
+// pattern parsing and filesystem expansion on MemFs.
+
+test "glob matching follows @actions/glob semantics" {
+    assert glob_match("*.txt", "a.txt")
+    assert !glob_match("*.txt", "dir/a.txt")
+    assert glob_match("**/*.txt", "a.txt")
+    assert glob_match("**/*.txt", "x/y/a.txt")
+    assert glob_match("dir/**", "dir/a/b")
+    assert !glob_match("dir/**", "dir")
+    assert glob_match("a?c", "abc")
+    assert !glob_match("a?c", "a/c")
+    assert glob_match("[ab].txt", "a.txt")
+    assert glob_match("[!ab].txt", "c.txt")
+    assert !glob_match("[!ab].txt", "a.txt")
+    assert glob_match("[a-c].txt", "b.txt")
+    assert glob_match("src/**/*.ts", "src/main.ts")
+    assert glob_match("src/**/*.ts", "src/a/b/main.ts")
+    assert !glob_match("src/**/*.ts", "test/main.ts")
+}
+
+test "pattern splitting and normalization" {
+    let (neg, value) = split_pattern("  a  ")
+    assert !neg && value == "a"
+    let (neg2, value2) = split_pattern("!!a")
+    assert !neg2 && value2 == "a"
+    let (neg3, value3) = split_pattern(" ! a ")
+    assert neg3 && value3 == "a"
+    assert normalize_pattern("~/x", "/home/u")? == "/home/u/x"
+    assert normalize_pattern("./x", "/home/u")? == "./x"
+    assert (try normalize_pattern("../x", "/home/u")) is .Err(PatternError { .. })
+    assert (try normalize_pattern("a/./b", "/home/u")) is .Err(PatternError { .. })
+    assert PatternError { pattern: "../x" }.message() ==
+        "Invalid pattern '../x'. Relative pathing '.' and '..' is not allowed."
+}
+
+test "resolve paths expands globs, literals and negatives" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ws/src/a")?
+        std.sys.write_text("/ws/src/main.ts", "x")?
+        std.sys.write_text("/ws/src/a/lib.ts", "y")?
+        std.sys.write_text("/ws/src/a/skip.ts", "z")?
+        std.sys.write_text("/ws/notes.md", "n")?
+        let env = test_env([
+            ("INPUT_PATH", "src/**/*.ts\n!src/a/skip.ts\nnotes.md"),
+        ])
+        let roots = resolve_paths(env, "/ws")?
+        assert roots.len() == 3
+        assert roots[0] == "/ws/notes.md"
+        assert roots[1] == "/ws/src/a/lib.ts"
+        assert roots[2] == "/ws/src/main.ts"
+    }
+}
+
+test "resolve paths keeps literals and expands home" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ws/src")?
+        std.sys.write_text("/ws/src/main.ts", "x")?
+        std.sys.Fs.make_dir_all("/home/u")?
+        std.sys.write_text("/home/u/.npmrc", "r")?
+        let literal = resolve_paths(test_env([("INPUT_PATH", "src/main.ts")]), "/ws")?
+        assert literal.len() == 1
+        assert literal[0] == "/ws/src/main.ts"
+        let missing = resolve_paths(test_env([("INPUT_PATH", "src/nope.ts")]), "/ws")?
+        assert missing.len() == 0
+        let home = resolve_paths(
+            test_env([("HOME", "/home/u"), ("INPUT_PATH", "~/.npmrc")]),
+            "/ws",
+        )?
+        assert home.len() == 1
+        assert home[0] == "/home/u/.npmrc"
+    }
+}
+
+test "a trailing globstar includes its directory" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ws/src/a")?
+        std.sys.write_text("/ws/src/a/f.ts", "x")?
+        let roots = resolve_paths(test_env([("INPUT_PATH", "src/**")]), "/ws")?
+        assert roots.len() == 3
+        assert roots[0] == "/ws/src"
+        assert roots[1] == "/ws/src/a"
+        assert roots[2] == "/ws/src/a/f.ts"
+    }
+}
