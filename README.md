@@ -18,7 +18,7 @@ alone.
 ```yaml
 - uses: oven-sh/setup-bun@v2
 
-- uses: yoshi-taka/fast-cache-action@v0.4.0
+- uses: yoshi-taka/fast-cache-action@v0.4.1
   with:
     path: ~/.npm
     key: ${{ runner.os }}-npm-${{ hashFiles('**/package-lock.json') }}
@@ -34,7 +34,7 @@ To control when the cache is restored and saved, use the `restore` and
 - uses: oven-sh/setup-bun@v2
 
 # setup-bun caches only the Bun executable. Cache downloaded packages separately.
-- uses: yoshi-taka/fast-cache-action/restore@v0.4.0
+- uses: yoshi-taka/fast-cache-action/restore@v0.4.1
   id: cache
   with:
     path: ~/.bun/install/cache
@@ -42,7 +42,7 @@ To control when the cache is restored and saved, use the `restore` and
 
 - run: bun install --frozen-lockfile
 
-- uses: yoshi-taka/fast-cache-action/save@v0.4.0
+- uses: yoshi-taka/fast-cache-action/save@v0.4.1
   if: steps.cache.outputs.cache-hit != 'true'
   with:
     path: ~/.bun/install/cache
@@ -80,7 +80,7 @@ recorded in the summary.
 In the [v0.3.0 release evaluation](bench/history/v0.3.0-release-eval.md),
 the Bun path cut median save time by **41.5%** and restore time by **30.8%**
 compared with `actions/cache` across 36 conditions on Linux x64/arm64, macOS
-and Windows. This matrix measures **v0.3.0**; the examples use **v0.4.0**.
+and Windows. This matrix measures **v0.3.0**; the examples use **v0.4.1**.
 Results vary with the workload,
 runner and cache service.
 
@@ -140,7 +140,7 @@ before the next step, which is the simplest form:
 ```yaml
 - parallel:
     - name: Restore cache
-      uses: yoshi-taka/fast-cache-action/restore@v0.4.0
+      uses: yoshi-taka/fast-cache-action/restore@v0.4.1
       id: cache
       with:
         path: ~/.bun/install/cache

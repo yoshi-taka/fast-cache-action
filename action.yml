@@ -1,4 +1,4 @@
-name: "Fast Cache"
+name: "Fast Cache Action"
 description: "Cache dependencies and build outputs to shorten workflow runs"
 author: "fast-cache-action contributors"
 inputs:
