@@ -1772,6 +1772,8 @@ jobs:
       EVAL_UPSTREAM_REF: "actions/cache@v6.1.0"
       EVAL_FAST_DIR: ${{ inputs.fast_source == 'branch' && '.' || '' }}
     steps:
+      - name: Disable Spotlight indexing
+        run: sudo mdutil -a -i off
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -1881,7 +1883,7 @@ jobs:
     if: contains(inputs.suites, 'python')
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 5
       matrix:
         include:
           - repeat: 0
@@ -1914,6 +1916,8 @@ jobs:
       EVAL_UPSTREAM_REF: "actions/cache@v6.1.0"
       EVAL_FAST_DIR: ${{ inputs.fast_source == 'branch' && '.' || '' }}
     steps:
+      - name: Disable Spotlight indexing
+        run: sudo mdutil -a -i off
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -1983,6 +1987,8 @@ jobs:
       EVAL_UPSTREAM_REF: "actions/cache@v6.1.0"
       EVAL_FAST_DIR: ${{ inputs.fast_source == 'branch' && '.' || '' }}
     steps:
+      - name: Disable Spotlight indexing
+        run: sudo mdutil -a -i off
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
