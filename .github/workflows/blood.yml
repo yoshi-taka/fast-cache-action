@@ -125,6 +125,70 @@ jobs:
           test "$(cat tree/a.txt)" = "hello"
           test "$(cat tree/sub/b.txt)" = "world"
 
+  live-save:
+    # Talks to the real GitHub cache service over TLS, using the runner's own
+    # ACTIONS_RESULTS_URL / ACTIONS_RUNTIME_TOKEN.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - name: Install Blood
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Build the Linux binary
+        working-directory: blood
+        run: |
+          blood pkg fetch
+          blood build -o bin/fast-cache-linux-x86_64
+      - name: Prepare a tree
+        run: mkdir -p tree/sub && echo hello > tree/a.txt && echo world > tree/sub/b.txt
+      - name: Save to the real cache service over TLS
+        working-directory: blood
+        env:
+          INPUT_PATH: tree
+          INPUT_KEY: blood-live-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          env | grep -E '^ACTIONS_(CACHE|RESULTS|RUNTIME)' | sed 's/=.*/=<set>/' || true
+          bin/fast-cache-linux-x86_64 save
+
+  live-restore:
+    # Separate job: the cache service needs a moment before an entry is visible.
+    needs: live-save
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - name: Install Blood
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Build the Linux binary
+        working-directory: blood
+        run: |
+          blood pkg fetch
+          blood build -o bin/fast-cache-linux-x86_64
+      - name: Restore from the real cache service over TLS
+        working-directory: blood
+        env:
+          INPUT_PATH: tree
+          INPUT_KEY: blood-live-${{ github.run_id }}-${{ github.run_attempt }}
+          GITHUB_OUTPUT: ${{ runner.temp }}/blood-output
+        run: |
+          bin/fast-cache-linux-x86_64 restore
+          cat "$GITHUB_OUTPUT"
+          grep -q '^cache-hit=true$' "$GITHUB_OUTPUT"
+          test "$(cat tree/a.txt)" = "hello"
+          test "$(cat tree/sub/b.txt)" = "world"
+
   windows:
     # Blood's Windows support is experimental; keep the result visible
     # without gating the workflow on it.
