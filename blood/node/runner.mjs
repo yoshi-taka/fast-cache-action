@@ -27,13 +27,30 @@ async function debugProbe() {
   }
   const origin = new URL(raw).origin;
   console.error("debug service origin:", origin);
+  const token = process.env.ACTIONS_RUNTIME_TOKEN ?? "";
   try {
-    const res = await fetch(origin, {
-      headers: { authorization: `Bearer ${process.env.ACTIONS_RUNTIME_TOKEN ?? ""}` },
-    });
+    const res = await fetch(origin, { headers: { authorization: `Bearer ${token}` } });
     console.error("debug probe status:", res.status);
   } catch (e) {
     console.error("debug probe error:", e.message);
+  }
+  try {
+    const res = await fetch(
+      `${origin}/twirp/github.actions.results.api.v1.CacheService/GetCacheEntryDownloadURL`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json",
+          authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ key: "blood-probe", version: "probe" }),
+      },
+    );
+    const text = await res.text();
+    console.error("debug twirp status:", res.status, text.slice(0, 300));
+  } catch (e) {
+    console.error("debug twirp error:", e.message);
   }
 }
 
