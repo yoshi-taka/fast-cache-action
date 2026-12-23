@@ -280,6 +280,15 @@ carry over. Restore numbers are not comparable per setting here because the
 eight restores run back to back into the same path and writeback pressure
 accumulates. A repeat before changing defaults is still needed.
 
+A December 2026 repeat on a Grafana fork (3,346 MiB archive) measured the
+settings in one job: the first save took 88 s, 39.5 s of which was reading the
+tree with a cold page cache, while every later save took 39.5–43.4 s (about
+84 MiB/s of upload) across 4–32 MiB blocks and 8–16 in-flight blocks. The
+spread between settings was under 10%, so block size and concurrency are not
+the lever here; the cold first read is. Raises to zstd level 9/15/19 cut the
+archive by 8/9/17% but took 93/488/1,617 s, so compression level is not a
+lever either. Defaults stayed at 4 MiB x 8.
+
 ### Multi-platform real-service check
 
 PAX-D1 against actions/cache on the same Go module cache, using the real cache
