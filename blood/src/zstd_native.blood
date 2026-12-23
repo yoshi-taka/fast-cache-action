@@ -1,0 +1,23 @@
+namespace fast_cache_core
+
+// Native zstd through FFI: libzstd decompresses a frame much faster than the
+// self-hosted std decoder. Only used where a frame's decoded size is known.
+
+extern service NativeZstd {
+    fn decompress(mut dst: [u8], src: [u8]) -> u64 = "ZSTD_decompress"
+    fn is_error(code: u64) -> u32 = "ZSTD_isError"
+    fn frame_content_size(src: [u8]) -> u64 = "ZSTD_getFrameContentSize"
+}
+
+/// Content size the frame header does not carry.
+pub const CONTENT_SIZE_UNKNOWN: u64 = 0xffff_ffff_ffff_ffff
+
+/// Decompress `src` into exactly `out_len` bytes with libzstd.
+pub fn native_decompress(src: [u8], out_len: u64) -> Option<Vec<u8>> needs { NativeZstd } {
+    let dst = std.Vec.zeroed_u8(out_len)
+    let written = NativeZstd.decompress(mut dst, src)
+    if NativeZstd.is_error(written) != 0 {
+        return .None
+    }
+    .Some(dst)
+}

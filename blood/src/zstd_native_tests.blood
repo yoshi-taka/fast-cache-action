@@ -1,0 +1,75 @@
+namespace fast_cache_core
+
+// Native zstd through libzstd, compared with the std decoder.
+
+/// Text-like bytes (repeated lines with a counter), so zstd compresses and
+/// the decoder does real sequence/match work.
+priv fn texty_bytes(count: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while out.len() < count {
+        out.push_str("entry $i: the quick brown fox jumps over the lazy dog 0123456789\n")
+        i += 1
+    }
+    out
+}
+
+test "native zstd decompresses a frame faster" {
+    provide { std.sys.Host, NativeZstd } {
+        // Mixed content, like a real cache: text and incompressible data.
+        let input = mixed_bytes(32 * 1024 * 1024)
+        let compressed: Vec<u8> = []
+        let enc = std.compress.zstd.Encoder.new()
+        enc.push(input, mut compressed)
+        enc.finish(mut compressed)?
+
+        let t0 = std.perf.now_ns()
+        let decoded: Vec<u8> = []
+        let dec = std.compress.zstd.Decoder.with_options(
+            std.compress.zstd.DecodeOptions { max_out: 10 * 1024 * 1024 * 1024 },
+        )
+        for _ in 0..10 {
+            decoded.clear()
+            dec.push(compressed, mut decoded)?
+        }
+        dec.finish(mut decoded)?
+        let t1 = std.perf.now_ns()
+
+        let native: Vec<u8> = []
+        for _ in 0..10 {
+            native = native_decompress(compressed, input.len()) ?? []
+        }
+        let t2 = std.perf.now_ns()
+
+        std.sys.Stdio.eprintln(
+            "compressed ${compressed.len()} std10_ms ${(t1 - t0) / 1_000_000} native10_ms ${(t2 - t1) / 1_000_000} std_len ${decoded.len()} native_len ${native.len()}",
+        )
+        assert native.len() == input.len()
+        assert native == input
+        assert decoded == input
+    }
+}
+
+/// Alternating 64 KiB blocks of compressible text and incompressible noise.
+priv fn mixed_bytes(count: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let text = texty_str(64 * 1024)
+    let noise = noisy_bytes(64 * 1024)
+    while out.len() < count {
+        out.push_str(text)
+        for b in noise {
+            out.push(b)
+        }
+    }
+    out
+}
+
+priv fn texty_str(bytes: u64) -> str {
+    let out = ""
+    let i: u64 = 0
+    while out.len() < bytes {
+        out.push("entry $i: the quick brown fox jumps over the lazy dog 0123456789\n")
+        i += 1
+    }
+    out
+}

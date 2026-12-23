@@ -169,6 +169,21 @@ compiler's own wording where quoted.
   release builds - use asserts with value diffs or `std.sys.Stdio.eprintln`
   for measurement output.
 
+## FFI and native libraries
+
+- Declare it in the manifest: `ffi: Ffi { symbols: ["ZSTD_*"], macos: Link
+  { libs: ["zstd"], ld_flags: ["-L/opt/homebrew/lib"] }, linux: Link { libs:
+  ["zstd"] } }`. `lib_dirs` must stay inside the package, but an `-L` flag
+  in `ld_flags` is accepted.
+- Declare the C functions as an `extern service` and provide it at a root:
+  `extern service NativeZstd { fn decompress(mut dst: [u8], src: [u8]) -> u64
+  = "ZSTD_decompress" }` then `provide { NativeZstd } { .. }` in a test or
+  `main`. `[T]` passes `(ptr, size_t)`; `mut [u8]` is the writable buffer.
+- `std.Vec.zeroed_u8(n)` makes a sized destination buffer.
+- Measured with libzstd 1.6: decoding is only ~1.1-1.5x faster than std's
+  decoder on mixed content (10 decodes of 32 MiB: 63-65 ms vs 69-100 ms), so
+  the native decoder is not where the 2x gap to Bun comes from.
+
 ## Verification workflow
 
 - Inner loop: `blood test`. Finish gate: `blood check` + `blood lint`
