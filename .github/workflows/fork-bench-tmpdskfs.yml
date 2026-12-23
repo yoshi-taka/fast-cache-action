@@ -40,6 +40,8 @@ jobs:
 
       - name: Warm the cargo caches
         working-directory: target
+        env:
+          CARGO_HOME: ${{ github.workspace }}/.home/cargo
         run: |
           cargo fetch --locked
           cargo build --locked -p rust-analyzer
@@ -51,7 +53,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
-            ~/.cargo/registry
+            ${{ github.workspace }}/.home/cargo/registry
             target/target
           key: fc-bench-upstream-${{ github.run_id }}-${{ matrix.fs }}
 
@@ -65,7 +67,7 @@ jobs:
         uses: yoshi-taka/fast-cache-action/save@main
         with:
           path: |
-            ~/.cargo/registry
+            ${{ github.workspace }}/.home/cargo/registry
             target/target
           key: fc-bench-fast-${{ github.run_id }}-${{ matrix.fs }}
 
@@ -74,8 +76,8 @@ jobs:
 
       - name: Wipe the caches
         run: |
-          chmod -R u+w ~/.cargo/registry target/target 2>/dev/null || true
-          rm -rf ~/.cargo/registry target/target
+          chmod -R u+w ${{ github.workspace }}/.home/cargo/registry target/target 2>/dev/null || true
+          rm -rf ${{ github.workspace }}/.home/cargo/registry target/target
           sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'
 
       - name: Measure actions/cache restore
@@ -85,7 +87,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
-            ~/.cargo/registry
+            ${{ github.workspace }}/.home/cargo/registry
             target/target
           key: fc-bench-upstream-${{ github.run_id }}-${{ matrix.fs }}
 
@@ -94,8 +96,8 @@ jobs:
 
       - name: Wipe the caches again
         run: |
-          chmod -R u+w ~/.cargo/registry target/target 2>/dev/null || true
-          rm -rf ~/.cargo/registry target/target
+          chmod -R u+w ${{ github.workspace }}/.home/cargo/registry target/target 2>/dev/null || true
+          rm -rf ${{ github.workspace }}/.home/cargo/registry target/target
           sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'
 
       - name: Measure fast-cache restore
@@ -105,7 +107,7 @@ jobs:
         uses: yoshi-taka/fast-cache-action/restore@main
         with:
           path: |
-            ~/.cargo/registry
+            ${{ github.workspace }}/.home/cargo/registry
             target/target
           key: fc-bench-fast-${{ github.run_id }}-${{ matrix.fs }}
 
