@@ -20,11 +20,11 @@ jobs:
           ref: 93162c6f7d66cc80b4a8a6d182f0553b4b0716dd
           path: target
           fetch-depth: 1
-      - name: Setup Node (no cache)
+      - name: "Setup Node (no cache)"
         uses: actions/setup-node@v7
         with:
           node-version-file: target/superset-frontend/.nvmrc
-      - name: npm ci (no cache)
+      - name: "npm ci (no cache)"
         run: npm ci --no-audit --no-fund
         working-directory: target/superset-frontend
 
@@ -39,13 +39,13 @@ jobs:
           ref: 93162c6f7d66cc80b4a8a6d182f0553b4b0716dd
           path: target
           fetch-depth: 1
-      - name: Setup Node (cache: npm, cold)
+      - name: "Setup Node (cache: npm, cold)"
         uses: actions/setup-node@v7
         with:
           node-version-file: target/superset-frontend/.nvmrc
           cache: npm
           cache-dependency-path: target/superset-frontend/package-lock.json
-      - name: npm ci (cold)
+      - name: "npm ci (cold)"
         run: npm ci --no-audit --no-fund
         working-directory: target/superset-frontend
 
@@ -61,12 +61,12 @@ jobs:
           ref: 93162c6f7d66cc80b4a8a6d182f0553b4b0716dd
           path: target
           fetch-depth: 1
-      - name: Setup Node (cache: npm, warm)
+      - name: "Setup Node (cache: npm, warm)"
         uses: actions/setup-node@v7
         with:
           node-version-file: target/superset-frontend/.nvmrc
           cache: npm
           cache-dependency-path: target/superset-frontend/package-lock.json
-      - name: npm ci (warm)
+      - name: "npm ci (warm)"
         run: npm ci --no-audit --no-fund
         working-directory: target/superset-frontend
