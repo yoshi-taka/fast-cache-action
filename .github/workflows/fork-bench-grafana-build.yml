@@ -1,0 +1,65 @@
+name: Fork bench (grafana build split)
+
+on:
+  push:
+    branches: [experiment/tmpdskfs-bench]
+    paths: [.github/workflows/fork-bench-grafana-build.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GOPATH: ${{ github.workspace }}/.home/go
+      GOCACHE: ${{ github.workspace }}/.home/go-build
+    strategy:
+      fail-fast: false
+      matrix:
+        fs: [ext4, tmpdskfs]
+        round: [1, 2, 3, 4, 5]
+    steps:
+      - name: Mount tmpdskfs workspace
+        if: matrix.fs == 'tmpdskfs'
+        uses: yoshi-taka/tmpdskfs@main
+        with:
+          mount-point: ${{ github.workspace }}
+
+      - name: Check out the target
+        uses: actions/checkout@v4
+        with:
+          repository: grafana/grafana
+          ref: cabf53a549bec574784ec43a19b0d7e1a98c60df
+          path: target
+          fetch-depth: 1
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: target/go.mod
+          cache: false
+
+      - name: Time go mod download
+        working-directory: target
+        run: |
+          set -euo pipefail
+          start=$(date +%s%N)
+          /usr/bin/time -v -o "$RUNNER_TEMP/mod.time" go mod download
+          end=$(date +%s%N)
+          ms=$(( (end - start) / 1000000 ))
+          user=$(grep -oP 'User time \(seconds\): \K[0-9.]+' "$RUNNER_TEMP/mod.time")
+          sys=$(grep -oP 'System time \(seconds\): \K[0-9.]+' "$RUNNER_TEMP/mod.time")
+          echo "go_mod_download_ms=$ms mod_user_s=$user mod_sys_s=$sys" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Time go build
+        working-directory: target
+        run: |
+          set -euo pipefail
+          start=$(date +%s%N)
+          /usr/bin/time -v -o "$RUNNER_TEMP/build.time" go build ./pkg/...
+          end=$(date +%s%N)
+          ms=$(( (end - start) / 1000000 ))
+          user=$(grep -oP 'User time \(seconds\): \K[0-9.]+' "$RUNNER_TEMP/build.time")
+          sys=$(grep -oP 'System time \(seconds\): \K[0-9.]+' "$RUNNER_TEMP/build.time")
+          echo "go_build_ms=$ms build_user_s=$user build_sys_s=$sys" | tee -a "$GITHUB_STEP_SUMMARY"
