@@ -1,0 +1,67 @@
+name: Fork bench (grafana build paired)
+
+on:
+  push:
+    branches: [experiment/tmpdskfs-bench]
+    paths: [.github/workflows/fork-bench-grafana-build-paired.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2, 3, 4, 5, 6]
+    steps:
+      - name: Mount tmpdskfs workspace
+        uses: yoshi-taka/tmpdskfs@main
+        with:
+          mount-point: ${{ runner.temp }}/tmpws
+
+      - name: Check out the target
+        uses: actions/checkout@v4
+        with:
+          repository: grafana/grafana
+          ref: cabf53a549bec574784ec43a19b0d7e1a98c60df
+          path: target
+          fetch-depth: 1
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: target/go.mod
+          cache: false
+
+      - name: Prepare the two workspaces
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ext4ws"
+          cp -a "$GITHUB_WORKSPACE/target" "$RUNNER_TEMP/ext4ws/target"
+          cp -a "$GITHUB_WORKSPACE/target" "$RUNNER_TEMP/tmpws/target"
+          for fs in ext4 tmpdskfs; do
+            if [ "$fs" = ext4 ]; then w="$RUNNER_TEMP/ext4ws"; else w="$RUNNER_TEMP/tmpws"; fi
+            ( cd "$w/target" && GOPATH="$w/go" GOCACHE="$w/go-build" GOMODCACHE="$w/go/pkg/mod" go mod download )
+          done
+
+      - name: Paired go build
+        run: |
+          set -euo pipefail
+          for pair in 1 2; do
+            if [ "$pair" = 1 ]; then order="ext4 tmpdskfs"; else order="tmpdskfs ext4"; fi
+            for fs in $order; do
+              if [ "$fs" = ext4 ]; then w="$RUNNER_TEMP/ext4ws"; else w="$RUNNER_TEMP/tmpws"; fi
+              export GOPATH="$w/go" GOCACHE="$w/go-build" GOMODCACHE="$w/go/pkg/mod"
+              rm -rf "$GOCACHE"
+              mkdir -p "$GOCACHE"
+              start=$(date +%s%N)
+              ( cd "$w/target" && /usr/bin/time -v -o "$RUNNER_TEMP/$fs-$pair.time" go build ./pkg/... )
+              end=$(date +%s%N)
+              ms=$(( (end - start) / 1000000 ))
+              user=$(grep -oP 'User time \(seconds\): \K[0-9.]+' "$RUNNER_TEMP/$fs-$pair.time")
+              sys=$(grep -oP 'System time \(seconds\): \K[0-9.]+' "$RUNNER_TEMP/$fs-$pair.time")
+              echo "MEASURE round=${{ matrix.round }} pair=$pair fs=$fs wall_ms=$ms user_s=$user sys_s=$sys" | tee -a "$GITHUB_STEP_SUMMARY"
+            done
+          done
