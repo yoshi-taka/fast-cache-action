@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: write
 
 jobs:
   nocache:
@@ -32,6 +33,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
+      - name: Delete the setup-node npm cache for a cold run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh cache delete node-cache-Linux-x64-npm-e2aeaab13cc0a1762cdcd9459224160b0cbefc39dd43aeb079ac89d8b5b89bb1 || true
       - name: Check out superset
         uses: actions/checkout@v4
         with:
