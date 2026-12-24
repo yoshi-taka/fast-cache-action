@@ -1,0 +1,72 @@
+name: setup-node breakdown
+
+on:
+  push:
+    branches: [experiment/tmpdskfs-bench]
+    paths: [.github/workflows/setup-node-breakdown.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  nocache:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out superset
+        uses: actions/checkout@v4
+        with:
+          repository: apache/superset
+          ref: 93162c6f7d66cc80b4a8a6d182f0553b4b0716dd
+          path: target
+          fetch-depth: 1
+      - name: Setup Node (no cache)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: target/superset-frontend/.nvmrc
+      - name: npm ci (no cache)
+        run: npm ci --no-audit --no-fund
+        working-directory: target/superset-frontend
+
+  cold:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out superset
+        uses: actions/checkout@v4
+        with:
+          repository: apache/superset
+          ref: 93162c6f7d66cc80b4a8a6d182f0553b4b0716dd
+          path: target
+          fetch-depth: 1
+      - name: Setup Node (cache: npm, cold)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: target/superset-frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: target/superset-frontend/package-lock.json
+      - name: npm ci (cold)
+        run: npm ci --no-audit --no-fund
+        working-directory: target/superset-frontend
+
+  warm:
+    needs: cold
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out superset
+        uses: actions/checkout@v4
+        with:
+          repository: apache/superset
+          ref: 93162c6f7d66cc80b4a8a6d182f0553b4b0716dd
+          path: target
+          fetch-depth: 1
+      - name: Setup Node (cache: npm, warm)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: target/superset-frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: target/superset-frontend/package-lock.json
+      - name: npm ci (warm)
+        run: npm ci --no-audit --no-fund
+        working-directory: target/superset-frontend
