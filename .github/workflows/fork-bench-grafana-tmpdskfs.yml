@@ -19,6 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         fs: [ext4, tmpdskfs]
+        round: [1, 2, 3]
     steps:
       # Mount before checkout so the workspace lives on tmpdskfs.
       - name: Mount tmpdskfs workspace
@@ -59,7 +60,7 @@ jobs:
           path: |
             ${{ github.workspace }}/.home/go/pkg/mod
             ${{ github.workspace }}/.home/go-build
-          key: fc-bench-upstream-${{ github.run_id }}-${{ matrix.fs }}
+          key: fc-bench-upstream-${{ github.run_id }}-${{ matrix.fs }}-r${{ matrix.round }}
 
       - name: Record actions/cache save
         run: echo "actions_cache_save_ms=$(( ($(date +%s%N) - START_NS) / 1000000 ))" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -73,7 +74,7 @@ jobs:
           path: |
             ${{ github.workspace }}/.home/go/pkg/mod
             ${{ github.workspace }}/.home/go-build
-          key: fc-bench-fast-${{ github.run_id }}-${{ matrix.fs }}
+          key: fc-bench-fast-${{ github.run_id }}-${{ matrix.fs }}-r${{ matrix.round }}
 
       - name: Record fast-cache save
         run: echo "fast_cache_save_ms=$(( ($(date +%s%N) - START_NS) / 1000000 ))" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -93,7 +94,7 @@ jobs:
           path: |
             ${{ github.workspace }}/.home/go/pkg/mod
             ${{ github.workspace }}/.home/go-build
-          key: fc-bench-upstream-${{ github.run_id }}-${{ matrix.fs }}
+          key: fc-bench-upstream-${{ github.run_id }}-${{ matrix.fs }}-r${{ matrix.round }}
 
       - name: Record actions/cache restore
         run: echo "actions_cache_restore_ms=$(( ($(date +%s%N) - START_NS) / 1000000 ))" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -113,7 +114,7 @@ jobs:
           path: |
             ${{ github.workspace }}/.home/go/pkg/mod
             ${{ github.workspace }}/.home/go-build
-          key: fc-bench-fast-${{ github.run_id }}-${{ matrix.fs }}
+          key: fc-bench-fast-${{ github.run_id }}-${{ matrix.fs }}-r${{ matrix.round }}
 
       - name: Record fast-cache restore
         run: echo "fast_cache_restore_ms=$(( ($(date +%s%N) - START_NS) / 1000000 ))" | tee -a "$GITHUB_STEP_SUMMARY"
